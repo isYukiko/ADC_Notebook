@@ -1,0 +1,137 @@
+{
+  "schemaVersion": "0.1.0",
+  "syntheticOnly": true,
+  "project": {
+    "id": "proj-adc-a",
+    "name": "ADC_A",
+    "revision": 1,
+    "documents": [
+      {
+        "id": "doc-presim",
+        "name": "presim",
+        "revision": 3,
+        "order": 0,
+        "sections": [
+          {
+            "id": "sec-01",
+            "level": 1,
+            "order": 0,
+            "expectedNumber": "1",
+            "titleNodes": [
+              { "kind": "text", "text": "INT1 增益 " },
+              { "kind": "math", "tex": "A_0", "display": false },
+              { "kind": "text", "text": " 与带宽 " },
+              { "kind": "math", "tex": "f_u", "display": false }
+            ],
+            "bodyBlocks": [
+              {
+                "id": "blk-01-body",
+                "kind": "paragraph",
+                "nodes": [
+                  { "kind": "text", "text": "建立时间 " },
+                  { "kind": "math", "tex": "t_s", "display": false },
+                  { "kind": "text", "text": " 与误差 " },
+                  { "kind": "math", "tex": "\\varepsilon", "display": false },
+                  { "kind": "text", "text": " 的关系满足闭环要求。" }
+                ]
+              },
+              {
+                "id": "blk-01-math",
+                "kind": "mathBlock",
+                "tex": "\\sqrt{\\frac{kT}{C}}",
+                "display": true
+              },
+              {
+                "id": "blk-01-conclusion",
+                "kind": "conclusion",
+                "nodes": [
+                  { "kind": "text", "text": "结论：在满足 " },
+                  { "kind": "math", "tex": "PM \\ge 60^\\circ", "display": false },
+                  { "kind": "text", "text": " 时，系统稳定。" }
+                ]
+              }
+            ],
+            "subsections": [
+              {
+                "id": "sec-01-01",
+                "level": 2,
+                "order": 0,
+                "expectedNumber": "1.1",
+                "titleNodes": [
+                  { "kind": "text", "text": "建立误差与 " },
+                  { "kind": "math", "tex": "t_s", "display": false }
+                ],
+                "bodyBlocks": [
+                  {
+                    "id": "blk-01-01-sim-r05",
+                    "kind": "simulation",
+                    "circuitRevision": "R05",
+                    "history": "H017",
+                    "module": "INT1",
+                    "corner": "tt",
+                    "temperatureC": 27,
+                    "supplyV": 1.8,
+                    "status": "PASS",
+                    "conclusion": "建立误差低于 0.05 LSB。"
+                  }
+                ],
+                "subsections": [
+                  {
+                    "id": "sec-01-01-01",
+                    "level": 3,
+                    "order": 0,
+                    "expectedNumber": "1.1.1",
+                    "titleNodes": [
+                      { "kind": "text", "text": "噪声折算 " },
+                      { "kind": "math", "tex": "V_{n,rms}", "display": false }
+                    ],
+                    "bodyBlocks": [],
+                    "subsections": []
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "sec-02",
+            "level": 1,
+            "order": 1,
+            "expectedNumber": "2",
+            "titleNodes": [
+              { "kind": "text", "text": "PVT 验证" }
+            ],
+            "bodyBlocks": [
+              {
+                "id": "blk-02-ext-linux",
+                "kind": "externalPath",
+                "environment": "Linux",
+                "pathText": "/sim/synthetic_user/adc_a/r05/maestro/results/H017",
+                "note": "仅作普通文字登记，不尝试连接或探测。"
+              }
+            ],
+            "subsections": []
+          }
+        ]
+      },
+      {
+        "id": "doc-postsim",
+        "name": "postsim",
+        "revision": 1,
+        "order": 1,
+        "sections": [
+          {
+            "id": "sec-post-01",
+            "level": 1,
+            "order": 0,
+            "expectedNumber": "1",
+            "titleNodes": [
+              { "kind": "text", "text": "R06 后仿回归" }
+            ],
+            "bodyBlocks": [],
+            "subsections": []
+          }
+        ]
+      }
+    ]
+  }
+}

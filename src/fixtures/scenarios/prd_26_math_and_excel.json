@@ -1,0 +1,69 @@
+{
+  "prdId": "26",
+  "syntheticOnly": true,
+  "offlineRequired": true,
+  "mathSamples": [
+    {
+      "id": "math-5-2-inline-sub-sup",
+      "source": "$x_i^2$",
+      "display": false,
+      "tex": "x_i^2",
+      "expected": "行内上下标"
+    },
+    {
+      "id": "math-5-2-block-sqrt-frac",
+      "source": "$$\\sqrt{\\frac{kT}{C}}$$",
+      "display": true,
+      "tex": "\\sqrt{\\frac{kT}{C}}",
+      "expected": "根号覆盖完整分式"
+    },
+    {
+      "id": "math-5-2-block-hz",
+      "source": "$$H(z)=\\frac{1-z^{-1}}{1+\\alpha z^{-1}}$$",
+      "display": true,
+      "tex": "H(z)=\\frac{1-z^{-1}}{1+\\alpha z^{-1}}",
+      "expected": "分式、负指数、希腊字母"
+    },
+    {
+      "id": "math-5-2-block-sum",
+      "source": "$$\\sum_{i=1}^{N}x_i^2$$",
+      "display": true,
+      "tex": "\\sum_{i=1}^{N}x_i^2",
+      "expected": "求和上下限与上下标"
+    }
+  ],
+  "mathErrorCases": [
+    {
+      "id": "err-incomplete-brace",
+      "previousValidSource": "$x_i^2$",
+      "invalidInput": "$\\frac{1}{$",
+      "expectedBehavior": "保留原文并提示语法错误，不覆盖上次有效值"
+    },
+    {
+      "id": "err-empty-dollar",
+      "invalidInput": "$$",
+      "expectedBehavior": "空内容保留原文，不触发渲染"
+    },
+    {
+      "id": "err-unknown-macro",
+      "invalidInput": "$\\badcmd{x}$",
+      "expectedBehavior": "显示错误并保留源码 $\\badcmd{x}$"
+    },
+    {
+      "id": "err-disallowed-trust-cmd",
+      "invalidInput": "$\\href{https://example.invalid}{click}$",
+      "expectedBehavior": "禁用受信任命令与外部资源加载"
+    }
+  ],
+  "excelPaste": {
+    "tsvFile": "scenarios/prd_26_excel_paste.tsv",
+    "expectedRows": [
+      ["Corner", "Temp(C)", "PM(deg)", "Note"],
+      ["tt", "27", "62.5", "  nominal  "],
+      ["ss", "125", "", "待补测"],
+      ["ff", "-40", "58.0", "PM 低于 60\n需复测 INT1"]
+    ],
+    "editableAfterPaste": true,
+    "executeExcelFormulas": false
+  }
+}

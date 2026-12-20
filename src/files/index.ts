@@ -1,0 +1,15 @@
+export {
+  diffManagedScriptVersions,
+  MAX_PREVIEW_BYTES,
+  MAX_PREVIEW_LINES,
+  previewManagedVersion,
+  previewTextFile,
+  registerExternalLinuxText,
+  registerFileReference,
+  relocateFileReference,
+  saveManagedFileVersion,
+  unlinkFileFromBlock,
+  type DiffLine,
+  type PreviewError,
+  type PreviewResult,
+} from './file-manager';

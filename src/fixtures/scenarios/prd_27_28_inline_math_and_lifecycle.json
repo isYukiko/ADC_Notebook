@@ -1,0 +1,121 @@
+{
+  "prdIds": ["27", "28"],
+  "syntheticOnly": true,
+  "sharedContractInput": "INT1 增益 $A_0$ 与带宽 $f_u$",
+  "inlineHosts": [
+    {
+      "hostId": "sec-h1",
+      "field": "title",
+      "level": 1,
+      "input": "INT1 增益 $A_0$ 与带宽 $f_u$",
+      "expectedNodes": [
+        { "kind": "text", "text": "INT1 增益 " },
+        { "kind": "math", "tex": "A_0", "display": false },
+        { "kind": "text", "text": " 与带宽 " },
+        { "kind": "math", "tex": "f_u", "display": false }
+      ],
+      "expectedSectionCountDelta": 0,
+      "expectedParagraphSplit": false
+    },
+    {
+      "hostId": "sec-h2",
+      "field": "title",
+      "level": 2,
+      "input": "增益 $A_0$ 与带宽 $f_u$",
+      "expectedNodes": [
+        { "kind": "text", "text": "增益 " },
+        { "kind": "math", "tex": "A_0", "display": false },
+        { "kind": "text", "text": " 与带宽 " },
+        { "kind": "math", "tex": "f_u", "display": false }
+      ],
+      "expectedSectionCountDelta": 0,
+      "expectedParagraphSplit": false
+    },
+    {
+      "hostId": "sec-h3",
+      "field": "title",
+      "level": 3,
+      "input": "增益 $A_0$ 与带宽 $f_u$",
+      "expectedNodes": [
+        { "kind": "text", "text": "增益 " },
+        { "kind": "math", "tex": "A_0", "display": false },
+        { "kind": "text", "text": " 与带宽 " },
+        { "kind": "math", "tex": "f_u", "display": false }
+      ],
+      "expectedSectionCountDelta": 0,
+      "expectedParagraphSplit": false
+    },
+    {
+      "hostId": "blk-body",
+      "field": "body",
+      "input": "建立时间 $t_s$ 与误差 $\\varepsilon$ 的关系",
+      "expectedNodes": [
+        { "kind": "text", "text": "建立时间 " },
+        { "kind": "math", "tex": "t_s", "display": false },
+        { "kind": "text", "text": " 与误差 " },
+        { "kind": "math", "tex": "\\varepsilon", "display": false },
+        { "kind": "text", "text": " 的关系" }
+      ],
+      "expectedParagraphSplit": false
+    },
+    {
+      "hostId": "blk-conclusion",
+      "field": "conclusion",
+      "input": "增益 $A_0$ 与带宽 $f_u$",
+      "expectedNodes": [
+        { "kind": "text", "text": "增益 " },
+        { "kind": "math", "tex": "A_0", "display": false },
+        { "kind": "text", "text": " 与带宽 " },
+        { "kind": "math", "tex": "f_u", "display": false }
+      ],
+      "expectedParagraphSplit": false
+    }
+  ],
+  "cancelInsertCase": {
+    "hostId": "blk-body",
+    "initialText": "中文前缀中文后缀",
+    "selectionUtf16": { "start": 4, "end": 4 },
+    "action": "openFormulaEditorThenEsc",
+    "expectedText": "中文前缀中文后缀",
+    "expectedSelectionUtf16": { "start": 4, "end": 4 }
+  },
+  "nonParseGuards": [
+    {
+      "id": "guard-block-math-in-title",
+      "context": "title",
+      "input": "$$A_0$$",
+      "expectedNodes": [{ "kind": "text", "text": "$$A_0$$" }],
+      "expectedPrompt": "标题只支持行内公式，请改用单美元符"
+    },
+    {
+      "id": "guard-unclosed-dollar",
+      "context": "body",
+      "input": "成本约 $100 元",
+      "expectedNodes": [{ "kind": "text", "text": "成本约 $100 元" }]
+    },
+    {
+      "id": "guard-escaped-dollar",
+      "context": "body",
+      "input": "转义 \\$A_0\\$ 保持文本",
+      "expectedNodes": [{ "kind": "text", "text": "转义 \\$A_0\\$ 保持文本" }]
+    },
+    {
+      "id": "guard-code-block",
+      "context": "code",
+      "input": "echo $HOME/$USER",
+      "expectedParsedAsMath": false
+    },
+    {
+      "id": "guard-path",
+      "context": "path",
+      "input": "/sim/$synthetic_user/adc_a/run",
+      "expectedParsedAsMath": false
+    }
+  ],
+  "lifecycleChecks": [
+    "章节移位与撤销后，titleNodes 与正文公式宿主及样式保持不变",
+    "套用保留公式的模板后，新文档保留公式源文本且可双击回改",
+    "保存并重启后，公式源文本与选区恢复一致",
+    "导出 PDF 后，大纲与 PDF 层级一致，无内部绝对路径泄露"
+  ]
+}

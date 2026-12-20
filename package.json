@@ -1,0 +1,31 @@
+{
+  "name": "adc-notebook",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Offline Windows desktop notebook for analog IC design notes, simulation records, and script management.",
+  "main": "dist/src/shell/main.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json && node dist/src/shell/copy-assets.js",
+    "test": "tsc -p tsconfig.build.json && node dist/src/shell/copy-assets.js && node --test \"dist/tests/shell/*.test.js\"",
+    "test:all": "tsc -p tsconfig.build.json && node dist/src/shell/copy-assets.js && node --test \"dist/tests/**/*.test.js\"",
+    "start": "tsc -p tsconfig.build.json && node dist/src/shell/copy-assets.js && electron dist/src/shell/main.js",
+    "smoke": "tsc -p tsconfig.build.json && node dist/src/shell/copy-assets.js && node dist/src/shell/smoke-check.js",
+    "package:portable": "tsc -p tsconfig.build.json && node dist/src/shell/copy-assets.js && node dist/src/release/package-portable.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "katex": "0.16.21",
+    "sax": "1.6.1",
+    "yauzl": "2.10.0",
+    "buffer-crc32": "0.2.13"
+  },
+  "devDependencies": {
+    "@types/katex": "0.16.7",
+    "@types/node": "22.13.10",
+    "electron": "35.0.0",
+    "typescript": "5.8.2"
+  }
+}

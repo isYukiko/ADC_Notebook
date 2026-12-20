@@ -1,0 +1,61 @@
+{
+  "schemaVersion": "0.1.0",
+  "contractRef": "docs/CONTRACTS.md",
+  "prdRef": "docs/PRD.md",
+  "issueId": "ADC-004",
+  "syntheticOnly": true,
+  "project": {
+    "id": "proj-adc-a",
+    "name": "ADC_A",
+    "file": "project_adc_a.json"
+  },
+  "scenarios": {
+    "03": {
+      "title": "R05/H017 与 R06/H021 关联 CSV、同名双版本脚本与截图",
+      "prdSection": "8#03",
+      "files": [
+        "scenarios/prd_03_scripts_and_files/expected.json",
+        "scenarios/prd_03_scripts_and_files/adc_a_r05_tran.csv",
+        "scenarios/prd_03_scripts_and_files/dir_a/calc_settling.py",
+        "scenarios/prd_03_scripts_and_files/dir_b/calc_settling.py"
+      ]
+    },
+    "08": {
+      "title": "断网、大型仿真目录登记、无执行权限脚本与隔离 Linux 路径",
+      "prdSection": "8#08",
+      "files": [
+        "scenarios/prd_08_offline_windows.json"
+      ]
+    },
+    "20": {
+      "title": "PVT 余量计算、异常判定与状态汇总",
+      "prdSection": "8.1#20",
+      "files": [
+        "scenarios/prd_20_pvt_expected.json"
+      ]
+    },
+    "26": {
+      "title": "断网公式渲染/报错/回改与 Excel 制表符粘贴",
+      "prdSection": "8.1#26",
+      "files": [
+        "scenarios/prd_26_math_and_excel.json",
+        "scenarios/prd_26_excel_paste.tsv"
+      ]
+    },
+    "27": {
+      "title": "H1/H2/H3/正文/结论行内公式插入、取消与中文连续输入",
+      "prdSection": "8.1#27",
+      "files": [
+        "scenarios/prd_27_28_inline_math_and_lifecycle.json"
+      ]
+    },
+    "28": {
+      "title": "章节移位撤销、模板复用、保存重开、PDF 导出与误解析防护",
+      "prdSection": "8.1#28",
+      "files": [
+        "scenarios/prd_27_28_inline_math_and_lifecycle.json"
+      ]
+    }
+  },
+  "retestGuide": "retest_baseline.md"
+}

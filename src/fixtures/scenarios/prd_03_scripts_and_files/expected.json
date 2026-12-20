@@ -1,0 +1,73 @@
+{
+  "prdId": "03",
+  "syntheticOnly": true,
+  "sameNameScripts": [
+    {
+      "fileName": "calc_settling.py",
+      "relativePath": "scenarios/prd_03_scripts_and_files/dir_a/calc_settling.py",
+      "parentDir": "dir_a",
+      "fileId": "file-script-calc-settling-a",
+      "versionId": "ver-001",
+      "storageMode": "copy"
+    },
+    {
+      "fileName": "calc_settling.py",
+      "relativePath": "scenarios/prd_03_scripts_and_files/dir_b/calc_settling.py",
+      "parentDir": "dir_b",
+      "fileId": "file-script-calc-settling-b",
+      "versionId": "ver-002",
+      "storageMode": "copy"
+    }
+  ],
+  "records": {
+    "r05_h017": {
+      "circuitRevision": "R05",
+      "history": "H017",
+      "csvRef": {
+        "relativePath": "scenarios/prd_03_scripts_and_files/adc_a_r05_tran.csv",
+        "storageMode": "reference",
+        "maxPreviewLines": 200,
+        "executeCsvFormulas": false
+      },
+      "scriptRef": {
+        "fileId": "file-script-calc-settling-a",
+        "versionId": "ver-001",
+        "fileName": "calc_settling.py",
+        "parentDir": "dir_a"
+      },
+      "screenshotRef": {
+        "fileName": "adc_a_r05_wave_synthetic.png",
+        "storageMode": "copy",
+        "caption": "INT1 R05/H017 建立波形（合成基线）"
+      },
+      "conclusion": "建立误差 0.04 LSB <= 0.05 LSB，PASS。",
+      "verifiedStatus": "已核对"
+    },
+    "r06_h021": {
+      "circuitRevision": "R06",
+      "history": "H021",
+      "derivedFrom": "r05_h017",
+      "scriptRef": {
+        "fileId": "file-script-calc-settling-b",
+        "versionId": "ver-002",
+        "fileName": "calc_settling.py",
+        "parentDir": "dir_b"
+      },
+      "expectedClearedFields": [
+        "conclusion",
+        "verifiedStatus",
+        "results"
+      ],
+      "expectedPreservedOldRecord": {
+        "r05_h017_scriptVersionId": "ver-001",
+        "r05_h017_conclusion": "建立误差 0.04 LSB <= 0.05 LSB，PASS。"
+      }
+    }
+  },
+  "expectedDiffLines": [
+    "-SETTLING_WINDOW_NS = 15.0",
+    "+SETTLING_WINDOW_NS = 12.5",
+    "-TARGET_LSB = 0.05",
+    "+TARGET_LSB = 0.02"
+  ]
+}

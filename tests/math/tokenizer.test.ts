@@ -1,0 +1,212 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { mathInput as punctuation, mathWrap, render, isMathDisabledContext, serialize, tokenize } from '../../src/math';
+
+describe('math tokenizer & serializer', () => {
+  it('应按契约拆分标题、正文、结论中的行内单美元符公式', () => {
+    const input = 'INT1 增益 $A_0$ 与带宽 $f_u$';
+    for (const field of ['title', 'body', 'conclusion', 'note'] as const) {
+      const res = tokenize(input, { field, hostId: 'sec-01' });
+      assert.equal(res.errors.length, 0);
+      assert.deepStrictEqual(res.nodes, [
+        { kind: 'text', text: 'INT1 增益 ' },
+        { kind: 'math', tex: 'A_0', display: false },
+        { kind: 'text', text: ' 与带宽 ' },
+        { kind: 'math', tex: 'f_u', display: false },
+      ]);
+      assert.equal(serialize(res.nodes), input);
+    }
+  });
+
+  it('单美元符不独行且不允许跨行吞并后续段落', () => {
+    const crossLine = '第一段 $a + b\n第二段 c + d$';
+    const res = tokenize(crossLine, 'body');
+    assert.equal(res.errors.length, 2);
+    assert.equal(res.errors[0]!.code, 'UNCLOSED_DELIMITER');
+    assert.deepStrictEqual(res.nodes, [{ kind: 'text', text: crossLine }]);
+    assert.equal(serialize(res.nodes), crossLine);
+  });
+
+  it('双美元符优先匹配并支持多行块级公式', () => {
+    const samples = [
+      '$$\\sqrt{\\frac{kT}{C}}$$',
+      '$$H(z)=\\frac{1-z^{-1}}{1+\\alpha z^{-1}}$$',
+      '$$\\sum_{i=1}^{N}x_i^2$$',
+      '$$\n\\frac{a+b}{c+d}\n$$',
+    ];
+    for (const input of samples) {
+      const res = tokenize(input, 'body');
+      assert.equal(res.errors.length, 0);
+      assert.equal(res.nodes.length, 1);
+      const firstNode = res.nodes[0]!;
+      assert.equal(firstNode.kind, 'math');
+      if (firstNode.kind === 'math') {
+        assert.equal(firstNode.display, true);
+      }
+      assert.equal(serialize(res.nodes), input);
+    }
+  });
+
+  it('支持同一行两式与紧邻行内公式', () => {
+    const input = '$a+b$$c+d$';
+    const res = tokenize(input, 'body');
+    assert.equal(res.errors.length, 0);
+    assert.deepStrictEqual(res.nodes, [
+      { kind: 'math', tex: 'a+b', display: false },
+      { kind: 'math', tex: 'c+d', display: false },
+    ]);
+    assert.equal(serialize(res.nodes), input);
+  });
+
+  it('正确处理转义美元符与双反斜杠后的美元符', () => {
+    const escaped = '成本 \\$100 与增益 $A_0$';
+    const res1 = tokenize(escaped, 'body');
+    assert.equal(res1.errors.length, 0);
+    assert.deepStrictEqual(res1.nodes, [
+      { kind: 'text', text: '成本 \\$100 与增益 ' },
+      { kind: 'math', tex: 'A_0', display: false },
+    ]);
+    assert.equal(serialize(res1.nodes), escaped);
+
+    const doubleSlash = '\\\\$A_0$';
+    const res2 = tokenize(doubleSlash, 'body');
+    assert.equal(res2.errors.length, 0);
+    assert.deepStrictEqual(res2.nodes, [
+      { kind: 'text', text: '\\\\' },
+      { kind: 'math', tex: 'A_0', display: false },
+    ]);
+    assert.equal(serialize(res2.nodes), doubleSlash);
+
+    const innerEscaped = '$a + \\$5$';
+    const res3 = tokenize(innerEscaped, 'body');
+    assert.equal(res3.errors.length, 0);
+    assert.deepStrictEqual(res3.nodes, [{ kind: 'math', tex: 'a + \\$5', display: false }]);
+    assert.equal(serialize(res3.nodes), innerEscaped);
+  });
+
+  it('未闭合分隔符、空串与空公式保留原文并报告区间', () => {
+    const emptyRes = tokenize('', 'body');
+    assert.deepStrictEqual(emptyRes.nodes, []);
+    assert.deepStrictEqual(emptyRes.errors, []);
+    assert.equal(serialize(emptyRes.nodes), '');
+
+    const emptyInline = '前后 $  $ 文本';
+    const emptyInlineRes = tokenize(emptyInline, 'body');
+    assert.equal(emptyInlineRes.errors.length, 1);
+    assert.equal(emptyInlineRes.errors[0]!.code, 'EMPTY_MATH');
+    assert.deepStrictEqual(emptyInlineRes.errors[0]!.range, { start: 3, end: 7 });
+    assert.deepStrictEqual(emptyInlineRes.nodes, [{ kind: 'text', text: emptyInline }]);
+
+    const emptyBlock = '$$$$';
+    const emptyBlockRes = tokenize(emptyBlock, 'body');
+    assert.equal(emptyBlockRes.errors.length, 1);
+    assert.equal(emptyBlockRes.errors[0]!.code, 'EMPTY_MATH');
+    assert.deepStrictEqual(emptyBlockRes.nodes, [{ kind: 'text', text: '$$$$' }]);
+
+    const unclosedBlock = '推导 $$x_i^2';
+    const unclosedRes = tokenize(unclosedBlock, 'body');
+    assert.equal(unclosedRes.errors.length, 1);
+    assert.equal(unclosedRes.errors[0]!.code, 'UNCLOSED_DELIMITER');
+    assert.deepStrictEqual(unclosedRes.errors[0]!.range, { start: 3, end: 5 });
+    assert.equal(unclosedRes.errors[0]!.sourceText, '$$');
+    assert.deepStrictEqual(unclosedRes.nodes, [{ kind: 'text', text: unclosedBlock }]);
+  });
+
+  it('无空格中文边界与 UTF-16 代理对偏移正确', () => {
+    const zh = '建立时间$t_s$与误差$\\varepsilon$的关系';
+    const resZh = tokenize(zh, 'conclusion');
+    assert.equal(resZh.errors.length, 0);
+    assert.deepStrictEqual(resZh.nodes, [
+      { kind: 'text', text: '建立时间' },
+      { kind: 'math', tex: 't_s', display: false },
+      { kind: 'text', text: '与误差' },
+      { kind: 'math', tex: '\\varepsilon', display: false },
+      { kind: 'text', text: '的关系' },
+    ]);
+    assert.equal(serialize(resZh.nodes), zh);
+
+    const emojiUnclosed = '波形😀$x_i^2';
+    const resEmoji = tokenize(emojiUnclosed, 'body');
+    assert.equal(resEmoji.errors.length, 1);
+    // '波形' (2) + '😀' (2 UTF-16 code units) => '$' at index 4
+    assert.deepStrictEqual(resEmoji.errors[0]!.range, { start: 4, end: 5 });
+  });
+
+  it('标题禁止块级公式并保留原文给出提示', () => {
+    const titleWithBlock = '1.1 $$\\frac{kT}{C}$$ 噪声';
+    const res = tokenize(titleWithBlock, 'title');
+    assert.equal(res.errors.length, 1);
+    assert.equal(res.errors[0]!.code, 'BLOCK_MATH_IN_TITLE');
+    assert.equal(res.errors[0]!.sourceText, '$$\\frac{kT}{C}$$');
+    assert.deepStrictEqual(res.nodes, [{ kind: 'text', text: titleWithBlock }]);
+    assert.equal(serialize(res.nodes), titleWithBlock);
+  });
+
+  it('代码、脚本、路径、文件名与纯数据单元格不解析公式', () => {
+    const cases: Array<{ ctx: 'code' | 'script' | 'path' | 'filename' | 'dataCell'; text: string }> = [
+      { ctx: 'path', text: 'D:\\synth\\ADC_A\\$RUN_ID\\out.csv' },
+      { ctx: 'path', text: '/sim/adc_a/$TEST/psf' },
+      { ctx: 'filename', text: 'adc_$v1$.raw' },
+      { ctx: 'code', text: 'const gain = "$A_0$";' },
+      { ctx: 'script', text: 'echo $HOME && echo $$' },
+      { ctx: 'dataCell', text: '$100' },
+    ];
+    for (const item of cases) {
+      assert.equal(isMathDisabledContext(item.ctx), true);
+      const res = tokenize(item.text, item.ctx);
+      assert.equal(res.errors.length, 0);
+      assert.deepStrictEqual(res.nodes, [{ kind: 'text', text: item.text }]);
+      assert.equal(serialize(res.nodes), item.text);
+    }
+  });
+
+  it('回改 math 节点的 tex 后 serialize 输出新源码', () => {
+    const res = tokenize('噪声 $x_i^2$ 测试', 'body');
+    const mathNode = res.nodes[1]!;
+    assert.equal(mathNode.kind, 'math');
+    if (mathNode.kind === 'math') {
+      mathNode.tex = 'x_i^3';
+    }
+    assert.equal(serialize(res.nodes), '噪声 $x_i^3$ 测试');
+  });
+});
+
+it('Chinese punctuation is normalized only inside equations',()=>{
+  const input='正文（中文），$f（x，y）＝【a；b】$。$$［Z］＋１：２$$';
+  const expected='正文（中文），$f(x,y)=[a;b]$。$$[Z]+１:２$$';
+  assert.equal(punctuation.inline(input),expected);
+  assert.equal(serialize(tokenize(input).nodes),expected);
+  assert.equal(punctuation.tex('增益：｛R１，R２｝。'),'增益:{R１,R２}.');
+  assert.equal(punctuation.inline('普通（说明），$（未完成）'),'普通（说明），$（未完成）');
+  assert.equal(punctuation.inline('\\$（说明），$（x）$'),'\\$（说明），$(x)$');
+  // Live typing inside an unclosed inline or display equation normalizes up to caret only.
+  assert.equal(punctuation.inline('正文（中文），$f（x，y）',15),'正文（中文），$f(x,y)');
+  assert.equal(punctuation.inline('正文（中文），$正文（后续）',8),'正文（中文），$正文（后续）');
+  assert.equal(punctuation.inline('正文（中文），$$f（x）\n＋g（y）',20),'正文（中文），$$f(x)\n+g(y)');
+  // Unclosed single $ on line 1 must not cross newlines or corrupt prose before line 2 math.
+  assert.equal(
+    punctuation.inline('第一行 $a\n第二行（中文），$b（c，d）·e〖f〗$'),
+    '第一行 $a\n第二行（中文），$b(c,d).e[f]$',
+  );
+  assert.equal(punctuation.tex('a·b–c―d〖e〗﹐f﹔g﹕h﹛i﹜'),'a.b-c-d[e],f;g:h{i}');
+});
+
+it('mathWrap breaks long equations cleanly at top-level equals signs without disturbing inner scripts',()=>{
+  const chain='{\\omega}_{p1} = \\frac{1}{{\\alpha}_{1}} = \\frac{1}{{R}_{o1}{C}_{1}+{R}_{o2}{C}_{Ltot}+{R}_{z}{C}_{c}+{C}_{c}\\left({R}_{o1}+{R}_{o2}+{g}_{m2}{R}_{o1}{R}_{o2}\\right)} \\approx \\frac{1}{{g}_{m2}{R}_{o2}\\cdot {R}_{o1}{C}_{c}}';
+  const wrapped=mathWrap.wrap(chain);
+  assert.match(wrapped,/^\\begin\{aligned\}/);
+  assert.equal(wrapped.split('\\\\').length,3);
+  assert.ok(render(wrapped,true).ok);
+
+  const sumChain='I_s = \\sum_{i=1}^{N} a_i + \\sum_{j=1}^{M} b_j = \\frac{A_E B C k T^{4-n}}{W_B N_A} + \\frac{D_n q n_i^2}{L_n N_D} = D T^{\\eta} \\exp\\left(-\\frac{V_g}{V_T}\\right)';
+  const wrappedSum=mathWrap.wrap(sumChain);
+  assert.match(wrappedSum,/^\\begin\{aligned\}/);
+  assert.ok(wrappedSum.includes('\\sum_{i=1}^{N}'),'inner = inside subscript must not split');
+  assert.ok(render(wrappedSum,true).ok);
+
+  const shortEq='V_{out} = \\frac{R_2}{R_1} V_1';
+  assert.equal(mathWrap.wrap(shortEq),shortEq,'short equation stays on a single line');
+
+  const already='\\begin{aligned}a &= b \\\\ &= c\\end{aligned}';
+  assert.equal(mathWrap.wrap(already),already);
+});

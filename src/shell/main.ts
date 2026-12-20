@@ -1,0 +1,1065 @@
+import {ArchiveService,type ArchiveAction} from './archive-service';
+import {writeMarkdown} from '../print/markdown';
+import {writeWord} from '../print/word';
+import { app, BrowserWindow, clipboard, dialog, shell, Menu, ipcMain, nativeImage, session } from 'electron';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type {
+  BlockId,
+  DocumentId,
+  ProjectId,
+  RichTextFieldKind,
+  SectionId,
+  SectionLevel,
+} from '../contracts';
+import { DEFAULT_PRINT_STYLE, exportDocumentToPdf } from '../print';
+import { DesktopSessionController } from './desktop-session';
+import { resolveAssetPaths, verifyOfflineAssets } from './local-assets';
+import {
+  buildOfflineCspHeader,
+  isAllowedLocalUrl,
+  isExternalNetworkUrl,
+} from './offline-policy';
+
+let mainWindow: BrowserWindow | null = null;
+let sessionController: DesktopSessionController | null = null;
+let allowWindowClose = false;
+
+function getCliArgValue(flag: string): string | null {
+  const idx = process.argv.indexOf(flag);
+  if (idx >= 0 && idx + 1 < process.argv.length) {
+    return process.argv[idx + 1] ?? null;
+  }
+  return null;
+}
+
+function enforceOfflineSessionPolicy(): void {
+  const defaultSession = session.defaultSession;
+
+  defaultSession.webRequest.onBeforeRequest((details, callback) => {
+    if (isExternalNetworkUrl(details.url) || !isAllowedLocalUrl(details.url)) {
+      callback({ cancel: true });
+      return;
+    }
+    callback({ cancel: false });
+  });
+
+  const cspHeader = buildOfflineCspHeader();
+  defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    const responseHeaders = {
+      ...(details.responseHeaders ?? {}),
+      'Content-Security-Policy': [cspHeader],
+    };
+    callback({ responseHeaders });
+  });
+}
+
+async function renderHtmlToPdfBuffer(html: string, pageOptions: { pageSize?: string; printBackground?: boolean }): Promise<Buffer> {
+  const printWin = new BrowserWindow({
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+    },
+  });
+  try {
+    // Navigation URLs have a size limit. Keep the fixed, isolated print page
+    // independent of document size, and never put notes or image bytes in its URL.
+    const policy="default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'";
+    const blank='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+policy+'">';
+    await printWin.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(blank));
+    const wc=printWin.webContents;
+    await wc.executeJavaScript('window.printParts=[];void 0');
+    const chunk=512*1024;
+    for(let offset=0;offset<html.length;offset+=chunk){
+      const data=JSON.stringify(html.slice(offset,offset+chunk));
+      await wc.executeJavaScript('window.printParts.push('+data+');void 0');
+    }
+    const invalidImage=await wc.executeJavaScript(`(async()=>{
+      const parsed=new DOMParser().parseFromString(window.printParts.join(''),'text/html');
+      delete window.printParts;
+      document.head.append(...parsed.head.children);
+      document.body.replaceWith(parsed.body);
+      // Match the printable sheet width before measuring, independent of the hidden window.
+      document.body.style.width='calc('+${pageOptions.pageSize==='Letter'?195.9:190}+'mm - 48px)';
+      const images=Array.from(document.images);
+      const failed=await Promise.all(images.map(img=>img.decode().then(()=>false,()=>true)));
+      document.body.getBoundingClientRect();
+      await document.fonts.ready;
+      const fits=Array.from(document.querySelectorAll('.katex-display'),formula=>{
+        const width=formula.parentElement.clientWidth;
+        return [formula,(width-1)/formula.getBoundingClientRect().width];
+      });
+      for(const [formula,ratio] of fits)if(ratio>0&&ratio<1)formula.style.zoom=String(ratio);
+      // Measure once at the original column widths, then scale only the print copy.
+      const pageHeight=${pageOptions.pageSize==='Letter'?259.4:277}*96/25.4-48;
+      const tables=Array.from(document.querySelectorAll('.adcn-table-wrap > table'),table=>{
+        const wrap=table.parentElement;
+        const caption=wrap.querySelector('.block-labels');
+        const available=pageHeight-24-(caption?caption.offsetHeight+16:0);
+        const width=table.offsetWidth;
+        const contentWidth=Math.max(width,table.scrollWidth);
+        const ratio=Math.min(contentWidth>wrap.clientWidth?(wrap.clientWidth-2)/contentWidth:1,
+          available/Math.max(table.offsetHeight,table.scrollHeight));
+        return {table,width,ratio};
+      });
+      for(const {table,width,ratio} of tables)if(ratio>0&&ratio<1){
+        table.style.width=width+'px';
+        table.style.zoom=String(ratio);
+      }
+      return failed.indexOf(true);
+    })()`);
+    if(invalidImage>=0)throw Error('Cannot decode image '+(invalidImage+1)+'. Replace it and try again.');
+    const pdfBuf = await printWin.webContents.printToPDF({
+      pageSize: (pageOptions.pageSize as 'A4') ?? 'A4',
+      printBackground: pageOptions.printBackground ?? true,
+    });
+    return pdfBuf;
+  } finally {
+    if (!printWin.isDestroyed()) {
+      printWin.close();
+    }
+  }
+}
+
+function registerIpcHandlers(controller: DesktopSessionController): void {
+  const archives=new ArchiveService(controller);
+  ipcMain.handle('adc:archive',(_e,action:ArchiveAction,id:string)=>archives.request(mainWindow!,action,id));
+  controller.onSaveStatus=(project,status,message)=>{
+    if(mainWindow&&!mainWindow.isDestroyed()&&!mainWindow.webContents.isDestroyed())
+      mainWindow.webContents.send('adc:saveStatus',project,status,message);
+  };
+  ipcMain.handle('adc:search',(_e,q:string)=>controller.search(q));
+  ipcMain.handle('adc:saveTemplate',(_e,name:string)=>controller.saveTemplate(name));
+  ipcMain.handle('adc:listTemplates',()=>controller.listTemplates());
+  ipcMain.handle('adc:fromTemplate',(_e,id:string,name:string)=>controller.fromTemplate(id,name));
+  ipcMain.handle('adc:addGroup',(_e,id:SectionId)=>controller.addGroup(id));
+  ipcMain.handle('adc:resaveEquations',(_e,id:DocumentId)=>controller.resaveEquations(id));
+  ipcMain.handle('adc:editMathBlock', (_e, id: BlockId, tex: string,numbered?:boolean,wrapEquation?:boolean) => controller.editMathBlock(id, tex,numbered,wrapEquation));
+  ipcMain.handle('adc:getState', () => controller.getState());
+  ipcMain.handle('adc:ic',async (_event,c:import('./ic-records').IcCommand)=>{
+    if(c.action==='record'&&c.browse&&c.input.type==='script'){
+      const picked=await dialog.showOpenDialog(mainWindow!,{title:'Save a script version',properties:['openFile']});
+      return controller.ic(c,picked.canceled?undefined:picked.filePaths[0]);
+    }
+    return controller.ic(c);
+  });
+  ipcMain.handle('adc:previewScript',(_event,id:BlockId,index:number,diff:boolean)=>controller.previewScript(id,index,diff));
+  ipcMain.handle('adc:paste',event=>event.sender.paste());
+  ipcMain.handle('adc:edit', (_event, cmd: import('./desktop-session').EditCommand) =>
+  {
+    if(cmd.action==='body'&&cmd.content.kind==='image'){
+      try {
+        const image=nativeImage.createFromBuffer(Buffer.from(cmd.content.data));
+        if(image.isEmpty())throw new Error();
+        cmd.content.data=image.toPNG();
+      } catch {return {ok:false,message:'Invalid clipboard image.',state:controller.getState()};}
+    }
+    return controller.edit(cmd, dir => shell.trashItem(dir));
+  });
+  ipcMain.handle('adc:bin', () => controller.binItems());
+  let selectedParent:string|undefined;
+  const smoke=process.argv.includes('--smoke-real-ui')||process.argv.includes('--smoke-verify');
+  ipcMain.handle('adc:chooseStorage',async()=>{
+    if(smoke)return selectedParent=controller.libraryRoot;
+    const result=await dialog.showOpenDialog(mainWindow!,{
+      title:'Choose a location for the new project folder',properties:['openDirectory','createDirectory'],
+    });
+    if(result.canceled||!result.filePaths[0])return null;
+    let dir:string;
+    try{dir=fs.realpathSync.native(result.filePaths[0])}
+    catch{return {error:'The selected folder is unavailable. Choose another folder.'}}
+    const relative=path.relative(path.dirname(process.execPath),dir);
+    if(!relative||(!path.isAbsolute(relative)&&relative!=='..'&&!relative.startsWith('..'+path.sep)))
+      return {error:'Choose a location outside the application folder.'};
+    selectedParent=dir;
+    return dir;
+  });
+  ipcMain.handle('adc:createProject',(_e,name:string,folder?:string)=>{
+    if(smoke&&!folder)return controller.createProject(name);
+    if(!folder||folder!==selectedParent)return {ok:false,message:'Choose a storage folder first.',state:controller.getState()};
+    return controller.projectAt(folder,name);
+  });
+  ipcMain.handle('adc:changeLocation',async(_event,id:string)=>{
+    const project=controller.getState().projects.find(p=>p.id===id);
+    if(!project)return null;
+    const result=await dialog.showOpenDialog(mainWindow!,{
+      title:'Choose a new parent folder for '+project.name,properties:['openDirectory','createDirectory']});
+    if(result.canceled||!result.filePaths[0])return null;
+    try{
+      const parent=fs.realpathSync.native(result.filePaths[0]);
+      const relative=path.relative(path.dirname(process.execPath),parent);
+      if(!relative||(!path.isAbsolute(relative)&&relative!=='..'&&!relative.startsWith('..'+path.sep)))
+        return {ok:false,message:'Choose a location outside the application folder.',state:controller.getState()};
+      const confirm=await dialog.showMessageBox(mainWindow!,{
+        type:project.missing?'warning':'question',title:'Change storage location',
+        message:'Save '+project.name+' in a new folder under '+parent+'?',
+        detail:project.missing?'The original location is unavailable. Save the open documents now. Missing images, scripts and snapshots cannot be recovered from memory.':
+          'Existing folders will not be overwritten. The original data will be kept as a backup. Future edits will use the new location.',
+        buttons:['Cancel',project.missing?'Recover here':'Change location'],defaultId:0,cancelId:0});
+      if(confirm.response!==1)return null;
+      return controller.changeLocation(id,parent,project.missing);
+    }catch{return {ok:false,message:'Cannot access that folder.',state:controller.getState()}}
+  });
+  ipcMain.handle('adc:openProject',async(_event,reconnect?:string)=>{
+    const result=await dialog.showOpenDialog(mainWindow!,{title:'Open ADC Notebook project folder',properties:['openDirectory']});
+    if(result.canceled||!result.filePaths[0])return null;
+    const folder=result.filePaths[0];
+    const fail=(message:string)=>({ok:false,code:'PROJECT_FOLDER',message,state:controller.getState()});
+    if(fs.existsSync(path.join(folder,'library.meta.json')))return controller.projectAt(folder,undefined,reconnect);
+    if(!fs.existsSync(path.join(folder,'manifest.json')))
+      return fail('Choose a project folder containing library.meta.json or an exported archive containing manifest.json.');
+    if(reconnect!==undefined)return fail('Reconnect requires the original project folder. Use Open Project to restore an archive.');
+    const restored=await archives.request(mainWindow!,'recover','',folder);
+    if(!restored)return null;
+    if(!restored.folder)return fail(restored.error||restored.audit?.errors.join(' · ')||'Could not restore the archive.');
+    const opened=await controller.projectAt(restored.folder);
+    if(!opened.ok)return {...opened,message:'Copy restored to '+restored.folder+'. '+(opened.message||'Cannot open the copy.')};
+    return {...opened,message:'Opened an editable copy in '+restored.folder};
+  });
+  ipcMain.handle('adc:showFolder',async(_event,id:string)=>{
+    const folder=id===''?controller.libraryRoot:controller.projectFolder(id);
+    try{
+      if(!folder||!fs.statSync(folder,{throwIfNoEntry:false})?.isDirectory())return 'Folder unavailable.';
+      return await shell.openPath(folder);
+    }catch{return 'Folder unavailable.'}
+  });
+  ipcMain.handle('adc:switchProject', (_e, id: ProjectId) => controller.switchProject(id));
+  ipcMain.handle('adc:importWord',async(_event,dropped?:string)=>{
+    let file=dropped;
+    if(!file){
+      const choice=await dialog.showOpenDialog(mainWindow!,{title:'Import Word',properties:['openFile'],
+        filters:[{name:'Word Document',extensions:['docx']}]});
+      if(choice.canceled)return null;
+      file=choice.filePaths[0];
+    }
+    return file?controller.importWord(file):null;
+  });
+  ipcMain.handle('adc:importMarkdown',async(_event,dropped?:string)=>{
+    let file=dropped;
+    if(!file){
+      const choice=await dialog.showOpenDialog(mainWindow!,{title:'Import Markdown',properties:['openFile'],
+        filters:[{name:'Markdown',extensions:['md','markdown']}]});
+      if(choice.canceled||!choice.filePaths.length)return null;
+      file=choice.filePaths[0];
+    }
+    return file?controller.importMarkdown(file):null;
+  });
+  ipcMain.handle('adc:createDocument', (_e, name: string) => controller.createDocument(name));
+  ipcMain.handle('adc:renameDocument', (_e, docId: DocumentId, newName: string) =>
+    controller.renameDocument(docId, newName),
+  );
+  ipcMain.handle('adc:reorderDocuments', (_e, orderedIds: DocumentId[]) =>
+    controller.reorderDocuments(orderedIds),
+  );
+  ipcMain.handle('adc:openDocument', (_e, docId: DocumentId) => controller.openDocument(docId));
+  ipcMain.handle('adc:returnToHome', () => controller.returnToHome());
+  ipcMain.handle(
+    'adc:insertSection',
+    (_e, input: { parentSectionId: SectionId | null; level: SectionLevel; titleText: string; index?: number }) =>
+      controller.insertSection(input),
+  );
+  ipcMain.handle('adc:updateSectionTitle', (_e, sectionId: SectionId, rawTitle: string) =>
+    controller.updateSectionTitle(sectionId, rawTitle),
+  );
+  ipcMain.handle(
+    'adc:insertInlineMathInHost',
+    (_e, hostId: SectionId | BlockId, field: RichTextFieldKind, textUtf16Offset: number, tex: string) =>
+      controller.insertInlineMathInHost(hostId, field, textUtf16Offset, tex),
+  );
+  ipcMain.handle(
+    'adc:insertInlineMathAtSerializedOffset',
+    (_e, hostId: SectionId | BlockId, field: RichTextFieldKind, serializedOffset: number, tex: string) =>
+      controller.insertInlineMathAtSerializedOffset(hostId, field, serializedOffset, tex),
+  );
+  ipcMain.handle(
+    'adc:insertInlineMathInTitle',
+    (_e, sectionId: SectionId, utf16Offset: number, tex: string) =>
+      controller.insertInlineMathInTitle(sectionId, utf16Offset, tex),
+  );
+  ipcMain.handle(
+    'adc:reeditInlineMath',
+    (_e, hostId: SectionId | BlockId, field: RichTextFieldKind, mathNodeIndex: number, newTex: string) =>
+      controller.reeditInlineMath(hostId, field, mathNodeIndex, newTex),
+  );
+  ipcMain.handle('adc:insertParagraph', (_e, sectionId: SectionId, text: string, index?: number) =>
+    controller.insertParagraph(sectionId, text, index),
+  );
+  ipcMain.handle('adc:insertConclusion', (_e, sectionId: SectionId, text: string, index?: number) =>
+    controller.insertConclusion(sectionId, text, index),
+  );
+  ipcMain.handle('adc:insertMathBlock', (_e, sectionId: SectionId, tex: string, index?: number,numbered?:boolean,wrapEquation?:boolean) =>
+    controller.insertMathBlock(sectionId, tex, index,numbered,wrapEquation),
+  );
+  ipcMain.handle(
+    'adc:updateBlockInlineText',
+    (_e, blockId: BlockId, field: 'body' | 'conclusion', rawText: string) =>
+      controller.updateBlockInlineText(blockId, field, rawText),
+  );
+  ipcMain.handle('adc:updateConclusion', (_e, blockId: BlockId, text: string) =>
+    controller.updateConclusion(blockId, text),
+  );
+  ipcMain.handle('adc:pasteImage', (_event, section: SectionId, index: number, data?: Uint8Array) => {
+    const failure = (message:string) => ({ok:false, message, state:controller.getState()});
+    try {
+      const image = data ? nativeImage.createFromBuffer(Buffer.from(data)) : clipboard.readImage();
+      if (image.isEmpty()) return failure('Copy an image or screenshot, then press Ctrl+V.');
+      const png = image.toPNG();
+      if (!png.length) return failure('Could not convert this image to PNG.');
+      return controller.insertImage(section, 'Screenshot-' + Date.now() + '.png', index, png);
+    } catch { return failure('Could not read the clipboard image.'); }
+  });
+  ipcMain.handle('adc:insertImage', async (event, sectionId: SectionId, index?: number) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win) return controller.insertImage(sectionId);
+    const choice = await dialog.showOpenDialog(win, {
+      title: 'Insert image', properties: ['openFile'],
+      filters: [{ name: 'Image', extensions: ['png', 'jpg', 'jpeg'] }],
+    });
+    const file = choice.filePaths[0];
+    if (choice.canceled || !file) return {...controller.insertImage(sectionId),code:'CANCELED'};
+    if (!/\.(png|jpe?g)$/i.test(file) || nativeImage.createFromPath(file).isEmpty())
+      return {ok: false, code: 'IMAGE_IMPORT', message: 'Choose a valid PNG or JPEG image.', state: controller.getState()};
+    return controller.insertImage(sectionId, file, index);
+  });
+  ipcMain.handle('adc:saveImageAs',(event,docId:DocumentId,blockId?:BlockId)=>
+    controller.saveImageAs(docId,blockId,async(name,extensions)=>{
+      const win=BrowserWindow.fromWebContents(event.sender);
+      if(!win)return;
+      const result=await dialog.showSaveDialog(win,{
+        title:'Save image as',defaultPath:name,
+        filters:[{name:extensions[0]==='png'?'PNG image':'JPEG image',extensions}],
+      });
+      return result.canceled?undefined:result.filePath;
+    }));
+  ipcMain.handle('adc:readImage', async (_event, docId: DocumentId, blockId?: BlockId) => {
+    try {
+      const file = controller.imagePath(docId, blockId);
+      if (!file) return null;
+      const bytes=await fs.promises.readFile(file);
+      // Managed originals need no resize. Decode once in Chromium rather
+      // than decoding and re-encoding every image on the main thread.
+      if(blockId){
+        if(bytes.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')))return 'data:image/png;base64,'+bytes.toString('base64');
+        if(bytes[0]===255&&bytes[1]===216&&bytes[2]===255)return 'data:image/jpeg;base64,'+bytes.toString('base64');
+      }
+      const image = nativeImage.createFromBuffer(bytes);
+      if (image.isEmpty()) return null;
+      const {width, height} = image.getSize();
+      const scale = blockId ? 1 : Math.min(1, 640 / width, 300 / height);
+      return (scale < 1 ? image.resize({width: Math.max(1, Math.round(width * scale)),
+        height: Math.max(1, Math.round(height * scale))}) : image).toDataURL();
+    } catch { return null; }
+  });
+  ipcMain.handle('adc:pasteExcelTable', (_e, sectionId: SectionId, rawTsv: string, index?: number) =>
+    controller.pasteExcelTable(sectionId, rawTsv, index),
+  );
+  ipcMain.handle(
+    'adc:updateTableCellText',
+    (_e, blockId: BlockId, rowIndex: number, colIndex: number, nextText: string) =>
+      controller.updateTableCellText(blockId, rowIndex, colIndex, nextText),
+  );
+  ipcMain.handle(
+    'adc:dropTagOnSection',
+    (_e, tagId: string, targetSectionId: SectionId | null, targetKind: 'block_gap' | 'inline', textUtf16Offset = 0) =>
+      controller.dropTagOnSection(tagId, targetSectionId, targetKind, textUtf16Offset),
+  );
+  ipcMain.handle('adc:deleteSection', (_e, sectionId: SectionId, isEditingText = false) =>
+    controller.deleteSection(sectionId, isEditingText),
+  );
+  ipcMain.handle(
+    'adc:deleteBlock',
+    (_e, sectionId: SectionId, blockId: BlockId, isEditingText = false) =>
+      controller.deleteBlock(sectionId, blockId, isEditingText),
+  );
+  ipcMain.handle('adc:redo', () => controller.redo());
+  ipcMain.handle('adc:undo', (_event,expected) => controller.undo(expected));
+  ipcMain.handle('adc:commitDraft',(_e,...args:Parameters<DesktopSessionController['commitDraft']>)=>
+    controller.commitDraft(...args));
+  ipcMain.handle('adc:idleSave',()=>controller.idleSave());
+  ipcMain.handle('adc:saveNow', () => controller.saveNow());
+  ipcMain.handle('adc:reopenLibrary', () => controller.reopenLibrary());
+  ipcMain.handle('adc:toggleSidebar', (_e, side: 'left' | 'right') =>
+    controller.toggleSidebar(side),
+  );
+  ipcMain.handle('adc:setZoom', (_e, percent: number) => controller.setZoom(percent));
+  let lastExport:string|undefined;
+  ipcMain.handle('adc:openExport',async(event,file:string)=>{
+    if(event.sender!==mainWindow?.webContents||!lastExport||file!==lastExport||!/\.(pdf|md|docx)$/i.test(file))
+      return 'Export unavailable.';
+    if(!fs.existsSync(file))return 'The exported file was moved or deleted.';
+    shell.showItemInFolder(file);
+    return shell.openPath(file);
+  });
+  ipcMain.handle('adc:exportWord',async(_event,wrap=true)=>{
+    const active=controller.getExportSnapshot(wrap!==false);
+    if(!active)return {ok:false,error:'Open a document first.'};
+    try{
+      const name=active.document.name.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').trim()||'document';
+      const choice=await dialog.showSaveDialog(mainWindow!,{
+        title:'Export Word',defaultPath:name+'.docx',filters:[{name:'Word Document',extensions:['docx']}],
+      });
+      if(choice.canceled||!choice.filePath)return {ok:false,canceled:true};
+      const outputPath=/\.docx$/i.test(choice.filePath)?choice.filePath:choice.filePath+'.docx';
+      if(outputPath!==choice.filePath&&fs.existsSync(outputPath))return {ok:false,error:'Choose another filename.'};
+      writeWord(active.document,active.project,outputPath,id=>controller.imagePath(active.document.id,id));
+      lastExport=outputPath;
+      return {ok:true,outputPath};
+    }catch(err){return {ok:false,error:(err as Error).message};}
+  });
+  ipcMain.handle('adc:exportMarkdown',async()=>{
+    const active=controller.getActiveDocumentAndProject();
+    if(!active)return {ok:false,error:'Open a document first.'};
+    try{
+      const name=active.document.name.replace(/[<>:"/\\|?*]/g,'_')||'document';
+      const choice=await dialog.showSaveDialog(mainWindow!,{
+        title:'Export Markdown',defaultPath:name+'.md',filters:[{name:'Markdown',extensions:['md']}],
+      });
+      if(choice.canceled||!choice.filePath)return {ok:false,canceled:true};
+      const outputPath=/\.md$/i.test(choice.filePath)?choice.filePath:choice.filePath+'.md';
+      if(outputPath!==choice.filePath&&fs.existsSync(outputPath))return {ok:false,error:'Choose another filename.'};
+      writeMarkdown(active.document,active.project,outputPath,id=>controller.imagePath(active.document.id,id));
+      lastExport=outputPath;
+      return {ok:true,outputPath};
+    }catch(err){return {ok:false,error:(err as Error).message};}
+  });
+  ipcMain.handle('adc:exportPdf', async (_event,wrap=true) => {
+    const active = controller.getExportSnapshot(wrap!==false);
+    if (!active) {
+      return { ok: false, error: 'Open a document to export a PDF.' };
+    }
+    try{
+      const safeName=active.document.name.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').trim()||'document';
+      const smoke=process.argv.some(arg=>arg.startsWith('--smoke-'));
+      const defaultPath=path.join(controller.libraryRoot,'exports',safeName+'.pdf');
+      const libraryFilesDir=path.join(controller.projectRoot,'files');
+      const choice=smoke?{filePath:defaultPath,canceled:false}:await dialog.showSaveDialog(mainWindow!,{
+        title:'Export PDF',defaultPath:safeName+'.pdf',filters:[{name:'PDF',extensions:['pdf']}],
+      });
+      if(choice.canceled||!choice.filePath)return {ok:false,canceled:true};
+      const targetPath=/\.pdf$/i.test(choice.filePath)?choice.filePath:choice.filePath+'.pdf';
+      const result=await exportDocumentToPdf(active.document,active.project,{
+        outputPath:targetPath,uniqueName:smoke||targetPath!==choice.filePath,
+        style:DEFAULT_PRINT_STYLE,libraryFilesDir,renderPdf:renderHtmlToPdfBuffer,
+      });
+      // Do not send a second copy of the full print HTML through renderer IPC.
+      if(result.ok)lastExport=result.outputPath;
+      return {ok:result.ok,outputPath:result.outputPath,error:result.error};
+    }catch(err){
+      return {ok:false,error:err instanceof Error?err.message.slice(0,240):'Could not prepare the PDF.'};
+    }
+  });
+}
+
+async function runDomSmokeVerification(win: BrowserWindow, screenshotPath: string | null): Promise<void> {
+  const result = (await win.webContents.executeJavaScript(`
+    (async () => {
+      const api = window.adcNotebook;
+      if (!api) throw new Error('window.adcNotebook missing');
+      const root = document.getElementById('adcn-app-root');
+      if (!root) throw new Error('#adcn-app-root missing');
+
+      await api.createProject('ADC_A');
+      await api.createDocument('presim');
+      await api.insertSection({ parentSectionId: null, level: 1, titleText: 'INT1 仿真' });
+      let s = await api.getState();
+      const h1 = s.outline[0];
+      if (!h1) throw new Error('H1 not created');
+
+      await api.insertSection({ parentSectionId: h1.sectionId, level: 2, titleText: '建立时间 ' });
+      s = await api.getState();
+      const h2 = s.outline[1];
+      if (!h2) throw new Error('H2 not created');
+
+      await api.insertInlineMathInTitle(h2.sectionId, 5, 't_s');
+      await api.insertConclusion(h2.sectionId, '初稿结论');
+      s = await api.getState();
+      const conc = s.sections[1]?.blocks[0];
+      if (!conc) throw new Error('Conclusion not created');
+      await api.updateConclusion(conc.id, '建立时间满足 12-bit 指标');
+
+      await api.deleteSection(h2.sectionId, false);
+      await api.undo();
+      await api.saveNow();
+      await api.reopenLibrary();
+
+      if (typeof window.__adcnRenderFromMain === 'function') {
+        await window.__adcnRenderFromMain();
+      }
+      await new Promise((r) => setTimeout(r, 150));
+
+      const katexCount = document.querySelectorAll('.katex').length;
+      const outlineCount = document.querySelectorAll('.adcn-outline-item').length;
+      const hasPersistedConclusion = Array.from(
+        document.querySelectorAll('.adcn-block-item.conclusion textarea, .adcn-block-item.conclusion input')
+      ).some((el) => el.value.includes('建立时间满足 12-bit 指标'));
+      if (katexCount < 1) throw new Error('Expected rendered .katex in DOM');
+      if (outlineCount < 2) throw new Error('Expected >= 2 outline items in DOM');
+      if (!hasPersistedConclusion) {
+        throw new Error('Expected persisted conclusion text after reopen');
+      }
+      return { ok: true, katexCount, outlineCount };
+    })()
+  `)) as { ok: boolean; katexCount: number; outlineCount: number };
+
+  if (screenshotPath) {
+    const img = await win.webContents.capturePage();
+    fs.mkdirSync(path.dirname(screenshotPath), { recursive: true });
+    fs.writeFileSync(screenshotPath, img.toPNG());
+  }
+
+  console.log(JSON.stringify({ smokeVerify: result, screenshotPath }));
+}
+
+async function runRealUiRegression(
+  win: BrowserWindow,
+  libraryRoot: string,
+  screenshotPath: string | null,
+): Promise<void> {
+  const result = (await win.webContents.executeJavaScript(`
+    (async () => {
+      const waitTick = (ms = 120) => new Promise((r) => setTimeout(r, ms));
+      const waitFrames = () =>
+        new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const setVal = (el, val) => {
+        el.value = val;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+
+      // A modal's own padding and a drag that ends outside are not backdrop clicks.
+      document.getElementById('new-project').click();
+      const modalTest=document.getElementById('create-project');
+      const bounds=modalTest.getBoundingClientRect();
+      const press=(type,x,y)=>modalTest.dispatchEvent(new PointerEvent(type,{
+        bubbles:true,cancelable:true,isPrimary:true,button:0,clientX:x,clientY:y
+      }));
+      press('pointerdown',bounds.left+5,bounds.top+8);
+      press('click',bounds.left+5,bounds.top+8);
+      if(!modalTest.open)throw Error('Dialog padding dismissed the form');
+      press('pointerdown',bounds.left+5,bounds.top+8);
+      press('click',1,1);
+      if(!modalTest.open)throw Error('Drag dismissed the form');
+      press('pointerdown',1,1);
+      press('click',1,1);
+      if(modalTest.open)throw Error('Backdrop did not dismiss the form');
+
+      const sizes=document.querySelector('#text-size');
+      if(sizes.value!=='Normal'||Array.from(sizes.options,o=>o.value).join('|')!=='Larger|Normal|Smaller'||
+         document.querySelector('[data-format=clear]'))throw Error('Unexpected formatting toolbar');
+      // 1. Real UI click: create project ADC_UI via input + button
+      document.getElementById('new-project').click();
+      setVal(document.getElementById('input-new-project'), 'ADC_UI');
+      document.getElementById('choose-storage').click();
+      await waitTick();
+      document.getElementById('btn-new-project').click();
+      await waitTick(180);
+
+      const projListItems = Array.from(document.querySelectorAll('.adcn-project-item'));
+      if (!projListItems.some((el) => el.textContent.includes('ADC_UI'))) {
+        throw new Error('Left project list did not render ADC_UI');
+      }
+
+      const openDropdown=(id,expected)=>{
+        const trigger=document.getElementById(id);
+        trigger.click();
+        const labels=Array.from(document.querySelectorAll('#adcn-context-menu button'),b=>b.textContent);
+        if(labels.join('|')!==expected)throw new Error('Unexpected '+id+' choices: '+labels);
+        trigger.click();
+        if(!document.getElementById('adcn-context-menu').hidden)throw new Error('Cannot dismiss '+id);
+        trigger.click();
+        trigger.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+        if(!document.getElementById('adcn-context-menu').hidden||trigger.getAttribute('aria-expanded')!=='false')
+          throw Error('Escape did not dismiss '+id);
+      };
+      openDropdown('settings','Language|Equation Auto Wrap|Restore Default Workspace|Project Recovery|Help');
+      openDropdown('new-doc-menu','Blank Document|From Template|Import Markdown|Import Word');
+      if(document.querySelector('#btn-home,#close-left,#close-right,#window-menu,#help,#filter-pvt,#save-template'))
+        throw new Error('Redundant workspace controls still present');
+
+      // 2. Real UI click: create presim document
+      document.getElementById('add-doc').click();
+      setVal(document.getElementById('input-new-doc'), 'presim');
+      document.getElementById('btn-new-doc').click();
+      await waitTick(180);
+
+      if(!document.getElementById('adcn').hasAttribute('data-browse')||document.getElementById('btn-browse')?.getAttribute('aria-pressed')!=='true')
+        throw new Error('Documents should open in Browse Mode by default');
+      document.getElementById('btn-browse').click();
+      await waitTick(120);
+      if(document.getElementById('adcn').hasAttribute('data-browse'))
+        throw new Error('Could not exit default Browse Mode');
+
+      openDropdown('save-menu','Save|Save as Template…');
+      openDropdown('new-tab','Blank Document|From Template|Import Markdown|Import Word');
+      document.getElementById('project-home').click();
+      await waitTick(200);
+      document.getElementById('view-list').click();
+      if(document.querySelector('.docs .doc')||!document.querySelector('.recent button.doc-line'))
+        throw new Error('List view should render rows without preview cards');
+      document.getElementById('view-grid').click();
+      if(document.querySelector('.recent button.doc-line'))throw new Error('Grid should not duplicate the list');
+      const firstDoc = document.querySelector('.docs .doc');
+      firstDoc.click();
+      await waitTick(100);
+      if(!document.getElementById('adcn').hasAttribute('data-home')||!firstDoc.classList.contains('picked'))
+        throw new Error('Single-click should select the document on Home without opening it');
+      firstDoc.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true}));
+      await waitTick(200);
+      if(!document.getElementById('adcn').hasAttribute('data-browse'))
+        throw new Error('Reopening a document from Home should default to Browse Mode');
+      document.getElementById('btn-browse').click();
+      await waitTick(120);
+
+      // 3. Real UI click: add H1 and H2
+      document.getElementById('btn-add-h1').click();
+      await waitTick(150);
+      document.getElementById('btn-add-h2').click();
+      await waitTick(150);
+
+      // 4. Test exact formula insertion order: "放大器" -> +A_0 at end -> +f_u at end => "放大器$A_0$$f_u$"
+      let h2TitleInput = document.querySelectorAll('.adcn-title-input')[1];
+      if (!h2TitleInput) throw new Error('H2 title input missing');
+      h2TitleInput.focus();
+      setVal(h2TitleInput, '放大器');
+      h2TitleInput.dispatchEvent(new Event('change', { bubbles: true }));
+      await waitTick(150);
+
+      h2TitleInput = document.querySelectorAll('.adcn-title-input')[1];
+      h2TitleInput.focus();
+      h2TitleInput.setSelectionRange(3, 3);
+      const chooseHeadingAction = label => {
+        document.querySelectorAll('.adcn-section-card > .tag-bar')[1].dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
+        for(const name of ['Insert Tag',label]){
+          const item=Array.from(document.querySelectorAll('#adcn-context-menu button')).find(b=>b.textContent===name);
+          if(!item)throw new Error('Missing heading menu item '+name);
+          item.click();
+        }
+      };
+      chooseHeadingAction('Inline Equation…');
+      setVal(document.getElementById('tex'), 'A_0');
+      document.querySelector('#panel .actions .solid').click();
+      await waitTick(180);
+
+      h2TitleInput = document.querySelectorAll('.adcn-title-input')[1];
+      if (h2TitleInput.value !== '放大器$A_0$') {
+        throw new Error('Expected 放大器$A_0$ after 1st insert, got: ' + h2TitleInput.value);
+      }
+      // Put caret at end (8) and insert f_u
+      h2TitleInput.focus();
+      h2TitleInput.setSelectionRange(h2TitleInput.value.length, h2TitleInput.value.length);
+      chooseHeadingAction('Inline Equation…');
+      setVal(document.getElementById('tex'), 'f_u');
+      document.querySelector('#panel .actions .solid').click();
+      await waitTick(180);
+
+      h2TitleInput = document.querySelectorAll('.adcn-title-input')[1];
+      if (h2TitleInput.value !== '放大器$A_0$$f_u$') {
+        throw new Error('Expected exact order 放大器$A_0$$f_u$, got: ' + h2TitleInput.value);
+      }
+
+      // 5. Focused idle autosave test (<3s): focus paragraph textarea, type Chinese, do NOT blur or click Save, wait 2.2s
+      chooseHeadingAction('Text');
+      const paragraphDeadline=performance.now()+2500;
+      while(!document.querySelector('.adcn-block-item.paragraph textarea')&&performance.now()<paragraphDeadline)
+        await waitTick(20);
+      let paraTextarea = document.querySelector('.adcn-block-item.paragraph textarea');
+      if (!paraTextarea) throw new Error('Paragraph textarea missing');
+      paraTextarea.focus();
+      setVal(paraTextarea, '自动保存中文测试 $V_{DD}$');
+      await waitTick(2200);
+      if (document.activeElement !== paraTextarea) {
+        throw new Error('Idle autosave stole focus from paragraph textarea');
+      }
+
+      paraTextarea.setSelectionRange(1,4,'backward');
+      for(const pressed of ['true','false']){
+        await waitTick();
+        document.querySelector('[data-format=bold]').click();
+        await waitTick(180);
+        paraTextarea=document.querySelector('.adcn-block-item.paragraph textarea');
+        if(document.activeElement!==paraTextarea||paraTextarea.selectionStart!==1||paraTextarea.selectionEnd!==4||
+           paraTextarea.selectionDirection!=='backward'||document.querySelector('[data-format=bold]').getAttribute('aria-pressed')!==pressed)
+          throw Error('Formatting lost the selected range or toolbar state');
+      }
+
+      // Keep text redo available after the editor loses focus and the user saves.
+      const original=paraTextarea.value;
+      paraTextarea.setSelectionRange(original.length,original.length);
+      document.execCommand('insertText',false,' redo');
+      document.execCommand('undo');
+      if(paraTextarea.value!==original)throw new Error('Native text undo failed');
+      paraTextarea.blur();
+      await waitTick();
+      const redo=document.getElementById('btn-redo');
+      if(redo.disabled)throw new Error('Redo disabled after blur');
+      document.getElementById('btn-save').click();
+      await waitTick(200);
+      redo.click();
+      await waitTick();
+      const restored=document.querySelector('.adcn-block-item.paragraph textarea');
+      if(restored.value!==original+' redo')throw new Error('Redo failed after Save');
+      document.execCommand('undo');
+      if(restored.value!==original)throw new Error('Could not undo restored text');
+
+      return { phase1: 'ok', titleAfterTwoFormulas: h2TitleInput.value };
+    })()
+  `)) as { phase1: string; titleAfterTwoFormulas: string };
+
+  // Verify idle autosave ACTUALLY wrote to disk while still focused!
+  const projectsDir = path.join(libraryRoot, 'ADC_UI', 'projects');
+  const projFiles = fs.existsSync(projectsDir) ? fs.readdirSync(projectsDir).filter((f) => f.endsWith('.json')) : [];
+  if (projFiles.length === 0) {
+    throw new Error('Idle autosave did not persist project JSON to disk within 2.2s');
+  }
+  const diskContent = fs.readFileSync(path.join(projectsDir, projFiles[0]!), 'utf8');
+  if (!diskContent.includes('自动保存中文测试')) {
+    throw new Error('Idle autosave did not flush focused paragraph Chinese text to disk within 2.2s');
+  }
+
+  // Phase 2: conclusion, Excel paste, cell edit, global Save & Reopen, Export PDF, and frame-synced screenshot
+  const phase2 = (await win.webContents.executeJavaScript(`
+    (async () => {
+      const waitTick = (ms = 120) => new Promise((r) => setTimeout(r, ms));
+      const waitFrames = () =>
+        new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const setVal = (el, val) => {
+        el.value = val;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+
+      const menuItem = label => {
+        const item=Array.from(document.querySelectorAll('#adcn-context-menu button')).find(b=>b.textContent===label);
+        if(!item)throw new Error('Missing tag menu item '+label);
+        item.click();
+      };
+      const openActions = () => {
+        const card=document.querySelectorAll('.adcn-section-card')[1];
+        card.querySelector(':scope > .tag-bar').click();
+        const bar=card.querySelector(':scope > .tag-bar');
+        const rect=bar.getBoundingClientRect();
+        if(card.querySelector('.grip')||document.elementFromPoint(card.getBoundingClientRect().right+12,rect.top+10)!==card.querySelector(':scope > .tag-gutter'))
+          throw new Error('Heading gutter must select the tag without a grip');
+        bar.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
+      };
+      openActions();
+      const labels = () => Array.from(document.querySelectorAll('#adcn-context-menu button'),b=>b.textContent);
+      if(labels().slice(0,6).join('|')!=='Copy Tag|Cut Tag|Paste Here|Change Type|Insert Tag|Properties'||labels().includes('Select All'))
+        throw new Error('Heading menu should start with tag actions only');
+      menuItem('Insert Tag');
+      menuItem('Conclusion');
+      await waitTick(150);
+      const concTextarea = document.querySelector('.adcn-block-item.conclusion textarea');
+      concTextarea.focus();
+      concTextarea.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
+      if(!labels().includes('Select All')||labels().includes('Cut Tag'))throw new Error('Expected text commands');
+      const editItems=Array.from(document.querySelectorAll('#adcn-context-menu .menu-row button'));
+      if(editItems.some((el,i)=>i&&el.getBoundingClientRect().top<=editItems[i-1].getBoundingClientRect().top))
+        throw Error('Expected one action per menu row');
+      if(labels().some(l=>l==='Inline Equation…'||l==='Equation Reference…'))throw Error('Unexpected equation shortcuts');
+      if(labels().at(-1)!=='Delete Block')throw Error('Expected top-level Delete Block');
+      menuItem('Tag Actions');
+      if(!document.querySelector('#adcn-context-menu > .flyout'))throw Error('Missing nested tag menu');
+      if(!labels().includes('Undo')||!labels().includes('Select All')||labels().filter(label=>label==='Delete Block').length!==1)
+        throw new Error('Expected compact block menu');
+      if(labels().some(label=>label.includes('Movement'))||!labels().includes('Cut Tag'))
+        throw new Error('Unexpected movement controls');
+      menuItem('Properties');
+      if(!document.querySelector('#properties #labels')||document.querySelector('#stage,#important,#locked'))
+        throw new Error('Unexpected tag properties');
+      document.body.click();
+      setVal(concTextarea, '最终结论：带宽 $f_u$ 满足要求');
+
+      openActions();
+      menuItem('Insert Tag');
+      menuItem('Table');
+      const tsvInput = document.querySelector('#panel textarea');
+      setVal(tsvInput, 'Corner' + String.fromCharCode(9) + 'PM' + String.fromCharCode(10) + 'tt' + String.fromCharCode(9) + '62.5');
+      document.querySelector('#panel .actions .solid').click();
+      await waitTick(150);
+
+      const filter=document.getElementById('tag-filter');
+      filter.click();
+      const filterBy=key=>Array.from(document.querySelectorAll('.tag-choice')).find(b=>b.dataset.kind===key).click();
+      const visibleKinds=()=>Array.from(document.querySelectorAll('.adcn-block-item'),b=>
+        b.closest('[hidden]')?'':b.dataset.kind).filter(Boolean).sort().join('|');
+      filterBy('table');
+      if(visibleKinds()!=='table'||document.querySelectorAll('.adcn-outline-item:not([hidden])').length!==2)
+        throw new Error('Filter must retain parent heading and matching child');
+      filterBy('conclusion');
+      if(visibleKinds()!=='conclusion|table')throw new Error('Multi-select filter did not show both types');
+      filterBy('');
+      if(!visibleKinds().includes('paragraph'))throw new Error('All Tags did not restore text');
+      filter.click();
+      const cellInput = document.querySelector('.adcn-table-cell-input');
+      setVal(cellInput, '63.8');
+      cellInput.dispatchEvent(new Event('change', { bubbles: true }));
+      await waitTick(150);
+
+      document.getElementById('btn-save').click();
+      await waitTick(250);
+      if(document.getElementById('btn-reopen'))throw new Error('Unexpected reload control');
+      const reopened=await window.adcNotebook.reopenLibrary();
+      if(!reopened.ok)throw new Error('Could not reopen test library');
+      await window.__adcnRenderFromMain();
+
+      const reopenedTitle = document.querySelectorAll('.adcn-title-input')[1]?.value ?? '';
+      const reopenedPara = document.querySelector('.adcn-block-item.paragraph textarea')?.value ?? '';
+      const reopenedConc = document.querySelector('.adcn-block-item.conclusion textarea')?.value ?? '';
+      const reopenedCell = document.querySelector('.adcn-table-cell-input')?.value ?? '';
+
+      if (reopenedTitle !== '放大器$A_0$$f_u$') {
+        throw new Error('Title order lost after reopen: ' + reopenedTitle);
+      }
+      if (!reopenedPara.includes('自动保存中文测试')) {
+        throw new Error('Paragraph lost after reopen: ' + reopenedPara);
+      }
+      if (!reopenedConc.includes('最终结论：带宽')) {
+        throw new Error('Conclusion lost after reopen: ' + reopenedConc);
+      }
+      if (reopenedCell !== '63.8') {
+        throw new Error('Table cell lost after reopen: ' + reopenedCell);
+      }
+
+      // Regression: image-heavy documents exceeded Chromium's navigation URL limit.
+      const canvas=document.createElement('canvas');
+      canvas.width=1024;canvas.height=720;
+      const graphics=canvas.getContext('2d'),pixels=graphics.createImageData(canvas.width,canvas.height);
+      let seed=7;
+      for(let i=0;i<pixels.data.length;i+=4){
+        seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+        pixels.data[i]=seed>>>24;pixels.data[i+1]=(seed>>>16)&255;
+        pixels.data[i+2]=(seed>>>8)&255;pixels.data[i+3]=255;
+      }
+      graphics.putImageData(pixels,0,0);
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve));
+      const last=(await window.adcNotebook.getState()).sections.at(-1);
+      const image=await window.adcNotebook.pasteImage(last.id,last.blocks.length,new Uint8Array(await blob.arrayBuffer()));
+      if(blob.size<1600000||!image.ok)throw Error('Could not create the large PDF test image.');
+      await window.__adcnRenderFromMain();
+      const browseBtn = document.getElementById('btn-browse');
+      if (!browseBtn) throw new Error('Browse Mode button missing');
+      browseBtn.click();
+      await waitTick(120);
+      if (!document.getElementById('adcn')?.hasAttribute('data-browse')) throw new Error('Browse Mode attribute not set');
+      if (!document.getElementById('btn-save')?.disabled) throw new Error('Save should be disabled in Browse Mode');
+      const browsePara = document.querySelector('.adcn-block-item.paragraph');
+      const browseParaTa = browsePara?.querySelector('textarea');
+      const browseParaPreview = browsePara?.querySelector('.adcn-rich-preview');
+      if (!browseParaTa?.readOnly) throw new Error('Paragraph textarea should be readOnly in Browse Mode');
+      browsePara?.querySelector('.tag-bar')?.click();
+      browseParaPreview?.click();
+      if (document.activeElement === browseParaTa) throw new Error('Paragraph became editable in Browse Mode');
+      const countBeforeDel = document.querySelectorAll('.adcn-block-item').length;
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+      await waitTick(100);
+      if (document.querySelectorAll('.adcn-block-item').length !== countBeforeDel) throw new Error('Delete removed block in Browse Mode');
+      document.querySelector('.adcn-block-item.math')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      if (document.getElementById('panel')?.open) throw new Error('Math editor opened in Browse Mode');
+      if (document.getElementById('adcn')?.hasAttribute('data-browse')) throw new Error('Math double-click did not exit Browse Mode');
+      browseBtn.click();
+      await waitTick(100);
+      if (!document.getElementById('adcn')?.hasAttribute('data-browse')) throw new Error('Browse Mode did not resume');
+      const browseCell = document.querySelector('.adcn-table td[data-address]');
+      browseCell?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      if (document.activeElement === browseCell?.querySelector('textarea')) throw new Error('Table cell became editable in Browse Mode');
+      await waitTick(120);
+      if (document.getElementById('adcn')?.hasAttribute('data-browse')) throw new Error('Browse Mode did not exit');
+      if (browseParaTa?.readOnly) throw new Error('Paragraph remained readOnly after exiting Browse Mode');
+      browseParaPreview?.click();
+      if (document.activeElement !== browseParaTa) throw new Error('Paragraph did not become editable after exiting Browse Mode');
+      browseParaTa.blur();
+      // Verify preset formula insertion inside Insert/Edit equation is undoable via native Ctrl+Z undo stack.
+      document.querySelector('#toolbox-list [data-tag="tag-math"]')?.click();
+      await waitTick(80);
+      const texArea = document.getElementById('tex');
+      const wrapBox = document.getElementById('dialog-wrap');
+      const presetBtn = document.querySelector('#math-presets .math-preset-btn');
+      if (!texArea || wrapBox || !presetBtn) throw new Error('Edit equation controls missing');
+      const texBefore = texArea.value;
+      presetBtn.click();
+      if (texArea.value === texBefore) throw new Error('Preset formula did not insert into #tex');
+      document.execCommand('undo');
+      if (texArea.value !== texBefore) throw new Error('Preset formula insertion could not be undone: ' + texArea.value);
+      document.getElementById('panel')?.close();
+      document.getElementById('export-menu').click();
+      const formats=Array.from(document.querySelectorAll('#adcn-context-menu button'));
+      if(formats.map(b=>b.textContent).join('|')!=='Word (.docx)|Markdown (.md)|PDF (.pdf)')throw new Error('Export menu options missing');
+      formats[2].click();
+      for (let i = 0; i < 120; i++) {
+        await waitTick(100);
+        const st = document.getElementById('adcn-statusbar')?.innerText ?? '';
+        if (st.includes('PDF exported')) {
+          break;
+        }
+      }
+      await waitFrames();
+
+      const statusText = document.getElementById('adcn-statusbar')?.innerText ?? '';
+      if (!statusText.includes('PDF exported')) {
+        throw new Error('Expected PDF export status in statusbar, got: ' + statusText);
+      }
+      return {
+        ok: true,
+        reopenedTitle,
+        exportImageBytes:blob.size,
+        reopenedCell,
+        katexCount: document.querySelectorAll('.katex').length,
+        statusText,
+      };
+    })()
+  `)) as { ok: boolean; reopenedTitle: string; reopenedCell: string; katexCount: number; statusText: string };
+
+  if (screenshotPath) {
+    const img = await win.webContents.capturePage();
+    fs.mkdirSync(path.dirname(screenshotPath), { recursive: true });
+    fs.writeFileSync(screenshotPath, img.toPNG());
+  }
+
+  console.log(JSON.stringify({ realUiRegression: { ...result, ...phase2 }, screenshotPath }));
+}
+
+function createMainWindow(libraryRoot: string): BrowserWindow {
+  const distRoot = path.resolve(__dirname, '..', '..');
+  const assets = resolveAssetPaths(distRoot);
+  const check = verifyOfflineAssets(assets);
+  if (!check.ok) {
+    throw new Error(`Offline assets incomplete: ${check.missing.join(', ')}`);
+  }
+
+  const isHeadlessSmoke =
+    process.argv.includes('--smoke-exit') ||
+    process.argv.includes('--smoke-verify') ||
+    process.argv.includes('--smoke-real-ui');
+
+  const win = new BrowserWindow({
+    width: 1360,
+    height: 860,
+    minWidth: 960,
+    minHeight: 640,
+    title: 'ADC Notebook',
+    show: false,
+    webPreferences: {
+      preload: assets.preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+    },
+  });
+
+  win.webContents.on('context-menu', (_event, params) => {
+    if (!params.isEditable) return;
+    Menu.buildFromTemplate([
+      {role:'undo',label:'Undo'}, {role:'redo',label:'Redo'}, {type:'separator'},
+      {role:'cut',label:'Cut'}, {role:'copy',label:'Copy'}, {role:'paste',label:'Paste'},
+      {role:'selectAll',label:'Select All'},
+    ]).popup({window:win});
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    if (!isAllowedLocalUrl(targetUrl)) {
+      event.preventDefault();
+    }
+  });
+
+  let closing = false;
+  win.on('close', (event) => {
+    if (allowWindowClose || !sessionController) {
+      return;
+    }
+    event.preventDefault();
+    if (closing) return;
+    closing = true;
+    void (async () => {
+        const ready = await win.webContents.executeJavaScript(
+          "typeof window.__adcnFlushDrafts === 'function' && window.__adcnFlushDrafts()"
+        ).catch(() => false);
+        const res = ready === true
+          ? await sessionController!.shutdown(false)
+          : {ok:false, message:'Finish editing and check any incomplete formulas.'};
+      if (!res.ok) {
+        const choice = await dialog.showMessageBox(win, {
+          type: 'error',
+          title: 'Save failed',
+          message: `Could not save before closing. ${res.message ?? 'Unknown error'}`,
+          buttons: ['Keep editing', 'Discard unsaved changes and exit'],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        if (choice.response === 1) {
+          await sessionController!.shutdown(true);
+          allowWindowClose = true;
+          win.close();
+        }
+        return;
+      }
+      allowWindowClose = true;
+      win.close();
+    })().finally(() => { closing = false; });
+  });
+
+  win.once('ready-to-show', () => {
+    if (process.argv.includes('--smoke-exit')) {
+      void (async () => {
+        await sessionController?.shutdown(true);
+        app.exit(0);
+      })();
+      return;
+    }
+    if (!isHeadlessSmoke) {
+      win.show();
+    }
+  });
+
+  if (process.argv.includes('--smoke-verify') || process.argv.includes('--smoke-real-ui')) {
+    const screenshotPath = getCliArgValue('--screenshot');
+    const isRealUi = process.argv.includes('--smoke-real-ui');
+    win.webContents.once('did-finish-load', () => {
+      void (async () => {
+        try {
+          if (isRealUi) {
+            await runRealUiRegression(win, libraryRoot, screenshotPath);
+          } else {
+            await runDomSmokeVerification(win, screenshotPath);
+          }
+          await sessionController?.shutdown(true);
+          app.exit(0);
+        } catch (err) {
+          console.error(err);
+          await sessionController?.shutdown(true);
+          app.exit(1);
+        }
+      })();
+    });
+  }
+
+  void win.loadFile(assets.htmlPath);
+  return win;
+}
+
+app.commandLine.appendSwitch('lang','en-US');
+app.whenReady().then(async () => {
+  Menu.setApplicationMenu(null);
+  enforceOfflineSessionPolicy();
+  const libraryArg = getCliArgValue('--library');
+  const libraryRoot = libraryArg ?? path.join(app.getPath('userData'), 'library');
+  sessionController = await DesktopSessionController.open(libraryRoot);
+  registerIpcHandlers(sessionController);
+  mainWindow = createMainWindow(libraryRoot);
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      mainWindow = createMainWindow(libraryRoot);
+    }
+  });
+});
+
+app.on('window-all-closed', () => {
+  mainWindow = null;
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

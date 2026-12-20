@@ -1,0 +1,45 @@
+{
+  "prdId": "08",
+  "syntheticOnly": true,
+  "environment": {
+    "os": "Windows",
+    "network": "disconnected",
+    "externalFontRequests": 0,
+    "remoteMathServiceCalls": 0,
+    "telemetryEvents": 0
+  },
+  "largeSimulationDirectory": {
+    "displayPath": "D:\\synthetic_sim\\ADC_A\\R05_H017_maestro_large",
+    "simulatedFileCount": 12000,
+    "simulatedTotalBytes": 5368709120,
+    "storageMode": "directoryPathOnly",
+    "expected": {
+      "recursiveScan": false,
+      "copiedToLibrary": false,
+      "uiBlocked": false,
+      "editorAndSearchAvailable": true
+    }
+  },
+  "nonExecutableScript": {
+    "fileName": "calc_settling_readonly.py",
+    "windowsAclExecute": false,
+    "storageMode": "copy",
+    "expected": {
+      "autoExecute": false,
+      "shellSpawn": false,
+      "readOnlyPreviewAvailable": true,
+      "previewMaxLines": 200,
+      "previewMaxBytes": 1048576
+    }
+  },
+  "isolatedLinuxRecord": {
+    "environment": "Linux",
+    "pathText": "/sim/synthetic_user/adc_a/r05/maestro/results/H017",
+    "expected": {
+      "connectionAttempted": false,
+      "markedAsMissing": false,
+      "searchable": true,
+      "copyableText": true
+    }
+  }
+}

@@ -1,0 +1,126 @@
+{
+  "prdId": "20",
+  "syntheticOnly": true,
+  "summaryPriorityOrder": [
+    "ERROR",
+    "FAIL",
+    "未检查",
+    "PASS"
+  ],
+  "cases": [
+    {
+      "id": "pvt-pm-fail",
+      "parameter": "PM",
+      "lowerLimit": 60,
+      "upperLimit": null,
+      "limitUnit": "deg",
+      "resultValue": 58,
+      "resultUnit": "deg",
+      "expectedMargin": -2,
+      "expectedStatus": "FAIL",
+      "expectedReason": "低于下限"
+    },
+    {
+      "id": "pvt-pm-pass-boundary",
+      "parameter": "PM",
+      "lowerLimit": 60,
+      "upperLimit": null,
+      "limitUnit": "deg",
+      "resultValue": 60,
+      "resultUnit": "deg",
+      "expectedMargin": 0,
+      "expectedStatus": "PASS",
+      "expectedReason": "余量为 0，满足下限"
+    },
+    {
+      "id": "pvt-pm-unit-mismatch",
+      "parameter": "PM",
+      "lowerLimit": 60,
+      "upperLimit": null,
+      "limitUnit": "deg",
+      "resultValue": 60,
+      "resultUnit": "V",
+      "expectedMargin": null,
+      "expectedStatus": "ERROR",
+      "expectedReason": "单位不符",
+      "allowManualPassOverride": false
+    },
+    {
+      "id": "pvt-pm-unfilled",
+      "parameter": "PM",
+      "lowerLimit": 60,
+      "upperLimit": null,
+      "limitUnit": "deg",
+      "resultValue": null,
+      "resultUnit": "deg",
+      "expectedMargin": null,
+      "expectedStatus": "未检查",
+      "expectedReason": "结果未填"
+    },
+    {
+      "id": "pvt-pm-non-finite",
+      "parameter": "PM",
+      "lowerLimit": 60,
+      "upperLimit": null,
+      "limitUnit": "deg",
+      "resultValue": "NaN",
+      "resultUnit": "deg",
+      "expectedMargin": null,
+      "expectedStatus": "ERROR",
+      "expectedReason": "非有限数值",
+      "mustNotCoerceToZero": true
+    },
+    {
+      "id": "pvt-bilateral-pass",
+      "parameter": "VCM",
+      "lowerLimit": 0.85,
+      "upperLimit": 0.95,
+      "limitUnit": "V",
+      "resultValue": 0.88,
+      "resultUnit": "V",
+      "expectedMargin": 0.03,
+      "expectedStatus": "PASS",
+      "expectedReason": "双边余量取 min(0.88-0.85, 0.95-0.88)"
+    },
+    {
+      "id": "pvt-invalid-limits",
+      "parameter": "Gain",
+      "lowerLimit": 80,
+      "upperLimit": 60,
+      "limitUnit": "dB",
+      "resultValue": 70,
+      "resultUnit": "dB",
+      "expectedMargin": null,
+      "expectedStatus": "ERROR",
+      "expectedReason": "下限大于上限"
+    }
+  ],
+  "aggregationCases": [
+    {
+      "id": "agg-mixed-priority",
+      "counts": {
+        "ERROR": 2,
+        "FAIL": 1,
+        "未检查": 1,
+        "PASS": 3,
+        "N/A": 1,
+        "deprecated": 1
+      },
+      "expectedSummaryStatus": "ERROR",
+      "expectedAbnormalCount": 3,
+      "notes": "异常数为 ERROR + FAIL = 3；N/A 与已废弃项不计入"
+    },
+    {
+      "id": "agg-all-na",
+      "counts": {
+        "ERROR": 0,
+        "FAIL": 0,
+        "未检查": 0,
+        "PASS": 0,
+        "N/A": 4
+      },
+      "expectedSummaryStatus": "暂无验证项",
+      "mustNotBePass": true
+    }
+  ]
+}
