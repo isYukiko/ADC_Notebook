@@ -1,5 +1,6 @@
+import {withoutHeadings} from '../outline/drag-heading';
 import {randomUUID} from 'node:crypto';
-import type {Block,BlockId,Document,DocumentId,DocumentPatch,Project,Section,SectionId,SectionLevel,TransactionRecord} from '../contracts';
+import type {InlineNode,ParagraphBlock,Block,BlockId,Document,DocumentId,DocumentPatch,Project,Section,SectionId,SectionLevel,TransactionRecord} from '../contracts';
 import {applyDocumentPatch} from '../outline/transaction-undo';
 import {remapEquations} from '../editor/equation-refs';
 
@@ -73,16 +74,79 @@ function remove(change:Change,entries:Entry[]){
 }
 
 /** Delete the exact set shown in the confirmation, in one undoable operation. */
-export function deleteTags(doc:Document,ids:string[]){
-  const {entries}=collectTags(doc,ids,false);
-  if(entries.length!==new Set(ids).size)
-    throw Error('The selected section changed. Select the tags again.');
+export function deleteTags(doc:Document,ids:string[],headingOnly:readonly string[]=[]){
+  const remaining=new Set(ids);
+  const titles=new Set<SectionId>();
+  for(const id of headingOnly){
+    const row=doc.sections[id as SectionId];
+    if(!remaining.delete(id)||!row||row.preamble)
+      throw Error('The selected heading changed. Select the tags again.');
+    titles.add(row.id);
+  }
   const change=new Change(doc);
-  remove(change,entries);
+  if(remaining.size||!titles.size){
+    const {entries}=collectTags(doc,[...remaining],false);
+    if(entries.length!==remaining.size)
+      throw Error('The selected section changed. Select the tags again.');
+    remove(change,entries);
+  }
+  if(titles.size){
+    const next=withoutHeadings(change.doc,titles,()=>randomUUID() as SectionId);
+    const order=(value:Document):DocumentPatch=>({op:'reorder_headings',sections:value.sections,rootSectionIds:value.rootSectionIds});
+    change.apply(order(next),order(change.doc));
+  }
   return change.finish(randomUUID() as TransactionRecord['id'],'Delete tags');
 }
 
-export function pasteTags(project:Project,target:Document,clip:TagClip,at?:string,after?:string,drop?:{index:number}|{heading:true}){
+// Split only text nodes. Delimiters, equations and formatting stay intact.
+function paragraphs(nodes:readonly InlineNode[]){
+  const parts:InlineNode[][]=[];
+  let line:InlineNode[]=[];
+  const finish=()=>{
+    if(line.some(n=>n.kind==='math'||n.text.trim()))parts.push(line);
+    line=[];
+  };
+  for(const node of nodes){
+    if(node.kind==='math'){line.push(node);continue}
+    node.text.split(/\r\n?|\n/).forEach((text,i)=>{
+      if(i)finish();
+      if(text)line.push({...node,text});
+    });
+  }
+  finish();
+  return parts;
+}
+
+export function reshapeText(doc:Document,ids:string[],action:'mergeText'|'splitText'){
+  const {entries}=collectTags(doc,ids,false);
+  const blocks=entries.map(({block})=>{
+    if(block?.kind!=='paragraph')throw Error('Select only Text tags.');
+    return block;
+  });
+  const first=blocks[0]!,section=entries[0]!.section;
+  const merge=action==='mergeText';
+  if(merge?blocks.length<2:blocks.length!==1)throw Error('Select the Text tags again.');
+  const change=new Change(doc);
+  const now=new Date().toISOString();
+  const parts=merge?[blocks.flatMap((b,i):InlineNode[]=>i?[{kind:'text',text:'\n'},...b.nodes]:[...b.nodes])]:paragraphs(first.nodes);
+  if(!merge&&parts.length<2)throw Error('Select a Text tag with multiple paragraphs.');
+  const labels=merge?[...new Set(blocks.flatMap(b=>b.tags.labels))]:first.tags.labels;
+  const next:ParagraphBlock={...first,nodes:parts[0]!,tags:{...first.tags,labels},revision:first.revision+1,updatedAt:now};
+  const blockId=first.id;
+  change.apply({op:'update_block',blockId,previousBlock:first,nextBlock:next},
+    {op:'update_block',blockId,previousBlock:next,nextBlock:first});
+  if(merge)remove(change,entries.slice(1));
+  const index=section.blockIds.indexOf(blockId),sectionId=section.id;
+  for(let i=1;i<parts.length;i++){
+    const id=randomUUID() as BlockId;
+    const block:ParagraphBlock={...first,id,nodes:parts[i]!,revision:1,createdAt:now,updatedAt:now};
+    change.apply({op:'insert_block',sectionId,index:index+i,block},
+      {op:'delete_block',sectionId,index:index+i,blockId:id,removedBlock:block});
+  }
+  return change.finish(randomUUID() as TransactionRecord['id'],merge?'Merge Text Tags':'Split by Paragraph');
+}
+
+export function pasteTags(project:Project,target:Document,clip:TagClip,at?:string,after?:string|null,drop?:{index:number}|{heading:true}){
   const {source,cut,entries}=clip;
   const same=source.id===target.id&&source.projectId===project.id;
   if(cut&&source.projectId!==project.id)throw Error('Cut and paste within the same project. The original tags are unchanged.');
@@ -113,7 +177,8 @@ export function pasteTags(project:Project,target:Document,clip:TagClip,at?:strin
   const parent=anchor?.parentSectionId??null;
   const siblings=parent?change.doc.sections[parent]!.childSectionIds:change.doc.rootSectionIds;
   let next=anchor?siblings.indexOf(anchor.id)+1:siblings.length;
-  let dest=root?.id,position=after?root!.blockIds.indexOf(after as BlockId)+1:root?.blockIds.length??0;
+  let dest=root?.id,position=after===null ? 0 :
+    after ? root!.blockIds.indexOf(after as BlockId)+1 : root?.blockIds.length??0;
   if (drop && 'index' in drop) position=drop.index;
   const inserted:string[]=[];
   for(const {section,block} of entries){
@@ -130,7 +195,7 @@ export function pasteTags(project:Project,target:Document,clip:TagClip,at?:strin
     }
     if(!dest){
       dest=randomUUID() as SectionId;
-      change.insertSection({id:dest,documentId:target.id,parentSectionId:null,level:1,title:[{kind:'text',text:'Notes'}],
+      change.insertSection({id:dest,documentId:target.id,parentSectionId:null,level:1,preamble:true,title:[],
         blockIds:[],childSectionIds:[],revision:1,tags:{labels: []}},next++);
     }
     const id=blockIds.get(block.id)!;

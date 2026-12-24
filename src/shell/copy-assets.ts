@@ -1,3 +1,4 @@
+import {execFileSync} from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { assertNoCdnReferences } from './offline-policy';
@@ -21,7 +22,8 @@ export function copyOfflineAssets(projectRoot: string): {
   fs.mkdirSync(distRendererDir, { recursive: true });
   fs.mkdirSync(katexFontsDist, { recursive: true });
 
-  let copiedFiles = 0;
+  fs.copyFileSync(path.join(srcRendererDir, 'notebook.png'), path.join(distRendererDir, 'notebook.png'));
+  let copiedFiles = 1;
   for (const fileName of ['index.html', 'styles.css']) {
     const srcFile = path.join(srcRendererDir, fileName);
     const destFile = path.join(distRendererDir, fileName);
@@ -65,7 +67,22 @@ export function copyOfflineAssets(projectRoot: string): {
     if(name.endsWith('.woff2'))copiedFonts++;else copiedFiles++;
   }
   fs.appendFileSync(path.join(katexDistDir,'katex.min.css'),'\n'+overrides);
+  if(process.platform==='win32'){
+    buildVisioReader(projectRoot);
+    copiedFiles++;
+  }
   return { copiedFiles, copiedFonts };
+}
+
+// Compile once at build time rather than spawning PowerShell and compiling on each paste.
+export function buildVisioReader(root:string){
+  const framework=path.join(process.env.SystemRoot||'C:\\Windows','Microsoft.NET');
+  const compiler=['Framework64','Framework'].map(dir=>path.join(framework,dir,'v4.0.30319','csc.exe')).find(p=>fs.existsSync(p));
+  if(!compiler)throw new Error('Building the Visio reader requires the Windows .NET Framework 4 compiler.');
+  const source=path.join(root,'src','shell','visio-reader.cs');
+  const output=path.join(root,'dist','src','shell','visio-reader.exe');
+  execFileSync(compiler,['/nologo','/optimize+','/target:exe','/reference:System.Drawing.dll','/out:'+output,source],
+    {windowsHide:true,stdio:'inherit'});
 }
 
 if (require.main === module) {

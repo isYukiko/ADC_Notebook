@@ -180,6 +180,7 @@ const IMAGE_MIME_BY_EXT: Readonly<Record<string, string>> = {
   '.gif': 'image/gif',
   '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
+  '.emf': 'image/emf',
 };
 
 export function resolveManagedImagePath(

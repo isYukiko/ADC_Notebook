@@ -1,3 +1,4 @@
+import {RecoveryStore} from './recovery-store';
 import type {
   Block,
   BlockId,
@@ -146,19 +147,15 @@ export class AdcNotebookApp {
   }
 
   public static async openLibrary(libraryRoot: string): Promise<AdcNotebookApp> {
-    const tempStorage = new LocalLibraryStorage(libraryRoot, {
-      readOnly: true,
-      instanceId: 'bootstrap-loader',
-    });
-    const ids = tempStorage.listProjectIds();
-    const projects: Project[] = [];
-    for (const id of ids) {
-      const res = await tempStorage.load(id);
-      if (res.ok) {
-        projects.push(res.value);
-      }
+    const app=new AdcNotebookApp(libraryRoot);
+    let first=true;
+    for(const id of app.storage.listProjectIds()){
+      const result=first?await app.storage.load(id):app.storage.loadForHome(libraryRoot,id);
+      if(!result.ok||result.value.id!==id)continue;
+      app.attachSavedProject(result.value);
+      if(first){app.workspace.switchProject(id);first=false}
     }
-    return new AdcNotebookApp(libraryRoot, projects);
+    return app;
   }
 
   private getUndoStack(docId: DocumentId): TransactionUndoStack {
@@ -170,27 +167,47 @@ export class AdcNotebookApp {
     return stack;
   }
 
-  public commitTagTransfer(primary:{document:Document;transaction:TransactionRecord},pair?:{document:Document;transaction:TransactionRecord}){
-    this.getUndoStack(primary.document.id).push(primary.transaction);
-    if(pair)this.getUndoStack(pair.document.id).push(pair.transaction);
-    this.commitDocumentMutation(primary.document,undefined,pair?.document,true);
+  // Validate every participant before advancing either history. A transfer
+  // publishes both documents and schedules exactly one project save.
+  public commitEdit(document:Document, transaction:TransactionRecord, files?:Project['files']){
+    this.publishEdit({document,transaction},files);
   }
 
-  private commitDocumentMutation(nextDoc: Document, files?: Project["files"],paired?:Document,reindex=false): void {
-    const proj = this.workspace.getActiveProject();
-    if (!proj) {
-      return;
+  public commitTagTransfer(primary:{document:Document;transaction:TransactionRecord},pair?:{document:Document;transaction:TransactionRecord},files?:Project['files']){
+    this.publishEdit(primary,files,pair,true);
+  }
+
+  // Imports and new templates establish an initial document, not an undo step.
+  public initializeDocument(document:Document, files?:Project['files']){
+    this.publishEdit({document},files);
+  }
+
+  private publishEdit(primary:{document:Document;transaction?:TransactionRecord},files?:Project['files'],
+    pair?:{document:Document;transaction?:TransactionRecord},reindex=false):void{
+    const proj=this.workspace.getActiveProject();
+    if(!proj)throw new Error('No active project');
+    const nextDoc=primary.document,paired=pair?.document;
+    const changes=pair?[primary,pair]:[primary];
+    for(const {document,transaction:tx} of changes){
+      const prior=proj.documents[document.id];
+      if(!prior||document.projectId!==proj.id||tx&&(
+        tx.documentId!==document.id||tx.projectId!==proj.id||tx.baseRevision!==prior.revision||
+        tx.resultRevision!==document.revision||!tx.operations.length||!tx.inverseOperations.length))
+        throw new Error('Invalid or stale document transaction');
     }
     const documents={...proj.documents,[nextDoc.id]:nextDoc};
     if(paired)documents[paired.id]=paired;
-    if(reindex)files=this.indexFiles(proj,documents);
+    if(reindex)files=this.indexFiles(files?{...proj,files}:proj,documents);
     const nextProj: Project = {
       ...proj,
       files: files ?? proj.files,
       documents,
       updatedAt: new Date().toISOString(),
     };
-    this.workspace['projects'].set(proj.id, nextProj);
+    for(const {document,transaction} of changes){
+      if(transaction)this.getUndoStack(document.id).push(transaction);
+    }
+    this.workspace.replaceProject(nextProj);
     this.scheduleAutosave(nextProj);
   }
 
@@ -213,7 +230,74 @@ export class AdcNotebookApp {
     return coordinator;
   }
 
+  public recovery?:RecoveryStore;
+  public enableManualSave(){
+    const store=this.recovery=new RecoveryStore(this.storage.libraryRoot,(id,message)=>{
+      if(this.workspace.getActiveProject()?.id===id)this.onSaveStatus?.(id,message?'error':'dirty',message);
+    });
+    for(const project of this.workspace.getProjects())store.remember(project);
+    return store;
+  }
+
+  private writeProject(project:Project){
+    const result=this.storageFor(project.id).commitSync(project,this.storedRevision(project));
+    if(!result.ok)throw Error(result.error.message);
+    const next={...project,revision:result.value.committedRevision,updatedAt:result.value.savedAt};
+    this.storageFor(project.id).cacheSummary(this.storage.libraryRoot,next);
+    this.persistedRevisions.set(next.id,next.revision);
+    const coordinator=this.autosaves.get(next.id);
+    coordinator?.dispose();this.autosaves.delete(next.id);
+    return next;
+  }
+
+  // A project is a single JSON file. Overlay only the selected documents on its saved version.
+  public resolveDraft(id:ProjectId,save:boolean,only?:DocumentId){
+    const store=this.recovery,d=store?.get(id);
+    if(!d||!store)return;
+    const {base,work,ids}=d;
+    const selected=only?ids.filter(key=>key===only):ids;
+    if(!selected.length)return;
+    const documents={...base.documents};
+    if(save)for(const key of selected)documents[key]=work.documents[key]!;
+    const order=work.documentOrder.filter(key=>documents[key]);
+    const files={...base.files};
+    if(save)for(const file of Object.values(work.files)){
+      if(file.referencedByBlockIds.some(key=>selected.some(doc=>work.documents[doc]!.blocks[key])))files[file.id]=file;
+    }
+    const saved=save?this.writeProject({...base,documents,documentOrder:order,files:this.indexFiles({...base,files},documents)}):base;
+    const remaining=ids.filter(key=>!selected.includes(key));
+    // Other tabs may be clean at a newer in-memory revision after Undo.
+    // Keep those revision tokens valid when saving or discarding a sibling.
+    const open={...work.documents};
+    if(!save)for(const key of selected){
+      const original=saved.documents[key];
+      if(original)open[key]=original;else delete open[key];
+    }
+    const live={...saved,documents:open,documentOrder:work.documentOrder.filter(key=>open[key]),
+      files:remaining.length?this.indexFiles(work,open):saved.files};
+    store.rebase(saved,live);
+    this.workspace.replaceProject(live);
+    if(!save)for(const key of selected)this.undoStacks.delete(key);
+    if(this.workspace.getActiveProject()?.id===id){
+      const status=remaining.includes(this.workspace.getActiveDocument()?.id as DocumentId)?'dirty':'saved';
+      this.workspace.setSaveStatus(status);this.onSaveStatus?.(id,status);
+    }
+  }
+
+
   private scheduleAutosave(project: Project): void {
+    if(this.recovery){
+      if(!this.recovery.baseline(project.id)){
+        this.adoptSaved(this.writeProject(project));
+        return;
+      }
+      this.recovery.track(project);
+      const draft=this.recovery.get(project.id);
+      const active=this.workspace.getActiveDocument();
+      this.workspace.setSaveStatus(draft?.error?'error':
+        draft&&(!active||draft.ids.includes(active.id))?'dirty':'saved');
+      return;
+    }
     this.getOrCreateAutosave(project).markDirty(project);
   }
 
@@ -240,12 +324,29 @@ export class AdcNotebookApp {
       this.unmountArchived(project.id);
       this.mountProject(project.id,store);
     }
+    this.storageFor(project.id).cacheSummary(this.storage.libraryRoot,project);
     this.attachSavedProject(project);
     if(this.workspace.getActiveProject()?.id===project.id)this.workspace.setSaveStatus('saved');
   }
 
   public saveDocumentList(project:Project){
     const next={...project,files:this.indexFiles(project,project.documents)};
+    const draft=this.recovery?.get(project.id);
+    if(draft&&this.recovery){
+      // Persist explicit list actions without committing other tabs' content.
+      const documents={...next.documents};
+      for(const id of draft.ids){
+        const original=draft.base.documents[id],edited=documents[id];
+        if(!edited)return false;
+        if(!original)delete documents[id];
+        else documents[id]={...original,order:edited.order,starred:edited.starred};
+      }
+      const order=next.documentOrder.filter(id=>documents[id]);
+      const base=this.writeProject({...next,documents,documentOrder:order,files:this.indexFiles(next,documents)});
+      const live={...next,revision:base.revision};
+      this.recovery.rebase(base,live);this.workspace.replaceProject(live);
+      return true;
+    }
     const result=this.storageFor(project.id).commitSync(next,this.storedRevision(project));
     if(!result.ok)return false;
     this.adoptSaved({...next,revision:result.value.committedRevision,updatedAt:result.value.savedAt});
@@ -253,6 +354,7 @@ export class AdcNotebookApp {
   }
 
   public attachSavedProject(project: Project): void {
+    this.recovery?.remember(project);
     this.persistedRevisions.set(project.id, project.revision);
     this.workspace.replaceProject(project);
   }
@@ -266,6 +368,12 @@ export class AdcNotebookApp {
 
   public renameProject(project: Project, name: string): void {
     const next = { ...project, name, updatedAt: new Date().toISOString() };
+    if(this.recovery){
+      const base=this.writeProject({...this.recovery.baseline(project.id)!,name});
+      const live={...next,revision:base.revision};
+      this.recovery.rebase(base,live);this.workspace.replaceProject(live);
+      return;
+    }
     this.workspace.replaceProject(next);
     this.scheduleAutosave(next);
   }
@@ -279,7 +387,7 @@ export class AdcNotebookApp {
     if (!res.ok) {
       return res;
     }
-    this.persistedRevisions.set(res.project.id, 0);
+    if(!this.recovery)this.persistedRevisions.set(res.project.id, 0);
     return { ok: true, project: res.project };
   }
 
@@ -330,8 +438,7 @@ export class AdcNotebookApp {
     if (!res.ok) {
       return res;
     }
-    this.getUndoStack(doc.id).push(res.transaction);
-    this.commitDocumentMutation(res.document);
+    this.commitEdit(res.document,res.transaction);
     return { ok: true, document: res.document, outline: buildOutlineItems(res.document) };
   }
 
@@ -370,7 +477,7 @@ export class AdcNotebookApp {
       updatedAt: new Date().toISOString(),
     };
     const tx: TransactionRecord = {
-      id: `tx-${Date.now()}` as TransactionId,
+      id: ('tx-'+crypto.randomUUID()) as TransactionId,
       projectId: proj.id,
       documentId: doc.id,
       targetId: sectionId,
@@ -385,8 +492,7 @@ export class AdcNotebookApp {
       timestamp: new Date().toISOString(),
       label: '标题插入公式',
     };
-    this.getUndoStack(doc.id).push(tx);
-    this.commitDocumentMutation(nextDoc);
+    this.commitEdit(nextDoc,tx);
     return { ok: true, document: nextDoc };
   }
 
@@ -416,7 +522,7 @@ export class AdcNotebookApp {
       updatedAt: new Date().toISOString(),
     };
     const tx: TransactionRecord = {
-      id: `tx-${Date.now()}` as TransactionId,
+      id: ('tx-'+crypto.randomUUID()) as TransactionId,
       projectId: proj.id,
       documentId: doc.id,
       targetId: block.id,
@@ -427,8 +533,7 @@ export class AdcNotebookApp {
       timestamp: new Date().toISOString(),
       label: '插入内容块',
     };
-    this.getUndoStack(doc.id).push(tx);
-    this.commitDocumentMutation(nextDoc, files);
+    this.commitEdit(nextDoc,tx,files);
     return { ok: true, document: nextDoc };
   }
 
@@ -455,7 +560,12 @@ export class AdcNotebookApp {
       blocks: { ...doc.blocks, [blockId]: nextBlk },
       updatedAt: new Date().toISOString(),
     };
-    this.commitDocumentMutation(nextDoc);
+    this.commitEdit(nextDoc,{
+      id:('tx-'+crypto.randomUUID()) as TransactionId,projectId:proj.id,documentId:doc.id,targetId:blockId,
+      baseRevision:doc.revision,resultRevision:nextDoc.revision,timestamp:nextDoc.updatedAt,label:'Edit conclusion',
+      operations:[{op:'update_block',blockId,previousBlock:blk,nextBlock:nextBlk}],
+      inverseOperations:[{op:'update_block',blockId,previousBlock:nextBlk,nextBlock:blk}],
+    });
     return { ok: true, document: nextDoc };
   }
 
@@ -464,8 +574,9 @@ export class AdcNotebookApp {
     blockId: BlockId,
     rawTsv: string,
     index?: number,
+    spans?:import('../contracts').TableBlock['spans'],
   ): AppCommandResult<{ document: Document }> {
-    const tbl = createTableBlockFromTsv(rawTsv, { blockId });
+    const tbl = createTableBlockFromTsv(rawTsv, { blockId, spans });
     if (!tbl.ok) {
       return { ok: false, code: 'INVALID_TABLE', message: tbl.message };
     }
@@ -485,9 +596,15 @@ export class AdcNotebookApp {
     if (!res.ok) {
       return res;
     }
-    this.getUndoStack(doc.id).push(res.transaction);
-    this.commitDocumentMutation(res.document);
+    this.commitEdit(res.document,res.transaction);
     return { ok: true, document: res.document };
+  }
+
+  // Transient transaction cursors for restoring the corresponding editor view.
+  public historyCursor(){
+    const doc=this.workspace.getActiveDocument();
+    const stack=doc&&this.undoStacks.get(doc.id);
+    return {undo:stack?.peekUndo()?.id,redo:stack?.peekRedo()?.id};
   }
 
   public canRedo(): boolean {
@@ -517,7 +634,7 @@ export class AdcNotebookApp {
         :{ok:false,code:'PAIRED_REDO',message:'The other document is no longer at the matching redo step.'};
     const paired=other?this.getUndoStack(other.id)[direction](other).document:undefined;
     const next=stack[direction](doc).document;
-    this.commitDocumentMutation(next,undefined,paired,!!tx.tagTransfer);
+    this.publishEdit({document:next},undefined,paired?{document:paired}:undefined,!!tx.tagTransfer);
     return {ok:true,document:next};
   }
 

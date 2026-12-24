@@ -38,7 +38,7 @@ const notebookBridge = {
   openExport:(file:string)=>ipcRenderer.invoke('adc:openExport',file),
   showFolder:(id:string)=>ipcRenderer.invoke('adc:showFolder',id),
   createProject: (name: string,folder?:string) => ipcRenderer.invoke('adc:createProject', name,folder),
-  switchProject: (projectId: string) => ipcRenderer.invoke('adc:switchProject', projectId),
+  switchProject: (projectId: string,homeOnly=false) => ipcRenderer.invoke('adc:switchProject', projectId,homeOnly),
   importWord: (file?:File) => ipcRenderer.invoke('adc:importWord',file?webUtils.getPathForFile(file):undefined),
   importMarkdown: (file?:File) => ipcRenderer.invoke('adc:importMarkdown',file?webUtils.getPathForFile(file):undefined),
   createDocument: (name: string) => ipcRenderer.invoke('adc:createDocument', name),
@@ -91,8 +91,8 @@ const notebookBridge = {
   pasteImage: (section:string, index:number, data?:Uint8Array) =>
     ipcRenderer.invoke('adc:pasteImage',section,index,data),
   insertImage: (section: string, index?: number) => ipcRenderer.invoke('adc:insertImage', section, index),
-  pasteExcelTable: (sectionId: string, rawTsv: string, index?: number) =>
-    ipcRenderer.invoke('adc:pasteExcelTable', sectionId, rawTsv, index),
+  pasteExcelTable: (sectionId: string, rawTsv: string, index?: number, spans?:import('../contracts').TableBlock['spans']) =>
+    ipcRenderer.invoke('adc:pasteExcelTable', sectionId, rawTsv, index, spans),
   updateTableCellText: (blockId: string, rowIndex: number, colIndex: number, nextText: string) =>
     ipcRenderer.invoke('adc:updateTableCellText', blockId, rowIndex, colIndex, nextText),
   dropTagOnSection: (
@@ -109,6 +109,7 @@ const notebookBridge = {
   undo: (expected?:{documentId:string;revision:number}) => ipcRenderer.invoke('adc:undo',expected),
   commitDraft:(...args:Parameters<import('./desktop-session').DesktopSessionController['commitDraft']>)=>
     ipcRenderer.invoke('adc:commitDraft',...args),
+  closeDocument:(id:string)=>ipcRenderer.invoke('adc:closeDocument',id),
   idleSave:()=>ipcRenderer.invoke('adc:idleSave'),
   saveNow: () => ipcRenderer.invoke('adc:saveNow'),
   reopenLibrary: () => ipcRenderer.invoke('adc:reopenLibrary'),

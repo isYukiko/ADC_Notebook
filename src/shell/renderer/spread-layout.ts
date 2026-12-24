@@ -45,6 +45,7 @@ namespace SpreadLayout {
       n.style.setProperty('--page-x',(nested?x-sectionX:x)+'px');
       n.style.setProperty('--page-y',(nested?y-sectionY:y)+'px');
       n.dataset.page=String(page);
+      n.toggleAttribute('data-page-start',top===margin);
       if(heading){sectionX=x;sectionY=y}
     }
   }

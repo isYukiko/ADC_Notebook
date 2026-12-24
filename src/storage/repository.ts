@@ -266,7 +266,63 @@ export class LocalLibraryStorage implements StorageRepository {
       .map((f) => f.slice(0, -5) as ProjectId);
   }
 
+  // Only list metadata is cached in the local application profile. Normal reads,
+  // imports, copies and validation still go through the complete project parser.
+  private stamp(file:string){
+    const stat=fs.statSync(file,{bigint:true});
+    return [stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':');
+  }
+  private summaryPath(root:string,id:ProjectId){
+    const key=createHash('sha256').update(this.projectPath(id)).digest('hex');
+    return path.join(root,'project-index-v1',key+'.json');
+  }
+  private summary(p:Project){
+    const {id,name,schemaVersion,revision,createdAt,updatedAt,documentOrder}=p;
+    return {id,name,schemaVersion,revision,createdAt,updatedAt,documentOrder};
+  }
+  public cacheSummary(root:string,p:Project){
+    if(this.readOnly)return;
+    try{
+      const file=this.summaryPath(root,p.id);
+      const stamp=this.stamp(this.projectPath(p.id));
+      fs.mkdirSync(path.dirname(file),{recursive:true});
+      this.atomicWrite(file,JSON.stringify({stamp,header:this.summary(p)}));
+    }catch{/* A missing index costs one full validated read next time. */}
+  }
+  public loadForHome(root:string,id:ProjectId):StorageResult<Project>{
+    const file=this.projectPath(id);
+    try{
+      const stamp=this.stamp(file);
+      const entry=JSON.parse(fs.readFileSync(this.summaryPath(root,id),'utf8'));
+      const h=entry.header;
+      if(entry.stamp===stamp&&h.id===id&&typeof h.name==='string'&&Number.isSafeInteger(h.revision)&&
+        typeof h.createdAt==='string'&&typeof h.updatedAt==='string'&&typeof h.schemaVersion==='string'&&
+        Array.isArray(h.documentOrder)&&h.documentOrder.every((key:unknown)=>typeof key==='string')){
+        const header=this.summary(h);
+        let full:Project|undefined;
+        const open=()=>{
+          if(full)return full;
+          const result=this.readProject(id);
+          if(!result.ok||this.stamp(file)!==stamp||
+            JSON.stringify(this.summary(result.value))!==JSON.stringify(header))
+            throw Error('Project changed or is unavailable. Reopen the library.');
+          return full=result.value;
+        };
+        this.knownProjects.add(id);
+        return {ok:true,value:{...header,get documents(){return open().documents},
+          get files(){return open().files},get deletedDocuments(){return open().deletedDocuments}}};
+      }
+    }catch{/* Missing, out-of-date or unreadable cache. */}
+    const result=this.readProject(id);
+    if(result.ok&&result.value.id===id)this.cacheSummary(root,result.value);
+    return result;
+  }
+
   public async load(projectId: ProjectId): Promise<StorageResult<Project>> {
+    return this.readProject(projectId);
+  }
+
+  private readProject(projectId:ProjectId):StorageResult<Project>{
     const filePath = this.projectPath(projectId);
     if (!this.fsAdapter.existsSync(filePath)) {
       return {

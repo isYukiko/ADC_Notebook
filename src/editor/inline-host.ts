@@ -346,13 +346,13 @@ function renderRun(nodes:readonly InlineNode[],captions?:Captions){
     let errorCount=0;
     const html=nodes.map(n=>{
       if(n.kind==='text')return renderReferences(n.text,s=>styledText(s,n.marks),captions);
-      const out=renderNodes(toMathNodes([n]));
+      const out=renderNodes(toMathNodes([n]),undefined,!!captions);
       errorCount+=out.errors.length;
       return out.html;
     }).join('');
     return {html,errorCount};
   }
-  const out = renderNodes(toMathNodes(nodes));
+  const out = renderNodes(toMathNodes(nodes),undefined,!!captions);
   return {
     html: out.html,
     errorCount: out.errors.length,

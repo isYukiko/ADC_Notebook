@@ -42,8 +42,8 @@ export class ArchiveService {
       const parent=action==='archive'?await pick('Choose a folder for the complete project archive'):undefined;
       if(action==='archive'){
         if(!parent)return null;
-        const saved=await this.controller.saveNow();
-        if(!saved.ok)throw Error(saved.message||'Could not save the project.');
+        if(this.controller.pendingDocuments().some(doc=>doc.project===id))
+          throw Error('Save or discard unsaved changes before exporting this project.');
       }
       return await run({root,id,action,parent});
     }catch(e){return {error:(e as Error).message}}

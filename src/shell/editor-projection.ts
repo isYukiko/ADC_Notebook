@@ -26,7 +26,13 @@ export function formatRuns(nodes:readonly import('../contracts').InlineNode[]){
 }
 
 
+// An empty caption map keeps body list rendering enabled without scanning the document on each edit.
+const emptyCaptions:ReturnType<typeof computeDocumentCaptions>=new Map();
+
 // A projection never owns a document. Identity changes invalidate immutable inputs.
+function usesCaptions(block:Block){
+  return 'nodes' in block&&block.nodes.some(n=>n.kind==='text'&&n.text.includes('[[eq:'));
+}
 export class EditorProjection {
   private readonly stable=new WeakMap<Block,DesktopBlockView>();
   private readonly numbering=new WeakMap<Document,ReturnType<typeof computeDocumentCaptions>>();
@@ -58,30 +64,23 @@ export class EditorProjection {
     return view;
   }
   private readonly renderedBlocks=new WeakMap<Block,string>();
-  private renderMathHtml(tex: string, wrap?: boolean): string {
-    if (wrap !== false) {
-      const wrapped = mathWrap.wrap(tex);
-      if (wrapped !== tex) {
-        const res = render(wrapped, true);
-        if (res.ok) return res.html;
-      }
-    }
-    return render(tex, true).html;
+  private renderMathHtml(tex:string,wrap?:boolean){
+    return mathWrap.layout(tex,wrap!==false,t=>render(t,true),r=>r.ok).html;
   }
   private blockHtml(block:Extract<Block,{kind:'math'|'paragraph'|'conclusion'}>,
-    captions:ReturnType<typeof computeDocumentCaptions>|undefined){
+    captions:ReturnType<typeof computeDocumentCaptions>){
     const cached=this.renderedBlocks.get(block);
     if(cached!==undefined)return cached;
     const html=block.kind==='math'?this.renderMathHtml(block.tex,block.tags.wrapEquation):renderRichTextReadOnly(block.nodes,captions).html;
-    if(block.kind==='math'||!block.nodes.some(n=>n.kind==='text'&&n.text.includes('[[eq:')))
+    if(block.kind==='math'||!usesCaptions(block))
       this.renderedBlocks.set(block,html);
     return html;
   }
 
 
   draft(doc:Document,project:Project,block:Block){
-    const numbered='nodes' in block&&block.nodes.some(n=>n.kind==='text'&&n.text.includes('[[eq:'));
-    return this.view(block,project,numbered?this.captions(doc):undefined,false);
+    const numbered=usesCaptions(block);
+    return this.view(block,project,numbered?this.captions(doc):emptyCaptions,false);
   }
   sections(doc:Document,project:Project,windowed:boolean):DesktopSectionView[]{
     const captions=this.captions(doc);
@@ -96,17 +95,17 @@ export class EditorProjection {
         titleHtml:item.titleHtml,formatRuns:formatRuns(sec.title),collapsed:item.collapsed,blocks};
     });
   }
-  private view(b:Block,project:Project,captions:ReturnType<typeof computeDocumentCaptions>|undefined,windowed:boolean){
+  private view(b:Block,project:Project,captions:ReturnType<typeof computeDocumentCaptions>,windowed:boolean){
     const cached=this.stable.get(b);
-    if(cached&&(b.kind!=='table'||cached.tablePrefix===captions?.get(b.id)?.tablePrefix))return cached;
+    if(cached&&(b.kind!=='table'||cached.tablePrefix===captions.get(b.id)?.tablePrefix))return cached;
     const reusable=b.kind==='table'||b.kind==='code'||((b.kind==='paragraph'||b.kind==='conclusion')&&
-      !b.nodes.some(n=>n.kind==='text'&&n.text.includes('[[eq:')));
+      !usesCaptions(b));
     if(!reusable)return this.block(b,project,captions,windowed);
-    const data=cached?{...cached,tablePrefix:captions?.get(b.id)?.tablePrefix}:this.block(b,project,captions,windowed);
+    const data=cached?{...cached,tablePrefix:captions.get(b.id)?.tablePrefix}:this.block(b,project,captions,windowed);
     this.stable.set(b,data);
     return data;
   }
-  private block(b:Block,activeProj:Project,captions:ReturnType<typeof computeDocumentCaptions>|undefined,windowed:boolean):DesktopBlockView{
+  private block(b:Block,activeProj:Project,captions:ReturnType<typeof computeDocumentCaptions>,windowed:boolean):DesktopBlockView{
     if(b.kind==='reference'){
       const doc=activeProj.documents[b.targetDocumentId];
       const source=b.mode==='frozen'?b.frozenSnapshot:doc?.blocks[b.targetBlockId];
@@ -137,7 +136,7 @@ export class EditorProjection {
         id: b.id, tags:b.tags,
         kind: b.kind,
         text: `$$${b.tex}$$`,
-        equationNumber:captions?.has(b.id)?String(captions.get(b.id)!.number):undefined,
+        equationNumber:captions.has(b.id)?String(captions.get(b.id)!.number):undefined,
         // The bundled renderer lays out large documents on demand.
         html: windowed?'':this.blockHtml(b,captions),
         tex: b.tex,
@@ -149,9 +148,9 @@ export class EditorProjection {
         kind: b.kind,
         text: `[Table ${b.headers.length} columns×${b.rows.length} rows]`,
         html: '',
-        tablePrefix:captions?.get(b.id)?.tablePrefix,
+        tablePrefix:captions.get(b.id)?.tablePrefix,
         alignment:'center' as const,
-        size:b.columnWidthsPx&&b.rowHeightsPx?{kind:'table',columnWidthsPx:b.columnWidthsPx,rowHeightsPx:b.rowHeightsPx}:undefined,
+        size:b.columnWidthsPx&&b.rowHeightsPx?{kind:'table',...(b.fitMode?{fitMode:b.fitMode}:{}),columnWidthsPx:b.columnWidthsPx,rowHeightsPx:b.rowHeightsPx}:undefined,
         headers: b.headers,cellStyles:b.cellStyles,spans:b.spans,...this.renderedCells(b),
         rows: b.rows.map((r) => r.map((c) => ({ id: c.id, text: c.text }))),
       };
@@ -159,10 +158,10 @@ export class EditorProjection {
     return {
       id: b.id, tags:b.tags,
       kind: b.kind,
-      figurePrefix:captions?.get(b.id)?.figurePrefix,
+      figurePrefix:captions.get(b.id)?.figurePrefix,
       alignment:b.kind==='image'?b.alignment:undefined,
       size:b.kind==='image'&&b.widthPx&&b.heightPx?
-        {kind:'image',widthPx:b.widthPx,heightPx:b.heightPx,lockAspect:b.lockAspect!==false}:undefined,
+        {kind:'image',widthPx:b.widthPx,heightPx:b.heightPx,lockAspect:b.lockAspect!==false,...(b.crop?{crop:b.crop}:{})}:undefined,
       text: `[${b.kind}]`,
       html: `<span class="adcn-block-tag">${b.kind}</span>`,
     };

@@ -131,7 +131,9 @@ export class ProjectFolders{
     try{
       if(store.isReadOnly()&&!this.app.storage.isReadOnly())throw Error('Folder is not writable or is open in another instance.');
       if(archived.length)return this.attach(store,id,false);
-      const loaded=await store.load(id);
+      const profile=this.app.storage.libraryRoot;
+      const deferred=!!expected&&projects.length>0;
+      const loaded=deferred?store.loadForHome(profile,id):await store.load(id);
       if(!loaded.ok||loaded.value.id!==id)throw Error('Project validation failed. No data was replaced.');
       if(duplicate){
         // Only a user-selected second directory may be forked. A startup
@@ -152,6 +154,7 @@ export class ProjectFolders{
           throw err;
         }
       }
+      if(!expected)store.cacheSummary(profile,loaded.value);
       return this.attach(store,id,!expected,loaded.value);
     }catch(err){store.releaseLock();throw err}
   }

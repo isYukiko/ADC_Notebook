@@ -7,13 +7,42 @@ type MapPoint=(r:number,c:number)=>Point|undefined;
 type Rule=NonNullable<CellStyle['rule']>;
 export type GridAction=
   | {op:'erase'|'transpose'|'deleteRows'|'deleteCols'}
-  | {op:'paste';text:string;origin?:Point}
+  | {op:'paste';text:string;origin?:Point;spans?:Record<string,CellSpan>}
+  | {op:'fill';axis:'row'|'col';end:number;ctrl?:boolean}
   | {op:'rule';rule?:Rule};
 function point(key:string):Point{return key.split(':').map(Number) as Point}
 const address=(r:number,c:number)=>letters(c)+(r+2);
 const blank=(text=''):TableCell=>({id:randomUUID(),text});
 const move=(r:number,c:number)=>(y:number,x:number,fy:boolean,fx:boolean):Point=>[y+(fy?0:r),x+(fx?0:c)];
 const formula=(s:string,map:Parameters<typeof references>[1],flip=false)=>s.startsWith('=')?references(s,map,flip):s;
+// Infer one regular sequence per lane. Unrelated text and ambiguous numbers repeat.
+function series(values:string[],ctrl:boolean){
+  const parts=values.map(s=>s.startsWith('=')?null:/^([^\d]*?)([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)([^\d]*)$/.exec(s));
+  // A dash in a label such as ADC-01 is a separator, not a minus sign.
+  for(const part of parts)if(part&&/[a-z]$/i.test(part[1]!)&&part[2]!.startsWith('-')&&!part[3]){
+    part[1]+='-';part[2]=part[2]!.slice(1);
+  }
+  const first=parts[0];
+  if(!first||parts.some(p=>!p||p[1]!==first[1]||p[3]!==first[3]))return;
+  const prefix=first[1]!,suffix=first[3]!,raw=first[2]!;
+  const numbered=!!prefix.trim()&&!suffix.trim()&&/^\d+$/.test(raw);
+  const extend=values.length>1||numbered;
+  if(ctrl?extend:!extend)return;
+  const nums=parts.map(p=>Number(p![2]));
+  const base=nums[0]!,step=nums.length>1?nums[1]!-base:1;
+  if(!Number.isFinite(step)||!step||nums.some((n,i)=>!Number.isFinite(n)||Math.abs(n)>Number.MAX_SAFE_INTEGER||
+    Math.abs(n-(base+i*step))>1e-12*Math.max(1,Math.abs(n),Math.abs(base))))return;
+  const padded=/^0\d+$/.test(raw)?raw.length:0;
+  const decimals=/\.(\d+)$/.exec(raw)?.[1]?.length??0;
+  return (i:number)=>{
+    const value=base+i*step;
+    const n=Number.isSafeInteger(value)?value:Number(value.toPrecision(14));
+    if(!Number.isFinite(n))return;
+    const str=decimals&&decimals<=14&&Number(n.toFixed(decimals))===n?n.toFixed(decimals):String(n);
+    return prefix+(n>=0?str.padStart(padded,'0'):str)+suffix;
+  };
+}
+
 export function rebase(b:TableBlock,map:MapPoint,flip=false):TableBlock{
   const styles={...b.cellStyles};
   for(const [k,s] of Object.entries(styles)){
@@ -40,6 +69,45 @@ export function editGrid(b:TableBlock,keys:Set<string>,action:GridAction,covered
     rs.add(r);cs.add(c);
   }
   const stamp={revision:b.revision+1,updatedAt:new Date().toISOString()};
+  if(action.op==='fill'){
+    const {axis,end}=action,vertical=axis==='row';
+    const first=vertical?top:left,last=vertical?bottom:right;
+    if(!['row','col'].includes(axis)||!Number.isInteger(end)||end<(vertical?-1:0)||
+      end>=(vertical?b.rows.length:b.headers.length)||(end>=first&&end<=last)||
+      keys.size!==(right-left+1)*(bottom-top+1))throw Error('Select a rectangular range to fill.');
+    const length=last-first+1;
+    const headers=b.headers.slice(),rows=b.rows.slice();
+    const changed=new Map<number,TableCell[]>();
+    for(let lane=vertical?left:top;lane<=(vertical?right:bottom);lane++){
+      const at=(i:number):Point=>vertical?[i,lane]:[lane,i];
+      const values=Array.from({length},(_,j)=>{
+        const [r,c]=at(first+j);
+        return r===-1?b.headers[c]!:b.rows[r]![c]!.text;
+      });
+      const next=series(values,!!action.ctrl);
+      for(let i=end<first?end:last+1;i<=(end<first?first-1:end);i++){
+        const offset=((i-first)%length+length)%length;
+        const [y,x]=at(first+offset),[r,c]=at(i),key=r+':'+c;
+        if(covered.has(key)||spans[key])throw Error('Fill cannot overwrite merged cells.');
+        const map=move(r-y,c-x);
+        const text=next?.(i-first)??formula(values[offset]!,map);
+        if(r===-1)headers[c]=text;
+        else{
+          let row=changed.get(r);
+          if(!row){row=b.rows[r]!.slice();changed.set(r,row);rows[r]=row}
+          row[c]={...row[c]!,text};
+        }
+        const style=b.cellStyles?.[y+':'+x];
+        if(!style)delete styles[key];
+        else{
+          const copy={...style},rule=copy.rule;
+          if(rule)copy.rule={...rule,a:references(rule.a,map),b:references(rule.b,map)};
+          styles[key]=copy;
+        }
+      }
+    }
+    return {...b,...stamp,headers,rows,cellStyles:Object.keys(styles).length?styles:undefined};
+  }
   if(action.op==='rule'){
     const rule=action.rule;
     const extreme=rule&&(rule.op==='max'||rule.op==='min');
@@ -63,7 +131,7 @@ export function editGrid(b:TableBlock,keys:Set<string>,action:GridAction,covered
     let width=w,height=h;
     const write=(r:number,c:number,text:string)=>{
       const k=r+':'+c,cell=cells[r+1]![c]!;
-      if(covered.has(k))throw Error('Split merged cells before pasting across them.');
+
       if(spans[k]&&text!==cell.text)spans[k]={...spans[k]!,lengths:undefined};
       cells[r+1]![c]={...cell,text};
     };
@@ -78,8 +146,11 @@ export function editGrid(b:TableBlock,keys:Set<string>,action:GridAction,covered
       if(paste.length*paste[0].length>1){
         for(const k of Object.keys(spans)){
           const [r,c]=point(k);
-          if(r>=top&&r<top+paste.length&&c>=left&&c<left+paste[0].length)
-            throw Error('Split merged cells before pasting a range.');
+          const span=spans[k]!,endRow=r+span.rows,endCol=c+span.cols;
+          if(endRow<=top||endCol<=left||r>=top+paste.length||c>=left+paste[0].length)continue;
+          if(r<top||c<left||endRow>top+paste.length||endCol>left+paste[0].length)
+            throw Error('Paste over the entire merged cell.');
+          delete spans[k];
         }
       }
       if(width*height>250000&&width*height>w*h)throw Error('Paste a smaller range (250,000 cells maximum).');
@@ -87,10 +158,25 @@ export function editGrid(b:TableBlock,keys:Set<string>,action:GridAction,covered
       for(const row of cells)while(row.length<width)row.push(blank());
       if(paste.length===1&&paste[0].length===1){
         for(const k of keys)write(...point(k),adjust(paste[0][0]!));
-      }else paste.forEach((line,i)=>line.forEach((s,j)=>write(top+i,left+j,adjust(s))));
+      }else{
+        paste.forEach((line,i)=>line.forEach((s,j)=>write(top+i,left+j,adjust(s))));
+        const occupied=new Set<string>();
+        for(const [key,span] of Object.entries(action.op==='paste'?action.spans??{}:{})){
+          const [i,j]=point(key),{rows,cols,lengths}=span;
+          if(![i,j,rows,cols].every(Number.isInteger)||i<0||j<0||rows<1||cols<1||cols>1000||rows>65534||
+             i+rows>paste.length||j+cols>paste[0].length)throw Error('Invalid pasted merge.');
+          for(let y=i;y<i+rows;y++)for(let x=j;x<j+cols;x++){
+            const pos=y+':'+x;
+            if(occupied.has(pos)||((y!==i||x!==j)&&paste[y]![x]))throw Error('Overlapping pasted cells.');
+            occupied.add(pos);
+          }
+          const value=cells[top+i+1]![left+j]!.text;
+          spans[(top+i)+':'+(left+j)]={rows,cols,lengths:value===paste[i]![j]&&lengths?.length===rows*cols?lengths:undefined};
+        }
+      }
     }
     const extend=(tracks:readonly number[]|undefined,n:number)=>tracks&&[...tracks,...Array(n-tracks.length).fill(tracks.at(-1))];
-    return {...finish(cells),spans:b.spans&&spans,columnWidthsPx:extend(b.columnWidthsPx,width),rowHeightsPx:extend(b.rowHeightsPx,height)};
+    return {...finish(cells),spans:Object.keys(spans).length?spans:undefined,columnWidthsPx:extend(b.columnWidthsPx,width),rowHeightsPx:extend(b.rowHeightsPx,height)};
   }
   const flip=action.op==='transpose';
   if(action.op!=='deleteRows')rs.clear();
@@ -121,8 +207,26 @@ export function editGrid(b:TableBlock,keys:Set<string>,action:GridAction,covered
         cells[r+1]![c]={...cell,text:transposed.filter(Boolean).join('\n')};
         newSpans[p!.join(':')]={rows:s.cols,cols:s.rows,lengths:transposed.map(v=>v.length)};
       }else newSpans[p!.join(':')]={rows:s.cols,cols:s.rows};
+    }else if(rs.size){
+      // A vertical merge survives until its last row is removed.
+      const kept=Array.from({length:s.rows},(_,i)=>r+i).filter(y=>!rs.has(y));
+      if(!kept.length)continue;
+      const first=kept[0]!,next=map(first,c)!.join(':');
+      if(first!==r){
+        cells[first+1]![c]=cells[r+1]![c]!;
+        if(styles[k])newStyles[next]=styles[k]!;
+        else delete newStyles[next];
+      }
+      if(kept.length===s.rows)newSpans[next]=s;
+      else if(kept.length*s.cols>1){
+        const span:CellSpan={rows:kept.length,cols:s.cols};
+        // Keep split positions only if no component of the visible text was lost.
+        if(s.lengths&&!s.lengths.some((n,i)=>n&&rs.has(r+Math.floor(i/s.cols))))
+          span.lengths=s.lengths.filter((_,i)=>!rs.has(r+Math.floor(i/s.cols)));
+        newSpans[next]=span;
+      }
     }else{
-      const remain=Array.from({length:s.rows},(_,i)=>r+i).filter(i=>!rs.has(i)).length*
+      const remain=s.rows*
         Array.from({length:s.cols},(_,i)=>c+i).filter(i=>!cs.has(i)).length;
       if(remain&&remain!==s.rows*s.cols)throw Error('Split the merged cells before deleting part of them.');
       if(p)newSpans[p.join(':')]=s;

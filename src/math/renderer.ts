@@ -1,5 +1,4 @@
 import { mathInput, serialize } from './tokenizer';
-import katex from 'katex';
 import type {
   InlineNode,
   KatexLike,
@@ -75,7 +74,7 @@ export function render(
     };
   }
 
-  const katexInstance: KatexLike = options?.katex ?? katex;
+  const katexInstance: KatexLike = options?.katex ?? require('katex');
   const katexOptions: KatexRenderOptions = {
     displayMode: display,
     throwOnError: true,
@@ -86,7 +85,7 @@ export function render(
   };
 
   try {
-    const html = katexInstance.renderToString(tex, katexOptions);
+    const html = katexInstance.renderToString(mathInput.forRender(tex), katexOptions);
     return { ok: true, html, tex, display };
   } catch (err) {
     const message = extractErrorMessage(err);
@@ -113,6 +112,7 @@ export function render(
 export function renderNodes(
   nodes: readonly InlineNode[],
   options?: RenderOptions,
+  bodyStyle = false,
 ): { html: string; errors: MathDiagnostic[] } {
   const parts: string[] = [];
   const errors: MathDiagnostic[] = [];
@@ -123,8 +123,15 @@ export function renderNodes(
       continue;
     }
 
-    const res = render(node.tex, node.display, options);
-    parts.push(res.ok ? res.html : escapeHtml(serialize([node])));
+    const res = render(node.tex, node.display || bodyStyle, options);
+    // Keep original display TeX available when the view changes its layout.
+    // KaTeX annotations may contain presentation-only punctuation or alignment.
+    if(res.ok&&node.display){
+      parts.push('<span data-display-tex="'+escapeHtml(node.tex)+'">'+res.html+'</span>');
+    }else if(res.ok&&bodyStyle){
+      // Keep the very same KaTeX layout and source annotation, without the block wrapper.
+      parts.push(res.html.replace(/^<span class="katex-display">([\s\S]*)<\/span>$/, '$1'));
+    }else parts.push(res.ok ? res.html : escapeHtml(serialize([node])));
     if (!res.ok) {
       errors.push(res.error);
     }

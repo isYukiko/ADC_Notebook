@@ -1,6 +1,4 @@
 import {ArchiveService,type ArchiveAction} from './archive-service';
-import {writeMarkdown} from '../print/markdown';
-import {writeWord} from '../print/word';
 import { app, BrowserWindow, clipboard, dialog, shell, Menu, ipcMain, nativeImage, session } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -12,7 +10,6 @@ import type {
   SectionId,
   SectionLevel,
 } from '../contracts';
-import { DEFAULT_PRINT_STYLE, exportDocumentToPdf } from '../print';
 import { DesktopSessionController } from './desktop-session';
 import { resolveAssetPaths, verifyOfflineAssets } from './local-assets';
 import {
@@ -55,6 +52,16 @@ function enforceOfflineSessionPolicy(): void {
 }
 
 async function renderHtmlToPdfBuffer(html: string, pageOptions: { pageSize?: string; printBackground?: boolean }): Promise<Buffer> {
+  // Chromium does not decode EMF. Only replace its print representation.
+  if(html.includes('data:image/emf;')){
+    const parts=html.split(/(<img src="data:image\/emf;base64,[a-zA-Z0-9+/=]+")/g);
+    for(let i=1;i<parts.length;i+=2){
+      const png=await (await import('./word-images')).emfPreview(Buffer.from(parts[i]!.split(',')[1]!.slice(0,-1),'base64'));
+      if(!png)throw Error('Could not render an EMF drawing.');
+      parts[i]='<img src="data:image/png;base64,'+png.toString('base64')+'"';
+    }
+    html=parts.join('');
+  }
   const printWin = new BrowserWindow({
     show: false,
     webPreferences: {
@@ -124,6 +131,22 @@ async function renderHtmlToPdfBuffer(html: string, pageOptions: { pageSize?: str
   }
 }
 
+async function askToSave(win:BrowserWindow,controller:DesktopSessionController,id?:string){
+  const active=id?controller.getState().activeProjectId:null;
+  const docs=controller.pendingDocuments().filter(d=>!id||(d.id===id&&d.project===active));
+  if(!docs.length)return;
+  const all=docs.length>1;
+  const {response}=await dialog.showMessageBox(win,{
+    type:'question',title:'Unsaved Changes',
+    message:all?'Save changes to '+docs.length+' documents?':'Save changes to this document?',
+    detail:docs.map(d=>d.name).join('\n'),
+    buttons:[all?'Save All':'Save',all?"Discard All":"Don't Save",'Cancel'],
+    defaultId:0,cancelId:2,noLink:true
+  });
+  if(response===2)return null;
+  return controller.resolveChanges(response===0,id);
+}
+
 function registerIpcHandlers(controller: DesktopSessionController): void {
   const archives=new ArchiveService(controller);
   ipcMain.handle('adc:archive',(_e,action:ArchiveAction,id:string)=>archives.request(mainWindow!,action,id));
@@ -148,13 +171,30 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
   });
   ipcMain.handle('adc:previewScript',(_event,id:BlockId,index:number,diff:boolean)=>controller.previewScript(id,index,diff));
   ipcMain.handle('adc:paste',event=>event.sender.paste());
-  ipcMain.handle('adc:edit', (_event, cmd: import('./desktop-session').EditCommand) =>
+  async function pastedDrawing(data?:Uint8Array){
+    const {isSvg,visioDrawing}=await import('./word-images');
+    const bytes=data?Buffer.from(data):undefined;
+    if(bytes&&bytes[0]!==137&&bytes[0]!==255&&isSvg(bytes))return {format:'svg' as const,data:bytes};
+    if(!bytes&&clipboard.availableFormats().includes('image/svg+xml')){
+      const svg=Buffer.from(clipboard.read('image/svg+xml'));
+      if(isSvg(svg))return {format:'svg' as const,data:svg};
+    }
+    const image=bytes?nativeImage.createFromBuffer(bytes):clipboard.readImage();
+    if(process.platform==='win32'&&['Visio 15.0 Shapes','Visio 11.0 Shapes','Visio 16.0 Shapes'].some(f=>clipboard.has(f))){
+      const documentId=controller.getState().activeDocumentId;
+      const emf=await visioDrawing().catch(()=>undefined);
+      if(documentId!==controller.getState().activeDocumentId)throw Error('Document changed');
+      if(emf&&clipboard.readImage().toPNG().equals(image.toPNG()))return {format:'emf' as const,data:emf};
+    }
+    if(!image.isEmpty())return {format:'png' as const,data:image.toPNG()};
+  }
+  ipcMain.handle('adc:edit', async (_event, cmd: import('./desktop-session').EditCommand) =>
   {
     if(cmd.action==='body'&&cmd.content.kind==='image'){
       try {
-        const image=nativeImage.createFromBuffer(Buffer.from(cmd.content.data));
-        if(image.isEmpty())throw new Error();
-        cmd.content.data=image.toPNG();
+        const drawing=await pastedDrawing(cmd.content.data);
+        if(!drawing)throw new Error();
+        Object.assign(cmd.content,drawing);
       } catch {return {ok:false,message:'Invalid clipboard image.',state:controller.getState()};}
     }
     return controller.edit(cmd, dir => shell.trashItem(dir));
@@ -226,7 +266,7 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
       return await shell.openPath(folder);
     }catch{return 'Folder unavailable.'}
   });
-  ipcMain.handle('adc:switchProject', (_e, id: ProjectId) => controller.switchProject(id));
+  ipcMain.handle('adc:switchProject', (_e, id: ProjectId,homeOnly?:boolean) => controller.switchProject(id,homeOnly===true));
   ipcMain.handle('adc:importWord',async(_event,dropped?:string)=>{
     let file=dropped;
     if(!file){
@@ -301,14 +341,12 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
   ipcMain.handle('adc:updateConclusion', (_e, blockId: BlockId, text: string) =>
     controller.updateConclusion(blockId, text),
   );
-  ipcMain.handle('adc:pasteImage', (_event, section: SectionId, index: number, data?: Uint8Array) => {
+  ipcMain.handle('adc:pasteImage', async (_event, section: SectionId, index: number, data?: Uint8Array) => {
     const failure = (message:string) => ({ok:false, message, state:controller.getState()});
     try {
-      const image = data ? nativeImage.createFromBuffer(Buffer.from(data)) : clipboard.readImage();
-      if (image.isEmpty()) return failure('Copy an image or screenshot, then press Ctrl+V.');
-      const png = image.toPNG();
-      if (!png.length) return failure('Could not convert this image to PNG.');
-      return controller.insertImage(section, 'Screenshot-' + Date.now() + '.png', index, png);
+      const drawing=await pastedDrawing(data);
+      if(!drawing)return failure('Copy an image or screenshot, then press Ctrl+V.');
+      return controller.insertImage(section, 'Clipboard-' + Date.now() + '.'+drawing.format, index, drawing.data);
     } catch { return failure('Could not read the clipboard image.'); }
   });
   ipcMain.handle('adc:insertImage', async (event, sectionId: SectionId, index?: number) => {
@@ -316,12 +354,23 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
     if (!win) return controller.insertImage(sectionId);
     const choice = await dialog.showOpenDialog(win, {
       title: 'Insert image', properties: ['openFile'],
-      filters: [{ name: 'Image', extensions: ['png', 'jpg', 'jpeg'] }],
+      filters: [{ name: 'Image', extensions: ['png', 'jpg', 'jpeg', 'svg', 'emf'] }],
     });
     const file = choice.filePaths[0];
     if (choice.canceled || !file) return {...controller.insertImage(sectionId),code:'CANCELED'};
+    if(/\.(svg|emf)$/i.test(file)){
+      try{
+        if((await fs.promises.stat(file)).size<=32*1024*1024){
+          const drawing=await import('./word-images');
+          const bytes=await fs.promises.readFile(file);
+          if(/\.svg$/i.test(file)?drawing.isSvg(bytes):await drawing.emfPreview(bytes))
+            return controller.insertImage(sectionId,file,index,bytes);
+        }
+      }catch{/* Invalid or unavailable drawing. */}
+      return {ok:false,code:'IMAGE_IMPORT',message:'Choose a valid static SVG or EMF up to 32 MB.',state:controller.getState()};
+    }
     if (!/\.(png|jpe?g)$/i.test(file) || nativeImage.createFromPath(file).isEmpty())
-      return {ok: false, code: 'IMAGE_IMPORT', message: 'Choose a valid PNG or JPEG image.', state: controller.getState()};
+      return {ok: false, code: 'IMAGE_IMPORT', message: 'Choose a valid PNG, JPEG, SVG or EMF image.', state: controller.getState()};
     return controller.insertImage(sectionId, file, index);
   });
   ipcMain.handle('adc:saveImageAs',(event,docId:DocumentId,blockId?:BlockId)=>
@@ -330,7 +379,7 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
       if(!win)return;
       const result=await dialog.showSaveDialog(win,{
         title:'Save image as',defaultPath:name,
-        filters:[{name:extensions[0]==='png'?'PNG image':'JPEG image',extensions}],
+        filters:[{name:extensions[0]!.toUpperCase()+' image',extensions}],
       });
       return result.canceled?undefined:result.filePath;
     }));
@@ -338,7 +387,13 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
     try {
       const file = controller.imagePath(docId, blockId);
       if (!file) return null;
-      const bytes=await fs.promises.readFile(file);
+      let bytes=await fs.promises.readFile(file);
+      if(/\.svg$/i.test(file))return 'data:image/svg+xml;base64,'+bytes.toString('base64');
+      if(/\.emf$/i.test(file)){
+        const png=await (await import('./word-images')).emfPreview(bytes);
+        if(!png)return null;
+        bytes=png;
+      }
       // Managed originals need no resize. Decode once in Chromium rather
       // than decoding and re-encoding every image on the main thread.
       if(blockId){
@@ -353,8 +408,8 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
         height: Math.max(1, Math.round(height * scale))}) : image).toDataURL();
     } catch { return null; }
   });
-  ipcMain.handle('adc:pasteExcelTable', (_e, sectionId: SectionId, rawTsv: string, index?: number) =>
-    controller.pasteExcelTable(sectionId, rawTsv, index),
+  ipcMain.handle('adc:pasteExcelTable', (_e, sectionId: SectionId, rawTsv: string, index?: number, spans?:import('../contracts').TableBlock['spans']) =>
+    controller.pasteExcelTable(sectionId, rawTsv, index, spans),
   );
   ipcMain.handle(
     'adc:updateTableCellText',
@@ -378,6 +433,10 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
   ipcMain.handle('adc:undo', (_event,expected) => controller.undo(expected));
   ipcMain.handle('adc:commitDraft',(_e,...args:Parameters<DesktopSessionController['commitDraft']>)=>
     controller.commitDraft(...args));
+  ipcMain.handle('adc:closeDocument',async(_e,id:string)=>{
+    const result=await askToSave(mainWindow!,controller,id);
+    return result===null?null:result??{ok:true,state:controller.getState()};
+  });
   ipcMain.handle('adc:idleSave',()=>controller.idleSave());
   ipcMain.handle('adc:saveNow', () => controller.saveNow());
   ipcMain.handle('adc:reopenLibrary', () => controller.reopenLibrary());
@@ -404,7 +463,25 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
       if(choice.canceled||!choice.filePath)return {ok:false,canceled:true};
       const outputPath=/\.docx$/i.test(choice.filePath)?choice.filePath:choice.filePath+'.docx';
       if(outputPath!==choice.filePath&&fs.existsSync(outputPath))return {ok:false,error:'Choose another filename.'};
-      writeWord(active.document,active.project,outputPath,id=>controller.imagePath(active.document.id,id));
+      // Include an ordinary PNG fallback for Word versions without SVG support.
+      const fallbacks=new Map<string,Buffer>();
+      for(const block of Object.values(active.document.blocks)){
+        if(block.kind!=='image')continue;
+        const file=controller.imagePath(active.document.id,block.id);
+        if(!file||!/[.]svg$/i.test(file)||fallbacks.has(file))continue;
+        const src=(await fs.promises.readFile(file)).toString('base64');
+        const png=await _event.sender.executeJavaScript(`(async()=>{
+          const img=new Image();img.src="data:image/svg+xml;base64,${src}";await img.decode();
+          const w=img.naturalWidth,h=img.naturalHeight,scale=Math.min(3,4096/Math.max(w,h),Math.sqrt(12000000/(w*h)));
+          const canvas=document.createElement("canvas");
+          canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
+          canvas.getContext("2d").drawImage(img,0,0,canvas.width,canvas.height);
+          return canvas.toDataURL().split(",")[1];
+        })()`);
+        fallbacks.set(file,Buffer.from(png,'base64'));
+      }
+      const {writeWord}=await import('../print/word');
+      writeWord(active.document,active.project,outputPath,id=>controller.imagePath(active.document.id,id),fallbacks);
       lastExport=outputPath;
       return {ok:true,outputPath};
     }catch(err){return {ok:false,error:(err as Error).message};}
@@ -420,6 +497,7 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
       if(choice.canceled||!choice.filePath)return {ok:false,canceled:true};
       const outputPath=/\.md$/i.test(choice.filePath)?choice.filePath:choice.filePath+'.md';
       if(outputPath!==choice.filePath&&fs.existsSync(outputPath))return {ok:false,error:'Choose another filename.'};
+      const {writeMarkdown}=await import('../print/markdown');
       writeMarkdown(active.document,active.project,outputPath,id=>controller.imagePath(active.document.id,id));
       lastExport=outputPath;
       return {ok:true,outputPath};
@@ -440,6 +518,7 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
       });
       if(choice.canceled||!choice.filePath)return {ok:false,canceled:true};
       const targetPath=/\.pdf$/i.test(choice.filePath)?choice.filePath:choice.filePath+'.pdf';
+      const {DEFAULT_PRINT_STYLE,exportDocumentToPdf}=await import('../print/pdf-export');
       const result=await exportDocumentToPdf(active.document,active.project,{
         outputPath:targetPath,uniqueName:smoke||targetPath!==choice.filePath,
         style:DEFAULT_PRINT_STYLE,libraryFilesDir,renderPdf:renderHtmlToPdfBuffer,
@@ -707,16 +786,14 @@ async function runRealUiRegression(
     })()
   `)) as { phase1: string; titleAfterTwoFormulas: string };
 
-  // Verify idle autosave ACTUALLY wrote to disk while still focused!
+  // Focused edits must reach recovery without changing the saved project.
   const projectsDir = path.join(libraryRoot, 'ADC_UI', 'projects');
-  const projFiles = fs.existsSync(projectsDir) ? fs.readdirSync(projectsDir).filter((f) => f.endsWith('.json')) : [];
-  if (projFiles.length === 0) {
-    throw new Error('Idle autosave did not persist project JSON to disk within 2.2s');
-  }
+  const projFiles = fs.readdirSync(projectsDir).filter(f=>f.endsWith('.json'));
   const diskContent = fs.readFileSync(path.join(projectsDir, projFiles[0]!), 'utf8');
-  if (!diskContent.includes('自动保存中文测试')) {
-    throw new Error('Idle autosave did not flush focused paragraph Chinese text to disk within 2.2s');
-  }
+  const recoveryDir=path.join(libraryRoot,'recovery');
+  if(diskContent.includes('自动保存中文测试')||!fs.readdirSync(recoveryDir).some(f=>
+    f.endsWith('.json')&&fs.readFileSync(path.join(recoveryDir,f),'utf8').includes('自动保存中文测试')))
+    throw Error('Idle edits must be isolated in the recovery copy.');
 
   // Phase 2: conclusion, Excel paste, cell edit, global Save & Reopen, Export PDF, and frame-synced screenshot
   const phase2 = (await win.webContents.executeJavaScript(`
@@ -843,7 +920,7 @@ async function runRealUiRegression(
       browseBtn.click();
       await waitTick(120);
       if (!document.getElementById('adcn')?.hasAttribute('data-browse')) throw new Error('Browse Mode attribute not set');
-      if (!document.getElementById('btn-save')?.disabled) throw new Error('Save should be disabled in Browse Mode');
+      if (document.getElementById('btn-save')?.disabled!==false) throw new Error('Save should remain available in Browse Mode');
       const browsePara = document.querySelector('.adcn-block-item.paragraph');
       const browseParaTa = browsePara?.querySelector('textarea');
       const browseParaPreview = browsePara?.querySelector('.adcn-rich-preview');
@@ -939,6 +1016,7 @@ function createMainWindow(libraryRoot: string): BrowserWindow {
     minWidth: 960,
     minHeight: 640,
     title: 'ADC Notebook',
+    icon: path.join(path.dirname(assets.htmlPath), 'notebook.png'),
     show: false,
     webPreferences: {
       preload: assets.preloadPath,
@@ -977,26 +1055,26 @@ function createMainWindow(libraryRoot: string): BrowserWindow {
         const ready = await win.webContents.executeJavaScript(
           "typeof window.__adcnFlushDrafts === 'function' && window.__adcnFlushDrafts()"
         ).catch(() => false);
-        const res = ready === true
-          ? await sessionController!.shutdown(false)
-          : {ok:false, message:'Finish editing and check any incomplete formulas.'};
-      if (!res.ok) {
-        const choice = await dialog.showMessageBox(win, {
-          type: 'error',
-          title: 'Save failed',
-          message: `Could not save before closing. ${res.message ?? 'Unknown error'}`,
-          buttons: ['Keep editing', 'Discard unsaved changes and exit'],
-          defaultId: 0,
-          cancelId: 0,
+      const session=sessionController!;
+      if(!ready){
+        const choice=await dialog.showMessageBox(win,{
+          type:'warning',title:'Unsaved Changes',message:'Some edits could not be saved.',
+          detail:'Check incomplete formulas or return to editing. Discarding will remove all unsaved changes.',
+          buttons:['Keep Editing','Discard All and Exit'],defaultId:0,cancelId:0
         });
-        if (choice.response === 1) {
-          await sessionController!.shutdown(true);
-          allowWindowClose = true;
-          win.close();
+        if(choice.response!==1)return;
+        if(!session.resolveChanges(false).ok)return;
+      }else{
+        const decision=await askToSave(win,session);
+        if(decision===null)return;
+        if(decision&&!decision.ok){
+          await dialog.showMessageBox(win,{type:'error',message:decision.message||'Save failed. Your documents remain open.'});
+          return;
         }
-        return;
       }
-      allowWindowClose = true;
+      const result=await session.shutdown(false);
+      if(!result.ok)return;
+      allowWindowClose=true;
       win.close();
     })().finally(() => { closing = false; });
   });
@@ -1041,12 +1119,45 @@ function createMainWindow(libraryRoot: string): BrowserWindow {
 }
 
 app.commandLine.appendSwitch('lang','en-US');
-app.whenReady().then(async () => {
+// Chromium scopes this lock to the user-data directory, including isolated test profiles.
+if(!app.requestSingleInstanceLock()){
+  app.quit();
+}else{
+  app.on('second-instance',()=>{
+    const win=mainWindow;
+    if(!win||win.isDestroyed())return;
+    if(win.isMinimized())win.restore();
+    win.show();win.focus();
+  });
+  void startDesktop();
+}
+
+async function startDesktop(){
+  await app.whenReady();
   Menu.setApplicationMenu(null);
   enforceOfflineSessionPolicy();
   const libraryArg = getCliArgValue('--library');
   const libraryRoot = libraryArg ?? path.join(app.getPath('userData'), 'library');
   sessionController = await DesktopSessionController.open(libraryRoot);
+  try{
+    await sessionController.manualSaving(async info=>{
+      if(info.conflict){
+        await dialog.showMessageBox({type:'warning',title:'Document Recovery',
+          message:info.damaged?'Recovery data for '+info.project+' is unreadable. Opening the saved version.':info.project+' changed on disk. The saved version will open.',
+          detail:'The recovery copy is preserved separately at '+info.file});
+        return false;
+      }
+      const choice=await dialog.showMessageBox({type:'question',title:'Document Recovery',
+        message:'Recover unsaved changes in '+info.project+'?',
+        detail:info.documents.join('\n')+'\n\nRecovery copy: '+info.time+
+          '\nRecover opens changes for review. Save to update the original. Keep Saved deletes the recovery copy.',
+        buttons:['Recover','Keep Saved'],defaultId:0,cancelId:0,noLink:true});
+      return choice.response===0;
+    });
+  }catch(error){
+    dialog.showErrorBox('Document Recovery','No recovery data has been discarded. '+String(error));
+    await sessionController.shutdown(true);app.quit();return;
+  }
   registerIpcHandlers(sessionController);
   mainWindow = createMainWindow(libraryRoot);
 
@@ -1055,7 +1166,7 @@ app.whenReady().then(async () => {
       mainWindow = createMainWindow(libraryRoot);
     }
   });
-});
+}
 
 app.on('window-all-closed', () => {
   mainWindow = null;
