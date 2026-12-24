@@ -1,5 +1,19 @@
 // Shared by the sandboxed renderer (classic script) and Node math/export code.
 namespace MathWrap {
+  // Browser KaTeX throws, the offline renderer returns a result. Both retry
+  // the unchanged source exactly once when a generated layout is invalid.
+  export function layout<T>(source:string,enabled:boolean,draw:(tex:string)=>T,
+    valid:(value:T)=>boolean=()=>true):T{
+    const candidate=enabled?wrap(source):source;
+    if(candidate!==source){
+      try{
+        const result=draw(candidate);
+        if(valid(result))return result;
+      }catch{ /* original source still has its normal error handling */ }
+    }
+    return draw(source);
+  }
+
   function readBalancedGroup(s: string, start: number): { content: string; end: number } | null {
     let i = start;
     while (i < s.length && /\s/.test(s[i]!)) i++;

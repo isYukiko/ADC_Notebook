@@ -1,9 +1,10 @@
-import {spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {execFile,spawn} from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
-import {all,child,type Xml} from './word-package';
+import {all,child,xml,type Xml} from './word-package';
 
 const MAX_IMAGE_BYTES=32*1024*1024;
 
@@ -86,6 +87,47 @@ foreach($file in $files){
 `;
 const encodedRasterize=Buffer.from(rasterize,'utf16le').toString('base64');
 
+export function isSvg(bytes:Buffer){
+  if(bytes.length>MAX_IMAGE_BYTES||!/<svg[\s>]/i.test(bytes.toString('utf8',0,65536)))return false;
+  try{
+    // Only render as an isolated image; never mount SVG markup in the editor.
+    const source=bytes.toString('utf8').replace(/<!DOCTYPE\s+svg\s+(?:PUBLIC|SYSTEM)\s+[^<>[\]]*>/i,'');
+    if(/<!ENTITY|<script\b|<foreignObject\b|\son\w+\s*=/i.test(source))return false;
+    const root=xml(Buffer.from(source));
+    return root.tag==='svg'&&root.attr.xmlns==='http://www.w3.org/2000/svg';
+  }catch{return false}
+}
+const previews=new Map<string,Buffer>();
+const digest=(data:Buffer)=>createHash('sha256').update(data).digest('hex');
+function remember(data:Buffer,png:Buffer){
+  if(png.length>8*1024*1024)return;
+  if(previews.size>=4)previews.delete(previews.keys().next().value!);
+  previews.set(digest(data),png);
+}
+export async function emfPreview(bytes:Buffer){
+  if(bytes.length<88||bytes.length>MAX_IMAGE_BYTES||bytes.readUInt32LE(0)!==1||bytes.toString('ascii',40,44)!==' EMF')return;
+  const cached=previews.get(digest(bytes));
+  if(cached)return cached;
+  const png=(await convert([bytes])).get(bytes);
+  if(png)remember(bytes,png);
+  return png;
+}
+export async function visioDrawing(){
+  const helper=path.join(__dirname,'visio-reader.exe');
+  const result=await new Promise<Buffer|undefined>(resolve=>{
+    execFile(helper,[],{windowsHide:true,timeout:10000,maxBuffer:2*MAX_IMAGE_BYTES+4,encoding:'buffer'},
+      (error,stdout)=>resolve(error?undefined:stdout));
+  });
+  if(!result||result.length<4)return;
+  const size=result.readUInt32LE(0);
+  if(size<88||size>MAX_IMAGE_BYTES||size+28>result.length||result.toString('ascii',44,48)!==' EMF')return;
+  const png=result.subarray(4+size);
+  if(!nativePhoto(png))return;
+  const original=result.subarray(4,4+size);
+  // Do not retain the original EMF in the bounded preview cache.
+  remember(original,Buffer.from(png));
+  return original;
+}
 async function convert(inputs:Buffer[]){
   const outputs=new Map<Buffer,Buffer>();
   if(!inputs.length||process.platform!=='win32')return outputs;

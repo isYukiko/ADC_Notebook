@@ -1,3 +1,4 @@
+import {imageHtml} from './image-crop';
 import {computeDocumentCaptions} from '../media';
 import {renderReferences,type Captions} from '../editor/equation-refs';
 import * as fs from 'node:fs';
@@ -7,7 +8,7 @@ import {styledText} from '../editor/text-format';
 import {serialize,escapeHtml} from '../math';
 import {renderTableForPrint} from '../tables';
 import {buildOutlineItems} from '../outline';
-import {readRecord} from '../shell/ic-records';
+import {exportRecord} from '../shell/ic-records';
 
 function rich(nodes:readonly InlineNode[],captions?:Captions){
   return nodes.map(n=>n.kind==='math'?serialize([n]):renderReferences(n.text,s=>styledText(s,n.marks,true),captions,true)).join('');
@@ -64,7 +65,7 @@ export function writeMarkdown(doc:Document,project:Project,target:string,imagePa
           const aligned=b.alignment==='left'||b.alignment==='center'||b.alignment==='right';
           const dimensions=Number.isSafeInteger(b.widthPx)&&Number.isSafeInteger(b.heightPx)
             ?' width="'+b.widthPx+'" height="'+b.heightPx+'"':'';
-          const img='<img src="'+escapeHtml(src)+'" alt="Figure"'+dimensions+'>';
+          const img=imageHtml(b,escapeHtml(src),'Figure')||'<img src="'+escapeHtml(src)+'" alt="Figure"'+dimensions+'>';
           lines.push(aligned?'<p align="'+b.alignment+'">'+img+'</p>':dimensions?img:'![Figure]('+src+')');
           break;
         }
@@ -76,15 +77,25 @@ export function writeMarkdown(doc:Document,project:Project,target:string,imagePa
           break;
         }
         default:{
-          const record=readRecord(b,project);
+          const record=exportRecord(b,project);
           const fields={...(record?.fields??(b.kind==='custom'?b.fields:{}))};
           // Keep the linked filename without publishing the workstation directory.
           for(const key of b.kind==='simulation'?['Result']:b.kind==='file'||b.kind==='script'?['Path']:[]){
             if(typeof fields[key]==='string')fields[key]=path.win32.basename(fields[key]);
           }
           if(b.kind==='pvt')delete fields.Results;
-          lines.push('**'+(record?.type??b.kind).toUpperCase()+'**');
+          lines.push('**'+(b.kind==='simulation'&&(b.extensionStyle||b.extensionName)?escapeHtml(record!.type).replace(/([*_`[\]])/g,'\\$1'):(record?.type??b.kind).toUpperCase())+'**');
           lines.push([row(['Field','Value']),row(['---','---']),...Object.entries(fields).map(([k,v])=>row([k,String(v??'')]))].join('\n'));
+          if(!links)for(const shot of record?.screenshots??[]){
+            const file=imagePath((id+'~shot'+shot.source) as BlockId);
+            if(!file)throw Error('Missing simulation screenshot.');
+            if(!folder)folder=fs.mkdtempSync(path.join(path.dirname(target),'images-'));
+            const name='simulation-'+lines.length+'.png';
+            fs.copyFileSync(file,path.join(folder,name),fs.constants.COPYFILE_EXCL);
+            const src=path.basename(folder)+'/'+name;
+            const dims=shot.size?' width="'+shot.size.widthPx+'" height="'+shot.size.heightPx+'"':'';
+            lines.push(shot.size||shot.alignment?'<p align="'+(shot.alignment??'center')+'"><img src="'+escapeHtml(src)+'" alt="'+escapeHtml(shot.key)+'"'+dims+'></p>':'!['+shot.key+']('+src+')');
+          }
           if(b.kind==='pvt')lines.push([row(['Parameter','Unit','Min','Max','Value','Corner','Margin','Status','Reason']),
             row(Array(9).fill('---')),...b.records.map(x=>row([x.parameter,x.unit,x.lowerLimit??'',x.upperLimit??'',x.rawValue,x.corner,String(x.margin??''),x.status,x.reason??'']))].join('\n'));
         }

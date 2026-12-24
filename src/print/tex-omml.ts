@@ -192,6 +192,27 @@ class TexParser {
     return inner;
   }
 
+  // Bind one complete atom (including scripts) to the operator. Word
+  // renders an empty n-ary operand as a dotted input box.
+  private readOperand(): string {
+    const start = this.pos;
+    let spacing = '';
+    while (!this.eof()) {
+      this.skipSpaces();
+      const tail = this.src.slice(this.pos);
+      if (!tail || /^[}\])=,;:+<>]/.test(tail) || /^\\(?:right\b|end\b|\\)/.test(tail)) break;
+      const piece = this.parseAtom(true);
+      if (!piece) continue;
+      if (/^\\(?:[,;: ]|q?quad\b)/.test(tail)) {
+        spacing += piece;
+        continue;
+      }
+      return spacing + piece;
+    }
+    this.pos = start;
+    return '';
+  }
+
   private parseScripts(): { sub?: string; sup?: string } {
     let sub: string | undefined;
     let sup: string | undefined;
@@ -344,15 +365,20 @@ class TexParser {
         return '';
       } else if (Object.hasOwn(NARY_OPS, cmd)) {
         const info = NARY_OPS[cmd]!;
+        this.skipSpaces();
+        const limits = /^\\(limits|nolimits)\b/.exec(this.src.slice(this.pos));
+        if (limits) this.pos += limits[0].length;
+        const limLoc = limits ? (limits[1] === 'limits' ? 'undOvr' : 'subSup') : info.limLoc;
         const { sub, sup } = this.parseScripts();
+        const operand = this.readOperand();
+        if (!operand) return this.wrapScript(mRun(info.chr), sub || undefined, sup || undefined);
         const props = [
           `<m:chr m:val="${xmlEsc(info.chr)}"/>`,
-          `<m:limLoc m:val="${info.limLoc}"/>`,
-          sub === undefined ? '<m:subHide m:val="1"/>' : '',
-          sup === undefined ? '<m:supHide m:val="1"/>' : '',
+          `<m:limLoc m:val="${limLoc}"/>`,
+          !sub ? '<m:subHide m:val="1"/>' : '',
+          !sup ? '<m:supHide m:val="1"/>' : '',
         ].join('');
-        // In OMML, nary <m:e> can be empty so following terms stay siblings at the same level.
-        return `<m:nary><m:naryPr>${props}</m:naryPr><m:sub>${sub ?? ''}</m:sub><m:sup>${sup ?? ''}</m:sup><m:e/></m:nary>`;
+        return `<m:nary><m:naryPr>${props}</m:naryPr><m:sub>${sub ?? ''}</m:sub><m:sup>${sup ?? ''}</m:sup><m:e>${operand}</m:e></m:nary>`;
       } else if (FUNCTIONS.has(cmd)) {
         if (cmd === 'lim' || cmd === 'limsup' || cmd === 'liminf' || cmd === 'max' || cmd === 'min' || cmd === 'sup' || cmd === 'inf') {
           const { sub, sup } = this.parseScripts();

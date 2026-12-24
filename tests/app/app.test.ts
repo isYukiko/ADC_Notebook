@@ -47,6 +47,16 @@ test('app: end-to-end M2 flow (presim -> H2 + inline math -> conclusion -> delet
     assert.equal(conc.ok, true);
     const updatedConc = app.updateConclusionText('blk-c1' as BlockId, '建立时间满足 12-bit 要求');
     assert.equal(updatedConc.ok, true);
+    const original=app.undo();
+    assert.ok(original.ok);
+    const draft=original.document.blocks['blk-c1' as BlockId];
+    assert.ok(draft?.kind==='conclusion');
+    assert.deepEqual(draft.nodes,[{kind:'text',text:'初稿结论'}]);
+    const restored=app.redo();
+    assert.ok(restored.ok);
+    const final=restored.document.blocks['blk-c1' as BlockId];
+    assert.ok(final?.kind==='conclusion');
+    assert.deepEqual(final.nodes,[{kind:'text',text:'建立时间满足 12-bit 要求'}]);
 
     // Paste Excel TSV into H2
     const pasted = app.pasteExcelIntoSection(

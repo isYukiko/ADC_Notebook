@@ -1,10 +1,9 @@
 import {EditorProjection,formatRuns,serializeNodes} from './editor-projection';
-import {readWord} from './word-import';
-import {WordError} from './word-package';
-import {readMarkdown} from './markdown-import';
+import type {readWord} from './word-import';
+import type {readMarkdown} from './markdown-import';
 import {ProjectFolders} from './project-folders';
-import {cloneDocument,copyToProject} from './document-copy';
-import {collectTags,pasteTags,dragBlocks,deleteTags,type TagClip} from './tag-clipboard';
+import {cloneDocument,copyToProject,withCopiedAttachments} from './document-copy';
+import {collectTags,pasteTags,dragBlocks,deleteTags,reshapeText,type TagClip} from './tag-clipboard';
 import {splitsReference} from '../editor/equation-refs';
 import {formatRange,retainStyles,sliceNodes,type Format} from '../editor/text-format';
 import {createRecord,readRecord,type IcCommand,type RecordInput} from './ic-records';
@@ -16,15 +15,15 @@ import { applyDocumentPatch } from '../outline/transaction-undo';
 import type { MediaAlignment, DocumentPatch, TagMetadata, ScriptLanguage } from '../contracts';
 export type BodyContent =
   | {kind:'heading'; level:SectionLevel; title:string}
-  | {kind:'image'; data:Uint8Array}
-  | {kind:'math'; tex:string}
-  | {kind:'table'; tsv:string}
+  | {kind:'image'; data:Uint8Array;format?:'png'|'svg'|'emf'}
+  | {kind:'math'; tex:string;numbered?:boolean}
+  | {kind:'table'; tsv:string;spans?:TableBlock['spans']}
   | {kind:'code'; language:ScriptLanguage; code:string};
 import {planReplacement, type TextHit} from '../editor/replace-text';
 export type {TextHit} from '../editor/replace-text';
 export type MediaSize =
-  | {kind:'image';widthPx:number;heightPx:number;lockAspect:boolean}
-  | {kind:'table';columnWidthsPx:readonly number[];rowHeightsPx:readonly number[]};
+  | {kind:'image';widthPx:number;heightPx:number;lockAspect:boolean;crop?:import('../contracts').ImageBlock['crop']}
+  | {kind:'table';fitMode?:'both'|'col'|'row';columnWidthsPx:readonly number[];rowHeightsPx:readonly number[]};
 type DocumentAction={action:'documentAction';id:string;operation:'duplicate'|'delete'|'restore'|'star'|'unstar'};
 export type EditCommand =
   | {action:'copyDocument';id:string;source:string;target:string}
@@ -33,13 +32,14 @@ export type EditCommand =
   | {action:'centerText';section:string;block:string}
   | {action:'alignMedia';section:string;block:string;alignment:MediaAlignment}
   | {action:'resize';section:string;block:string;size:MediaSize|null}
-  | {action:'deleteTags';documentId:string;ids:string[]}
+  | {action:'deleteTags';documentId:string;ids:string[];headingOnly?:string[]}
+  | {action:'mergeText'|'splitText';documentId:string;ids:string[]}
   | {action:'dragBlocks';ids:string[];section:string;index:number;copy:boolean}
   | {action:'cells';section:string;block:string;keys:string[];change:CellAction}
   | {action:'convert';section:string;block:string;kind:'paragraph'|'conclusion'|'code'}
   | {action:'collectTags';ids:string[];cut:boolean}
 
-  | {action:'pasteTags';at?:string;after?:string}
+  | {action:'pasteTags';at?:string;after?:string|null}
   | {action:'cancelCut'}
   | ({action:'format';source:string;start:number;end:number;format:Format;color?:string;size?:number}&({block:string}|{heading:string}))
   | {action:'replace';hits:TextHit[];replacement:string}
@@ -161,8 +161,10 @@ export interface DesktopViewState {
   readonly offlineOnly: boolean;
   readonly readOnly: boolean;
   readonly canRedo: boolean;
+  readonly historyCursor?:{undo?:string;redo?:string};
   readonly projects: readonly DesktopProjectSummary[];
   readonly activeProjectId: ProjectId | null;
+  readonly dirtyDocuments?:readonly string[];
   readonly activeDocumentId: DocumentId | null;
   readonly documents: readonly DesktopDocumentTab[];
   readonly outline: readonly OutlineItem[];
@@ -183,16 +185,10 @@ export interface DesktopCommandResult {
   readonly state: DesktopViewState;
 }
 
-type AppInternals = {
-  commitDocumentMutation: (nextDoc: Document, files?:Project['files']) => void;
-  getUndoStack: (docId: DocumentId) => { push: (tx: TransactionRecord) => void };
-};
-
 /**
  * Bridges Electron IPC / renderer actions to AdcNotebookApp and domain modules
  * (editor, outline, tables, tags, print).
- * Enforces `await app.saveNow()` + failure check before switching projects,
- * reopening the library, or closing the application (`await app.close()`).
+ * Desktop navigation checkpoints drafts. Explicit saves commit selected documents.
  */
 export class DesktopSessionController {
   private app: AdcNotebookApp;
@@ -235,6 +231,36 @@ export class DesktopSessionController {
     return controller;
   }
 
+  private chooseRecovery?:(info:import('../app/recovery-store').RecoveryChoice)=>Promise<boolean>;
+  public async manualSaving(choose:(info:import('../app/recovery-store').RecoveryChoice)=>Promise<boolean>){
+    this.chooseRecovery=choose;
+    const store=this.app.enableManualSave();
+    if(this.app.storage.isReadOnly())return;
+    for(const project of this.app.workspace.getProjects()){
+      if(this.app.storageFor(project.id).isReadOnly())continue;
+      await store.recover(project,choose,work=>{
+        this.app.workspace.replaceProject(work);
+        this.app.workspace.switchProject(work.id);
+        this.app.workspace.returnToProjectHome();
+      });
+    }
+  }
+  public pendingDocuments(){
+    return (this.app.recovery?.pending()??[]).flatMap(d=>d.ids.map(id=>({
+      project:d.work.id,id,name:d.work.name+' / '+d.work.documents[id]!.name
+    })));
+  }
+  public resolveChanges(save:boolean,only?:string){
+    try{
+      for(const item of this.app.recovery?.pending()??[]){
+        if(only&&(item.work.id!==this.app.workspace.getActiveProject()?.id||!item.ids.includes(only as DocumentId)))continue;
+        if(save&&this.folders.missing(item.work))throw Error('Project folder unavailable. Change its storage location first.');
+        this.app.resolveDraft(item.work.id,save,only as DocumentId|undefined);
+      }
+      return this.okResult();
+    }catch(err){return this.failResult('SAVE_FAILED',(err as Error).message)}
+  }
+
   private nextId(prefix: string): string {
     this.idCounter += 1;
     return `${prefix}-${Date.now().toString(36)}-${this.idCounter}`;
@@ -261,18 +287,18 @@ export class DesktopSessionController {
           active.project.documents[entry.targetDocumentId]?.blocks[entry.targetBlockId];
         if(target&&target.kind!=='reference')blocks[entry.id]=block={...target,id:entry.id};
       }
+      if(wrap&&(block.kind==='paragraph'||block.kind==='conclusion')&&block.nodes.some(n=>n.kind==='math'&&n.display)){
+        const nodes=block.nodes.map(n=>{
+          if(n.kind!=='math'||!n.display)return n;
+          const tex=mathWrap.wrap(n.tex);
+          return tex!==n.tex&&render(tex,true).ok?{...n,tex}:n;
+        });
+        blocks[block.id]={...block,nodes};
+      }
       if(block.kind==='math'&&wrap!==(block.tags.wrapEquation!==false))
         blocks[block.id]={...block,tags:{...block.tags,wrapEquation:wrap}};
     }
     return {...active,document:{...active.document,blocks}};
-  }
-
-  private commitDocWithTx(nextDoc: Document, tx?: TransactionRecord, files?:Project['files']): void {
-    const internals = this.app as unknown as AppInternals;
-    if (tx) {
-      internals.getUndoStack(nextDoc.id).push(tx);
-    }
-    internals.commitDocumentMutation(nextDoc,files);
   }
 
   // Figure numbering follows section order, including collapsed descendants.
@@ -286,13 +312,16 @@ export class DesktopSessionController {
     if (!project || !doc) return null;
     const id = blockId ?? Array.from(computeDocumentCaptions(doc).values())
       .find(entry => entry.kind === 'figure')?.blockId;
-    let block = id && doc.blocks[id];
+    const shot=id&&/^(.*)~shot(\d+)$/.exec(id);
+    let block = id && doc.blocks[shot?shot[1] as BlockId:id];
     if(block&&block.kind==='reference')block=block.mode==='frozen'?block.frozenSnapshot:
       project.documents[block.targetDocumentId]?.blocks[block.targetBlockId];
-    if (!block || block.kind !== 'image') return null;
+    const ref=shot&&block&&block.kind==='simulation'?block.fileRefs[Number(shot[2])]:undefined;
+    const fileId=ref?.screenshot?ref.fileId:block&&block.kind==='image'?block.fileId:undefined;
+    if(!fileId)return null;
     const root = path.join(this.projectRoot, 'files');
-    const file = resolveManagedImagePath(root, project, block.fileId);
-    if (!file || !/\.(png|jpe?g)$/i.test(file.displayName)) return null;
+    const file = resolveManagedImagePath(root, project, fileId);
+    if (!file || !/\.(png|jpe?g|svg|emf)$/i.test(file.displayName)) return null;
     try {
       const real = fs.realpathSync.native(file.expectedPath);
       const managedRoot=fs.realpathSync.native(root);
@@ -309,7 +338,7 @@ export class DesktopSessionController {
     if(!source)return {error:'The original image is unavailable.'};
     try{
       const ext=path.extname(source.name).slice(1).toLowerCase();
-      const extensions=ext==='png'?['png']:ext==='jpeg'?['jpeg','jpg']:['jpg','jpeg'];
+      const extensions=ext==='jpeg'?['jpeg','jpg']:ext==='jpg'?['jpg','jpeg']:[ext];
       const chosen=await choose(source.name,extensions);
       if(!chosen)return {canceled:true};
       const suffix=path.extname(chosen).slice(1).toLowerCase();
@@ -330,11 +359,47 @@ export class DesktopSessionController {
     }
   }
 
+  // A blank sheet has no stored section. Use a document-scoped destination for
+  // open dialogs and create the unnumbered preamble only with the first blocks.
+  private insertionTarget(doc:Document,id:SectionId){
+    if(doc.rootSectionIds.length||id!=='intro-'+doc.id)return doc.sections[id];
+    return {id,documentId:doc.id,level:1 as const,parentSectionId:null,preamble:true,title:[],
+      childSectionIds:[],blockIds:[] as BlockId[],revision:1,tags:{labels:[]}};
+  }
+
+  private insertContent(sectionId:SectionId,items:Block[],index?:number,files?:Project['files']):DesktopCommandResult{
+    const ctx=this.getActiveDocumentAndProject();
+    if(!ctx||this.app.storage.isReadOnly())return this.failResult('READ_ONLY','Open a writable document.');
+    const {document:doc,project}=ctx;
+    const section=this.insertionTarget(doc,sectionId);
+    if(!section||!items.length)return this.failResult('INVALID_DROP','Invalid position.');
+    if(doc.sections[sectionId]){
+      if(items.length>1)return this.addGroup(sectionId,items,index,files);
+      const result=this.app.insertBlock(sectionId,items[0]!,index,files);
+      return result.ok?this.okResult():this.failResult(result.code,result.message);
+    }
+    if(index!==undefined&&index!==0)return this.failResult('INVALID_DROP','Invalid position.');
+    const operations:DocumentPatch[]=[{op:'insert_section',section,parentSectionId:null,index:0}];
+    const inverseOperations:DocumentPatch[]=[];
+    items.forEach((block,i)=>{
+      operations.push({op:'insert_block',sectionId,index:i,block});
+      inverseOperations.push({op:'delete_block',sectionId,index:i,blockId:block.id});
+    });
+    inverseOperations.reverse();
+    inverseOperations.push({op:'delete_section',sectionId,parentSectionId:null,index:0});
+    const timestamp=new Date().toISOString();
+    const next={...operations.reduce(applyDocumentPatch,doc),revision:doc.revision+1,updatedAt:timestamp};
+    this.app.commitEdit(next,{id:this.nextId('tx') as TransactionRecord['id'],projectId:project.id,
+      documentId:doc.id,targetId:items[0]!.id,baseRevision:doc.revision,resultRevision:next.revision,
+      operations,inverseOperations,timestamp,label:'Insert content'},files);
+    return this.okResult();
+  }
+
   public insertImage(sectionId: SectionId, sourcePath?: string, index?: number, bytes?: Buffer): DesktopCommandResult {
     if (this.app.storage.isReadOnly()) return this.failResult('READ_ONLY', 'Library is read-only.');
     if (!sourcePath) return this.okResult();
     const ctx = this.getActiveDocumentAndProject();
-    const section = ctx?.document.sections[sectionId];
+    const section = ctx&&this.insertionTarget(ctx.document,sectionId);
     if (!ctx || !section) return this.failResult('NOT_FOUND', 'Section not found.');
     if (index !== undefined && (!Number.isInteger(index) || index < 0 || index > section.blockIds.length))
       return this.failResult('INVALID_DROP', 'Invalid position.');
@@ -344,8 +409,7 @@ export class DesktopSessionController {
         fileId: randomUUID() as FileId, blockId: this.nextId('blk-img') as BlockId,
         sourcePath: bytes ? '' : sourcePath, bytes, displayName: path.basename(sourcePath),
       });
-      const result = this.app.insertBlock(sectionId, saved.block, index, saved.project.files);
-      return result.ok ? this.okResult() : this.failResult(result.code, result.message);
+      return this.insertContent(sectionId,[saved.block],index,saved.project.files);
     } catch { return this.failResult('IMAGE_IMPORT', 'Import failed. Check file and library permissions.'); }
   }
 
@@ -356,6 +420,9 @@ export class DesktopSessionController {
     const activeDoc = ws.getActiveDocument();
     const layout = ws.getLayoutState();
     const statusBar = ws.getStatusBar();
+    const draft=activeProj&&this.app.recovery?.get(activeProj.id);
+    if(this.app.recovery)statusBar.saveStatus=draft?.error?'error':
+      draft&&(!activeDoc||draft.ids.includes(activeDoc.id))?'dirty':'saved';
     const windowed=statusBar.blockCount>80;
 
     const projects: DesktopProjectSummary[] = ws.getProjects().map((p) => ({
@@ -392,6 +459,7 @@ export class DesktopSessionController {
       libraryRoot: this.libraryRoot,
       offlineOnly: true,
       readOnly: this.app.storage.isReadOnly(),
+      historyCursor:this.app.historyCursor(),
       canRedo: !this.app.storage.isReadOnly() && this.app.canRedo(),
       projects,
       tagClipboard:this.tagClip?{count:this.tagClip.ids.length,cut:this.tagClip.cut,source:this.tagClip.source.id,ids:this.tagClip.ids}:undefined,
@@ -402,7 +470,7 @@ export class DesktopSessionController {
       sections,
       toolboxTags: BUILTIN_TOOLBOX_TAGS,
       layout,
-      statusBar,windowed,
+      statusBar,windowed,dirtyDocuments:draft?.ids??[],
       lastError: this.lastError,errorId:this.errorId,errorFolder:this.lastError?this.errorFolder:undefined,
     };
   }
@@ -441,6 +509,10 @@ export class DesktopSessionController {
   private async ensureSavedBeforeContextSwitch(): Promise<
     { ok: true } | { ok: false; code: string; message: string }
   > {
+    if(this.app.recovery){
+      this.app.recovery.flush();
+      return {ok:true};
+    }
     const saveState = await this.app.saveNow();
     if (saveState && (saveState.status === 'error' || saveState.pendingDirty)) {
       return {
@@ -478,12 +550,24 @@ export class DesktopSessionController {
     const ctx=this.getActiveDocumentAndProject();
     if(!ctx||this.app.storage.isReadOnly())return this.failResult('READ_ONLY','Open a writable document.');
     const {document:doc,project}=ctx;
-    if(c.action==='dragHeading'){
+    if(c.action==='startText'){
+      if(c.documentId!==doc.id||doc.rootSectionIds.length)return this.failResult('INVALID_DROP','The document changed. Try again.');
+      return this.insertParagraph(('intro-'+doc.id) as SectionId,'');
+    }
+    if(c.action==='dragHeading'||c.action==='insertHeading'){
       const order=(value:Document)=>({op:'reorder_headings' as const,sections:value.sections,rootSectionIds:value.rootSectionIds});
       try{
-        let source=c.source as SectionId, base=doc;
+        const inserting=c.action==='insertHeading';
+        if(inserting&&c.documentId!==doc.id)return this.failResult('INVALID_DROP','The active document changed.');
+        let source=(inserting?this.nextId('sec'):c.source) as SectionId, base=doc;
         let copyTx:TransactionRecord|undefined;
-        if(c.copy){
+        if(inserting){
+          if(![1,2,3,4].includes(c.level))return this.failResult('INVALID_DROP','Invalid heading level.');
+          // Stage the empty heading in memory. Only the final reading order enters history.
+          const heading={id:source,documentId:doc.id,parentSectionId:null,level:c.level,
+            title:[{kind:'text' as const,text:'New section'}],revision:1,blockIds:[],childSectionIds:[],tags:{labels:[]}};
+          base={...doc,sections:{...doc.sections,[source]:heading},rootSectionIds:[...doc.rootSectionIds,source]};
+        }else if(c.copy){
           const clip=collectTags(doc,[source],false);
           if(!c.folded)clip.entries=clip.entries.slice(0,1);
           if(clip.entries[0]?.block)throw Error('Expected heading');
@@ -492,15 +576,15 @@ export class DesktopSessionController {
           copyTx=cloned.result.transaction;
           source=cloned.inserted[0] as SectionId;
         }
-        const next=dragHeading(base,source,c.before,c.folded,()=>this.nextId('section') as SectionId,!!c.copy);
+        const next=dragHeading(base,source,c.before,!inserting&&c.folded,()=>this.nextId('section') as SectionId,inserting||!!c.copy);
         if(next===doc)return this.okResult();
         const document={...next,revision:doc.revision+1};
         const transaction:TransactionRecord={id:this.nextId('tx') as TransactionRecord['id'],projectId:project.id,
           documentId:doc.id,targetId:doc.id,baseRevision:doc.revision,resultRevision:document.revision,
-          operations:[...copyTx?.operations??[],order(next)],inverseOperations:[order(base),...copyTx?.inverseOperations??[]],
-          timestamp:next.updatedAt,tagTransfer:!!copyTx,label:c.copy?'Copy heading':'Move heading'};
+          operations:[...copyTx?.operations??[],order(next)],inverseOperations:[order(inserting?doc:base),...copyTx?.inverseOperations??[]],
+          timestamp:next.updatedAt,tagTransfer:!!copyTx,label:inserting?'Insert H1':c.copy?'Copy heading':'Move heading'};
         if(copyTx)this.app.commitTagTransfer({document,transaction});
-        else this.commitDocWithTx(document,transaction);
+        else this.app.commitEdit(document,transaction);
         return {...this.okResult(),insertedTags:[source]};
       }catch{return this.failResult('INVALID_DROP','The drop target is no longer available.')}
     }
@@ -514,10 +598,10 @@ export class DesktopSessionController {
       if(parent===src.parentSectionId&&list.indexOf(src.id)===at)return this.okResult();
       const res=moveSectionWithTx(doc,project.id,src.id,parent,at);
       if(!res.ok)return this.failResult(res.code,'Cannot move a heading into its own subtree or below H4.');
-      this.commitDocWithTx(res.document,res.transaction);
+      this.app.commitEdit(res.document,res.transaction);
       return this.okResult();
     }
-    const sec=doc.sections[c.section as SectionId];
+    const sec=this.insertionTarget(doc,c.section as SectionId);
     if(!sec||c.index!==undefined&&(!Number.isInteger(c.index)||c.index<0||c.index>sec.blockIds.length))return this.failResult('INVALID_DROP','Invalid position.');
     if(this.folders.missing(project))return this.failResult('STORAGE','Change storage location before importing files.');
     const folder=path.join(this.projectRoot,'files');
@@ -528,15 +612,14 @@ export class DesktopSessionController {
           const result=createRecord(input,updated,folder);
           updated=result.project;return result.block;
         });
-        return this.addGroup(sec.id,blocks,c.index,updated.files);
+        return doc.sections[sec.id]?this.addGroup(sec.id,blocks,c.index,updated.files):this.insertContent(sec.id,blocks,c.index,updated.files);
       }
       if(c.browse&&!source)return {...this.okResult(),code:'CANCELED'};
       const old=c.block?doc.blocks[c.block as BlockId]:undefined;
       if(c.block&&(!old||!sec.blockIds.includes(old.id)||readRecord(old,project)?.type!==c.input.type))return this.failResult('INVALID','Record not found.');
       const saved=createRecord(c.input,project,folder,old,source);
       if(old)return this.replaceBlock({...ctx,project:saved.project},old,saved.block,'Edit IC record');
-      const result=this.app.insertBlock(sec.id,saved.block,c.index,saved.project.files);
-      return result.ok?this.okResult():this.failResult(result.code,result.message);
+      return this.insertContent(sec.id,[saved.block],c.index,saved.project.files);
     }catch(err){return this.failResult('INVALID',err instanceof Error?err.message:'Unable to save record.')}
   }
 
@@ -569,6 +652,8 @@ export class DesktopSessionController {
       let trash=[...project.deletedDocuments??[]];
       const source=c.operation==='restore'?trash.find(doc=>doc.id===id):documents[id];
       if(!source||source.projectId!==project.id)return this.failResult('NOT_FOUND','Document not found.');
+      if(c.operation==='delete'&&this.app.recovery?.get(project.id)?.ids.includes(id))
+        return this.failResult('DIRTY','Save or discard the changes in this document before deleting it.');
       const now=new Date().toISOString();
       const unique=(suffix:string)=>{
         const taken=new Set(Object.values(documents).map(doc=>doc.name.toLowerCase()));
@@ -624,11 +709,11 @@ export class DesktopSessionController {
       if(this.tagClip?.cut)this.tagClip=undefined;
       return this.okResult();
     }
-    if(c.action==='deleteTags'){
+    if(c.action==='deleteTags'||c.action==='mergeText'||c.action==='splitText'){
       const ctx=this.getActiveDocumentAndProject();
       if(!ctx||ctx.document.id!==c.documentId)return this.failResult('INVALID','Select tags in the active document.');
       try{
-        const result=deleteTags(ctx.document,c.ids);
+        const result=c.action==='deleteTags'?deleteTags(ctx.document,c.ids,c.headingOnly):reshapeText(ctx.document,c.ids,c.action);
         this.app.commitTagTransfer(result);
         if(this.tagClip?.cut&&this.tagClip.source.id===ctx.document.id)this.tagClip=undefined;
         return this.okResult();
@@ -653,7 +738,21 @@ export class DesktopSessionController {
           return this.okResult();
         }
         if(!this.tagClip)return this.failResult('EMPTY','Copy or cut tags first.');
-        const {result,pair,inserted}=pasteTags(ctx.project,ctx.document,this.tagClip,c.at,c.after);
+        const clip=this.tagClip;
+        if(!clip.cut&&clip.source.projectId!==ctx.project.id){
+          const source=this.app.workspace.getProjects().find(p=>p.id===clip.source.projectId);
+          if(!source)return this.failResult('NOT_FOUND','Open the source project and copy the tags again.');
+          if(this.folders.missing(ctx.project))return this.failResult('STORAGE','Check the destination project folder.');
+          const insertedTags=withCopiedAttachments(source,ctx.project,this.app.storageFor(source.id).libraryRoot,
+            this.app.storageFor(ctx.project.id).libraryRoot,(remap,files)=>{
+              const entries=clip.entries.map(entry=>entry.block?{...entry,block:remap(entry.block)}:entry);
+              const transfer=pasteTags({...ctx.project,files},ctx.document,{...clip,entries},c.at,c.after);
+              this.app.commitTagTransfer(transfer.result,undefined,files);
+              return transfer.inserted;
+            });
+          return {...this.okResult(),insertedTags};
+        }
+        const {result,pair,inserted}=pasteTags(ctx.project,ctx.document,clip,c.at,c.after);
         this.app.commitTagTransfer(result,pair);
         if(this.tagClip.cut)this.tagClip=undefined;
         return {...this.okResult(),insertedTags:inserted};
@@ -672,7 +771,7 @@ export class DesktopSessionController {
           const nodes=formatRange(section.title,c.start,c.end,c.format,c.color,c.size);
           const result=updateInlineFieldWithTx(ctx.document,ctx.project.id,section.id,'title',nodes,'Format heading');
           if(!result.ok)return this.failResult(result.code,result.message);
-          this.commitDocWithTx(result.document,result.transaction);
+          this.app.commitEdit(result.document,result.transaction);
           return this.okResult();
         }
         const b=ctx.document.blocks[c.block as BlockId];
@@ -689,7 +788,7 @@ export class DesktopSessionController {
       if(!result.ok)return this.failResult(result.code,result.message);
       // The in-memory rename is ready for recovery even if storage disappeared.
       if(this.folders.missing(ws.getActiveProject()!))return this.okResult();
-      return this.saveNow();
+      return this.app.recovery?this.okResult():this.saveNow();
     }
     if (this.busy) return this.failResult('BUSY','A project operation is in progress.');
     this.busy = true;
@@ -714,6 +813,7 @@ export class DesktopSessionController {
       const target = (c.action === 'restore' ? archived : projects).find(p => p.id === c.id);
       if (!target) return this.failResult('NOT_FOUND','Project not found.');
       if (c.action === 'archive') {
+        if(this.app.recovery?.get(target.id))return this.failResult('DIRTY','Save or discard changes before deleting this project.');
         bin.archive(target.id);
         this.app.detachSavedProject(target);
       } else {
@@ -748,7 +848,7 @@ export class DesktopSessionController {
     const {operations, inverseOperations} = plan;
     if (!operations.length) return this.okResult();
     const next={...operations.reduce(applyDocumentPatch,doc),revision:doc.revision+1,updatedAt:timestamp};
-    this.commitDocWithTx(next,{id:this.nextId('tx') as TransactionRecord['id'],projectId:ctx.project.id,
+    this.app.commitEdit(next,{id:this.nextId('tx') as TransactionRecord['id'],projectId:ctx.project.id,
       documentId:doc.id,targetId:doc.id,baseRevision:doc.revision,resultRevision:next.revision,
       operations,inverseOperations,timestamp,label:'Replace text'});
     return this.okResult();
@@ -798,7 +898,7 @@ export class DesktopSessionController {
         break;
       }
       case 'table': {
-        const table=createTableBlockFromTsv(content.tsv,{blockId:id});
+        const table=createTableBlockFromTsv(content.tsv,{blockId:id,spans:content.spans});
         if(!table.ok)return this.failResult('TABLE',table.message);
         item=table.block;
         break;
@@ -807,7 +907,7 @@ export class DesktopSessionController {
         const tex=mathInput.tex(content.tex);
         const result=render(tex,true);
         if(!result.ok)return this.failResult('MATH',result.error.message);
-        item={...base,...content,tex};
+        item={...base,kind:'math',tex};
         break;
       }
       case 'code': item={...base,...content};break;
@@ -816,7 +916,7 @@ export class DesktopSessionController {
           if(this.folders.missing(ctx.project))return this.failResult('STORAGE','Change storage location before importing images.');
           const saved=importWaveformImage(ctx.project,path.join(this.projectRoot,'files'),{
             fileId:randomUUID() as FileId,blockId:id,sourcePath:'',bytes:Buffer.from(content.data),
-            displayName:'Clipboard-'+Date.now()+'.png'});
+            displayName:'Clipboard-'+Date.now()+'.'+(content.format??'png')});
           item=saved.block;
           files=saved.project.files;
         } catch {return this.failResult('IMAGE','Could not save the image.');}
@@ -837,14 +937,18 @@ export class DesktopSessionController {
     if(prefix)insert(section.id,index,{...retained,nodes:sliceNodes(block.nodes,0,serializeNodes(before.nodes).length)});
     const fromIndex=index+Number(prefix);
     let pos=heading?0:fromIndex;
-    if(item)insert(destination,pos++,prefix||suffix?item:{...item,tags:block.tags});
+    if(item){
+      const tags=prefix||suffix?item.tags:block.tags;
+      insert(destination,pos++,{...item,tags:content.kind==='math'&&content.numbered!==undefined
+        ?{...tags,numberEquation:content.numbered}:tags});
+    }
     if(suffix)insert(destination,pos++,{...(prefix?createParagraphBlock(this.nextId('blk-p') as BlockId,''):retained),nodes:sliceNodes(block.nodes,source.length-serializeNodes(after.nodes).length,Infinity)});
     if(heading)for(const blockId of section.blockIds.slice(index+1)){
       operations.push({op:'move_block',blockId,fromSectionId:section.id,fromIndex,toSectionId:destination,toIndex:pos});
       inverseOperations.unshift({op:'move_block',blockId,fromSectionId:destination,fromIndex:pos++,toSectionId:section.id,toIndex:fromIndex});
     }
     const next={...operations.reduce(applyDocumentPatch,doc),revision:doc.revision+1,updatedAt:timestamp};
-    this.commitDocWithTx(next,{id:this.nextId('tx') as TransactionRecord['id'],projectId:ctx.project.id,
+    this.app.commitEdit(next,{id:this.nextId('tx') as TransactionRecord['id'],projectId:ctx.project.id,
       documentId:doc.id,targetId:destination,baseRevision:doc.revision,resultRevision:next.revision,
       operations,inverseOperations,timestamp,label:'Insert '+content.kind},files);
     return this.okResult();
@@ -853,7 +957,7 @@ export class DesktopSessionController {
   private editContent(c: Exclude<Extract<EditCommand,{section:string}>,{action:'dragBlocks'}>): DesktopCommandResult {
     const ctx = this.getActiveDocumentAndProject();
     if(c.action==='body')return this.insertBody(c);
-    const section = ctx?.document.sections[c.section as SectionId];
+    const section = ctx&&c.action==='code'&&!c.block?this.insertionTarget(ctx.document,c.section as SectionId):ctx?.document.sections[c.section as SectionId];
     if (!ctx || !section) return this.failResult('NOT_FOUND','Section not found.');
     const doc = ctx.document;
     const block = c.block ? doc.blocks[c.block as BlockId] : undefined;
@@ -862,7 +966,7 @@ export class DesktopSessionController {
     const timestamp = new Date().toISOString();
     const patch = (op:DocumentPatch, inverse:DocumentPatch) => {
       const next = {...applyDocumentPatch(doc,op),revision:doc.revision+1,updatedAt:timestamp};
-      this.commitDocWithTx(next,{id:this.nextId('tx') as TransactionRecord['id'],projectId:ctx.project.id,
+      this.app.commitEdit(next,{id:this.nextId('tx') as TransactionRecord['id'],projectId:ctx.project.id,
         documentId:doc.id,targetId:block?.id??section.id,baseRevision:doc.revision,resultRevision:next.revision,
         operations:[op],inverseOperations:[inverse],timestamp,label:c.action});
       return this.okResult();
@@ -916,17 +1020,20 @@ export class DesktopSessionController {
       const revision=block.revision+1,updatedAt=timestamp;
       if(block.kind==='image'){
         if(size!==null&&(size.kind!=='image'||!pixels(size.widthPx,1)||!pixels(size.heightPx,1)||
-          typeof size.lockAspect!=='boolean'))return invalid();
+          typeof size.lockAspect!=='boolean'||(size.crop!==undefined&&(!size.crop||
+            ![size.crop.width,size.crop.height].every(v=>Number.isFinite(v)&&v>0&&v<=1)||
+            ![size.crop.left??0,size.crop.top??0].every(v=>Number.isFinite(v)&&v>=0)||
+            (size.crop.left??0)+size.crop.width>1+1e-10||(size.crop.top??0)+size.crop.height>1+1e-10))))return invalid();
         return this.replaceBlock(ctx,block,{...block,revision,updatedAt,widthPx:size?.widthPx,
-          heightPx:size?.heightPx,lockAspect:size?.lockAspect},'Resize image');
+          heightPx:size?.heightPx,lockAspect:size?.lockAspect,crop:size?.crop},'Resize image');
       }
       if(block.kind==='table'){
         const valid=(values:readonly number[],count:number,min:number)=>Array.isArray(values)&&
           values.length===count&&Array.from(values).every(n=>pixels(n,min));
-        if(size!==null&&(size.kind!=='table'||!valid(size.columnWidthsPx,block.headers.length,32)||
+        if(size!==null&&(size.kind!=='table'||(size.fitMode!==undefined&&!['both','col','row'].includes(size.fitMode))||!valid(size.columnWidthsPx,block.headers.length,32)||
           !valid(size.rowHeightsPx,block.rows.length+1,24)))return invalid();
         return this.replaceBlock(ctx,block,{...block,revision,updatedAt,columnWidthsPx:size?.columnWidthsPx,
-          rowHeightsPx:size?.rowHeightsPx},'Resize table');
+          rowHeightsPx:size?.rowHeightsPx,fitMode:size?.fitMode},'Resize table');
       }
       return invalid();
     }
@@ -966,7 +1073,7 @@ export class DesktopSessionController {
           if(!moved.ok)return this.failResult(moved.code,'This change would place a subheading below H4.');
           const op:DocumentPatch={op:'section_tags',sectionId:section.id,tags};
           const tx=moved.transaction;
-          this.commitDocWithTx(applyDocumentPatch(moved.document,op),{...tx,label:'Change heading level',
+          this.app.commitEdit(applyDocumentPatch(moved.document,op),{...tx,label:'Change heading level',
             operations:[...tx.operations,op],inverseOperations:[{...op,tags:section.tags},...tx.inverseOperations]});
           return this.okResult();
         }
@@ -998,9 +1105,8 @@ export class DesktopSessionController {
       if (block.kind!=='paragraph' && block.kind!=='code') return this.failResult('INVALID','Invalid code target.');
       return this.replaceBlock(ctx,block,{...content,id:block.id,tags:block.tags,createdAt:block.createdAt,revision:block.revision+1},'Edit code');
     }
-    const result = this.app.insertBlock(section.id,{...content,id:this.nextId('code') as BlockId,revision:1,
-      createdAt:timestamp,tags:{labels: []}},c.index);
-    return result.ok ? this.okResult() : this.failResult(result.code,result.message);
+    return this.insertContent(section.id,[{...content,id:this.nextId('code') as BlockId,revision:1,
+      createdAt:timestamp,tags:{labels: []}}],c.index);
   }
 
   public async changeLocation(id:string,parent:string,recover=false):Promise<DesktopCommandResult>{
@@ -1010,11 +1116,13 @@ export class DesktopSessionController {
       const project=this.app.workspace.getProjects().find(p=>p.id===id);
       if(!project)return this.failResult('NOT_FOUND','Project not found.');
       if(!this.folders.missing(project)){
+        if(this.app.recovery?.get(project.id))return this.failResult('DIRTY','Save or discard changes before moving this project.');
         const saved=await this.ensureSavedBeforeContextSwitch();
         if(!saved.ok)return this.failResult(saved.code,saved.message);
       }
       const latest=this.app.workspace.getProjects().find(p=>p.id===id)!;
       this.folders.relocate(latest,parent,recover);
+      this.app.recovery?.clear(latest.id);
       return this.okResult();
     }catch(err){
       const error=err as NodeJS.ErrnoException;
@@ -1028,7 +1136,13 @@ export class DesktopSessionController {
     try{
       const saved=await this.ensureSavedBeforeContextSwitch();
       if(!saved.ok)return this.failResult(saved.code,saved.message);
+      const known=new Set(this.app.workspace.getProjects().map(p=>p.id));
       const id=name===undefined?await this.folders.mount(folder,undefined,reconnect):this.folders.create(name.trim(),folder);
+      const base=this.app.recovery?.baseline(id);
+      if(base)void base.documents;
+      if(base&&!known.has(id)&&this.chooseRecovery&&!this.app.storage.isReadOnly()&&!this.app.storageFor(id).isReadOnly()){
+        await this.app.recovery!.recover(base,this.chooseRecovery,work=>this.app.workspace.replaceProject(work));
+      }
       this.app.workspace.switchProject(id);
       this.app.workspace.returnToProjectHome();
       return this.okResult();
@@ -1050,16 +1164,19 @@ export class DesktopSessionController {
     return this.okResult();
   }
 
-  public async switchProject(projectId: ProjectId): Promise<DesktopCommandResult> {
+  public async switchProject(projectId: ProjectId,homeOnly=false): Promise<DesktopCommandResult> {
     const saved = await this.ensureSavedBeforeContextSwitch();
     if (!saved.ok) {
       return this.failResult(saved.code, saved.message);
     }
+    // Resolve the deferred project before moving away from the current document.
+    try{void this.app.workspace.getProjects().find(p=>p.id===projectId)?.documents}
+    catch{return this.failResult('STORAGE','Project changed or is unavailable. Reopen the library.')}
     const res = this.app.workspace.switchProject(projectId);
     if (!res.ok) {
       return this.failResult(res.code, res.message);
     }
-    if (res.project.documentOrder.length > 0) {
+    if (!homeOnly && res.project.documentOrder.length > 0) {
       this.app.workspace.openDocument(res.project.documentOrder[0]!);
     }
     return this.okResult();
@@ -1118,7 +1235,7 @@ export class DesktopSessionController {
       if(!created.ok)return this.failResult(created.code,created.message);
       const real=created.document;
       const sections=Object.fromEntries(Object.entries(doc.sections).map(([k,s])=>[k,{...s,documentId:real.id}]));
-      this.commitDocWithTx({...real,sections,blocks:doc.blocks,rootSectionIds:doc.rootSectionIds});
+      this.app.initializeDocument({...real,sections,blocks:doc.blocks,rootSectionIds:doc.rootSectionIds});
       return this.okResult();
     }catch{return this.failResult('INVALID_TEMPLATE','Could not read template.')}
   }
@@ -1130,7 +1247,7 @@ export class DesktopSessionController {
       rootSectionIds:[],sections:{},blocks:Object.fromEntries(group.map(b=>[b.id,b])),childTemplateIds:[],createdAt:new Date().toISOString()};
     const result=instantiateCompositeIntoSection(ctx.document,ctx.project.id,section,tpl,index);
     if(!result.ok)return this.failResult('GROUP_FAILED',result.message);
-    this.commitDocWithTx(result.document,result.transaction,files);
+    this.app.commitEdit(result.document,result.transaction,files);
     return this.okResult();
   }
 
@@ -1138,9 +1255,9 @@ export class DesktopSessionController {
     const projectId=this.app.workspace.getActiveProject()?.id;
     const docId=this.app.workspace.getActiveDocument()?.id;
     let materialize:Awaited<ReturnType<typeof readWord>>;
-    try{materialize=await readWord(file)}
+    try{materialize=await (await import('./word-import')).readWord(file)}
     catch(error){
-      return this.failResult('IMPORT_FAILED',error instanceof WordError?error.message:
+      return this.failResult('IMPORT_FAILED',error instanceof (await import('./word-package')).WordError?error.message:
         'Cannot read this Word document. Choose a valid, unencrypted .docx file.');
     }
     if(!projectId||projectId!==this.app.workspace.getActiveProject()?.id||docId!==this.app.workspace.getActiveDocument()?.id)
@@ -1149,7 +1266,10 @@ export class DesktopSessionController {
   }
 
   public async importMarkdown(file:string):Promise<DesktopCommandResult>{
-    return this.importDocument((project,dir)=>readMarkdown(file,project,dir),false);
+    return this.importDocument((project,dir)=>{
+      const {readMarkdown}=require('./markdown-import') as typeof import('./markdown-import');
+      return readMarkdown(file,project,dir);
+    },false);
   }
 
   private async importDocument(parse:(project:Project,folder:string)=>ReturnType<typeof readMarkdown>,word:boolean):Promise<DesktopCommandResult>{
@@ -1179,8 +1299,8 @@ export class DesktopSessionController {
     if(!created.ok)return this.failResult(created.code,created.message);
     const doc=created.document;
     const sections=Object.fromEntries(Object.entries(parsed.sections).map(([id,s])=>[id,{...s,documentId:doc.id}]));
-    this.commitDocWithTx({...doc,sections,rootSectionIds:parsed.rootSectionIds,blocks:parsed.blocks},undefined,parsed.files);
-    const result=await this.saveNow();
+    this.app.initializeDocument({...doc,sections,rootSectionIds:parsed.rootSectionIds,blocks:parsed.blocks},parsed.files);
+    const result=this.app.recovery?this.okResult():await this.saveNow();
     if(!result.ok)return {...result,message:'Imported but not saved. '+result.message};
     return {...result,message:'Imported '+name+(parsed.missing?(word?' · Image placeholders: ':' · Image references kept as text: ')+parsed.missing:'')};
   }
@@ -1269,7 +1389,7 @@ export class DesktopSessionController {
     if (!res.ok) {
       return this.failResult(res.code, res.message);
     }
-    this.commitDocWithTx(res.document, res.transaction);
+    this.app.commitEdit(res.document, res.transaction);
     return this.okResult();
   }
 
@@ -1294,7 +1414,7 @@ export class DesktopSessionController {
     if (!res.ok) {
       return this.failResult(res.code, res.message);
     }
-    this.commitDocWithTx(res.document, res.transaction);
+    this.app.commitEdit(res.document, res.transaction);
     return this.okResult();
   }
 
@@ -1370,7 +1490,7 @@ export class DesktopSessionController {
     if (!res.ok) {
       return this.failResult(res.code, res.message);
     }
-    this.commitDocWithTx(res.document, res.transaction);
+    this.app.commitEdit(res.document, res.transaction);
     return this.okResult();
   }
 
@@ -1404,7 +1524,7 @@ export class DesktopSessionController {
     if (!res.ok) {
       return this.failResult(res.code, res.message);
     }
-    this.commitDocWithTx(res.document, res.transaction);
+    this.app.commitEdit(res.document, res.transaction);
     return this.okResult();
   }
 
@@ -1414,11 +1534,7 @@ export class DesktopSessionController {
       ...createParagraphBlock(this.nextId('blk-p') as BlockId, text),
       nodes: parsed.nodes as readonly InlineNode[],
     };
-    const res = this.app.insertBlock(sectionId, blk, index);
-    if (!res.ok) {
-      return this.failResult(res.code, res.message);
-    }
-    return this.okResult();
+    return this.insertContent(sectionId,[blk],index);
   }
 
   public insertConclusion(sectionId: SectionId, text: string, index?: number): DesktopCommandResult {
@@ -1427,11 +1543,7 @@ export class DesktopSessionController {
       ...createConclusionBlock(this.nextId('blk-c') as BlockId, text),
       nodes: parsed.nodes as readonly InlineNode[],
     };
-    const res = this.app.insertBlock(sectionId, blk, index);
-    if (!res.ok) {
-      return this.failResult(res.code, res.message);
-    }
-    return this.okResult();
+    return this.insertContent(sectionId,[blk],index);
   }
 
   public insertMathBlock(sectionId: SectionId, tex: string, index?: number, numberEquation=false, wrapEquation=true): DesktopCommandResult {
@@ -1450,11 +1562,7 @@ export class DesktopSessionController {
       createdAt: ts,
       updatedAt: ts,
     };
-    const res = this.app.insertBlock(sectionId, blk, index);
-    if (!res.ok) {
-      return this.failResult(res.code, res.message);
-    }
-    return this.okResult();
+    return this.insertContent(sectionId,[blk],index);
   }
 
   private prepareEquation(block:MathBlock,input:string,numbered?:boolean,wrapEquation?:boolean){
@@ -1549,11 +1657,11 @@ export class DesktopSessionController {
     }
     if(!saved)return {...this.okResult(),saved,skipped};
     const next={...doc,sections,blocks,revision:doc.revision+1,updatedAt:timestamp};
-    this.commitDocWithTx(next,operations.length?{
+    if(operations.length)this.app.commitEdit(next,{
       id:this.nextId('tx') as TransactionRecord['id'],projectId:project.id,documentId:id,targetId:id,
       baseRevision:doc.revision,resultRevision:next.revision,operations,inverseOperations,timestamp,label:'Re-save equations',
-    }:undefined);
-    const result=await this.saveNow();
+    });
+    const result=this.app.recovery?this.okResult():await this.saveNow();
     return {...result,saved:result.ok?saved:0,skipped};
   }
 
@@ -1571,7 +1679,7 @@ export class DesktopSessionController {
     this.lastError=null;
     const block=this.projection.draft(doc,project,doc.blocks[id]!);
     return {ok:true as const,block,revision:doc.revision,updatedAt:doc.updatedAt,
-      projectRevision:project.revision,projectUpdatedAt:project.updatedAt,statusBar:this.app.workspace.getStatusBar()};
+      historyCursor:this.app.historyCursor(),projectRevision:project.revision,projectUpdatedAt:project.updatedAt,statusBar:this.app.workspace.getStatusBar()};
   }
   public updateBlockInlineText(id:BlockId,field:'body'|'conclusion',value:string):DesktopCommandResult{
     return this.applyInlineText(id,field,value)??this.okResult();
@@ -1598,19 +1706,16 @@ export class DesktopSessionController {
     if (!res.ok) {
       return this.failResult(res.code, res.message);
     }
-    this.commitDocWithTx(res.document, res.transaction);
+    this.app.commitEdit(res.document, res.transaction);
   }
 
   public updateConclusion(blockId: BlockId, text: string): DesktopCommandResult {
     return this.updateBlockInlineText(blockId, 'conclusion', text);
   }
 
-  public pasteExcelTable(sectionId: SectionId, rawTsv: string, index?: number): DesktopCommandResult {
-    const res = this.app.pasteExcelIntoSection(sectionId, this.nextId('blk-tbl') as BlockId, rawTsv, index);
-    if (!res.ok) {
-      return this.failResult(res.code, res.message);
-    }
-    return this.okResult();
+  public pasteExcelTable(sectionId: SectionId, rawTsv: string, index?: number, spans?:TableBlock['spans']): DesktopCommandResult {
+    const table=createTableBlockFromTsv(rawTsv,{blockId:this.nextId('blk-tbl') as BlockId,spans});
+    return table.ok?this.insertContent(sectionId,[table.block],index):this.failResult('INVALID_TABLE',table.message);
   }
 
   public updateTableCellText(
@@ -1646,7 +1751,7 @@ export class DesktopSessionController {
       blocks: { ...ctx.document.blocks, [blockId]: replacement },
       updatedAt: new Date().toISOString(),
     };
-    this.commitDocWithTx(nextDoc, {
+    this.app.commitEdit(nextDoc, {
       id: this.nextId('tx') as TransactionRecord['id'],
       projectId: ctx.project.id,
       documentId: ctx.document.id,
@@ -1748,7 +1853,7 @@ export class DesktopSessionController {
     if (!res.ok) {
       return this.failResult(res.code, res.message);
     }
-    this.commitDocWithTx(res.document, res.transaction);
+    this.app.commitEdit(res.document, res.transaction);
     return this.okResult();
   }
 
@@ -1776,6 +1881,10 @@ export class DesktopSessionController {
     return saved.ok?null:this.failResult(saved.code,saved.message);
   }
   public async saveNow(): Promise<DesktopCommandResult> {
+    if(this.app.recovery){
+      const id=this.app.workspace.getActiveDocument()?.id;
+      return id?this.resolveChanges(true,id):this.okResult();
+    }
     const saveState = await this.app.saveNow();
     if (saveState && saveState.status === 'error') {
       return this.failResult(
@@ -1787,6 +1896,8 @@ export class DesktopSessionController {
   }
 
   public async reopenLibrary(): Promise<DesktopCommandResult> {
+    const manual=!!this.app.recovery;
+    if(this.pendingDocuments().length)return this.failResult('DIRTY','Save or discard changes before reopening.');
     const saved = await this.ensureSavedBeforeContextSwitch();
     if (!saved.ok) {
       return this.failResult(saved.code, saved.message);
@@ -1798,6 +1909,7 @@ export class DesktopSessionController {
     const listener=this.app.onSaveStatus;
     this.app = await AdcNotebookApp.openLibrary(this.libraryRoot);
     this.app.onSaveStatus=listener;
+    if(manual)this.app.enableManualSave();
     this.folders=new ProjectFolders(this.app);
     await this.folders.restore();
     const projects = this.app.workspace.getProjects();
@@ -1820,6 +1932,7 @@ export class DesktopSessionController {
   }
 
   public async shutdown(force = false): Promise<{ ok: boolean; message?: string }> {
+    if(!force&&this.pendingDocuments().length)return {ok:false,message:'Unsaved documents.'};
     const saved = await this.ensureSavedBeforeContextSwitch();
     if (!saved.ok && !force) {
       this.failResult(saved.code,saved.message);

@@ -210,3 +210,14 @@ it('mathWrap breaks long equations cleanly at top-level equals signs without dis
   const already='\\begin{aligned}a &= b \\\\ &= c\\end{aligned}';
   assert.equal(mathWrap.wrap(already),already);
 });
+
+it('display shortcut matches edited dollar pairs, including paste and closing the opener last',()=>{
+  const match=punctuation.completedDisplay;
+  assert.deepEqual(match('a $$x$$ b',0,9),{start:2,end:7,tex:'x'});
+  assert.deepEqual(match('$$x$$',1,2),{start:0,end:5,tex:'x'});
+  assert.deepEqual(match('$a$$$x$$',7,8),{start:3,end:8,tex:'x'});
+  assert.deepEqual(match('$$\nx\n$$',6,7),{start:0,end:7,tex:'x'});
+  assert.deepEqual(match('$$$$',3,4),{start:0,end:4,tex:''});
+  for(const text of ['$a$$b$','$a$ and $b$','\\$$x$$','$$x$','$$old$$ $','\x60\x60\x60\n$$x$$'])
+    assert.equal(match(text,text.length-1,text.length),undefined,text);
+});

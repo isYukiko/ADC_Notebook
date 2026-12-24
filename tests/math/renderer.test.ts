@@ -1,3 +1,4 @@
+import { renderRichTextReadOnly } from '../../src/editor';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { escapeHtml, render, renderNodes, tokenize } from '../../src/math';
@@ -78,4 +79,37 @@ describe('math offline KaTeX renderer', () => {
     assert.equal(out.errors[0]!.code, 'KATEX_PARSE_ERROR');
     assert.equal(out.errors[0]!.sourceText, '\\badcmd');
   });
+});
+
+it('compacts bus delimiters and ratios only at render time',()=>{
+  for(const display of [false,true]){
+    for(const tex of ['D<7:0>','<x>','1:2','D_{<N-1:0>}','\\langle a:b\\rangle','\\left<7:0\\right>']){
+      const result=render(tex,display);
+      assert.ok(result.ok,tex);
+      assert.equal(result.tex,tex);
+      assert.doesNotMatch(result.html,/margin-right:0\.2778em/);
+    }
+    assert.ok(render('DATA〈7：0〉',display).ok);
+    for(const tex of ['a<b','a>b','a < b > c','a:b=c']){
+      assert.match(render(tex,display).html,/margin-right:0\.2778em/);
+    }
+    for(const tex of ['\\text{Time: 12:00}', 'x\\:y','\\left<x\\right>','\\bigl<x\\bigr>']){
+      const out=render(tex,display);
+      assert.ok(out.ok);
+      assert.doesNotMatch(out.html,/\\math(?:ord|open|close)/);
+    }
+  }
+});
+
+it('Text inline math uses display geometry but stays in the line and preserves TeX',()=>{
+  const tex='\\frac{a+b}{c}+\\sum_{i=0}^{N}i';
+  const source='left $'+tex+'$ right';
+  const {nodes}=tokenize(source,'body');
+  const inline=renderRichTextReadOnly(nodes,new Map());
+  const display=render(tex,true);
+  assert.equal(inline.errorCount,0);
+  assert.ok(display.ok);
+  assert.equal(inline.html,'left '+display.html.slice('<span class="katex-display">'.length,-7)+' right');
+  assert.ok(inline.html.includes(tex));
+  assert.doesNotMatch(inline.html,/katex-display/);
 });

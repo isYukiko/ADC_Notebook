@@ -24,7 +24,7 @@
 
 1. **构建期复制与校验**：`npm run build` 执行 `tsc` 后运行 `dist/src/shell/copy-assets.js`，将 `node_modules/katex/dist/{katex.min.css,katex.min.js,fonts/*}` 与 `src/shell/renderer/{index.html,styles.css}` 复制到 `dist/`，并调用 `assertNoCdnReferences` 扫描外部 URL（`http://`、`https://`、`unpkg.com`、`jsdelivr.net`、`fonts.googleapis.com` 等），发现即中断构建。
 2. **运行期断网拦截**：`src/shell/main.ts` 在 `session.defaultSession.webRequest.onBeforeRequest` 拦截并取消所有非本地协议请求（仅放行 `file:`、`data:`、`blob:`、`about:`），同时注入严格 CSP（`connect-src 'none'`、`default-src 'self' file:`）并禁用新窗口与外部导航。
-3. **应用挂载点**：渲染进程入口 `src/shell/renderer/index.html` 提供 `#adcn-app-root` 挂载点，按顺序加载本地经典脚本：`katex.min.js` → `math/punctuation.js` → `math/wrap.js` → `i18n.js` → `grid-tools.js` → `table-editor.js` → `renderer.js`。`preload.ts` 暴露环境桥 `window.adcShell` 和编辑桥 `window.adcNotebook`。后者通过受限 IPC 调用 `main.ts` 注册的处理器。文档操作由 `desktop-session.ts` 处理。
+3. **应用挂载点**：渲染进程入口 `src/shell/renderer/index.html` 提供 `#adcn-app-root` 挂载点，按顺序加载本地经典脚本：`katex.min.js` → `math/punctuation.js` → `math/wrap.js` → `i18n.js` → `grid-tools.js` → `table-editor.js` → `spread-layout.js` → `editor-commands.js` → `editor-focus.js` → `editor-input.js` → `shortcut-settings.js` → `extension-draft.js` → `renderer.js`。`preload.ts` 暴露环境桥 `window.adcShell` 和编辑桥 `window.adcNotebook`。后者通过受限 IPC 调用 `main.ts` 注册的处理器。文档操作由 `desktop-session.ts` 处理。
 
 ## 4. 开发、构建与验证命令
 
@@ -49,3 +49,21 @@ npm start
 ```
 
 开发测试应使用合成项目。隔离启动、实际窗口回归和打包命令见[桌面维护记录](../../docs/desktop-maintenance.md)。`npm run smoke` 检查离线资源和公式渲染。实际窗口回归需要另行运行 `--smoke-real-ui`。
+
+## Extension 编辑器
+
+`renderer.ts` 负责事件、撤销与弹窗。每次编辑调用 `ExtensionDraft.create` 创建独立会话，预览跳过草稿初始化。`extension-draft.ts` 统一处理变更检查、单项保存、整条记录及模板采集。修改字段属性时同时检查这几条路径。详见[维护记录](../../docs/desktop-maintenance.md)和[回归步骤](../../docs/editor-regression.md)。
+
+### 编辑命令与回归
+
+- `editor-commands.ts` 维护三态选区、可逆操作记录和保存互斥。正文用 ID 标识选区，Extension 用当前弹窗内的元素标识选区。读取选区使用只读集合，修改通过状态机方法完成。
+- `editor-focus.ts` 管理焦点归属、编辑状态判定和弹窗生命周期。状态指示器读取当前编辑器的状态，单元格编辑仍由 `table-editor.ts` 处理。
+- `editor-input.ts` 处理按键重复、双 Enter、快捷键映射和导航。正文与 Extension 使用同一映射入口，优先处理最上层确认框和弹出菜单。新增绑定时不要在子编辑器再次解析原始快捷键。
+- `shortcut-settings.ts` 管理 Help 中的快捷键分组、查找、录入及冲突检查。正文插入和表格换行使用不同的按键作用范围。浏览模式可以选中、复制标签，剪切和粘贴需要退出浏览模式。
+- `renderer.ts` 连接视图和文档操作，负责实际插入、删除、渲染及恢复选区。
+
+正文输入保持原生撤销分组，文档结构由原有会话管理。Extension 每次打开创建独立历史，最多 60 步，同字段连续输入间隔小于 900 毫秒时合并。失焦或回放会结束分组。新操作清空重做记录。
+
+新增交互时，用 `remember(undo, redo)` 成对登记。对拖动、尺寸和样式可使用 `EditorCommands.swap`。只保留受影响的节点和引用。Save Tag 和 Save 共用弹窗保存保护，先占用再等待图片读取。单项保存后保留历史，撤销后需再次保存才会更新已提交内容。
+
+构建后运行 `node --test dist/tests/shell/editor-commands.test.js`。界面回归需覆盖撤销后改写、重新插入已删除字段、快捷键重绑、保存后重开，以及确认框打开时底层记录保持不变。

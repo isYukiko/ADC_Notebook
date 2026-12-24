@@ -6,7 +6,7 @@ import { renderReferences, type Captions } from '../editor/equation-refs';
 import { mathWrap, tokenize } from '../math';
 import { computeDocumentCaptions } from '../media';
 import { buildOutlineItems } from '../outline';
-import { readRecord } from '../shell/ic-records';
+import { exportRecord } from '../shell/ic-records';
 import { coveredCells } from '../tables';
 import { texToOmml } from './tex-omml';
 
@@ -108,6 +108,11 @@ function inlineNodesToXml(nodes: readonly InlineNode[], captions?: Captions, ext
 }
 
 function readImageDimensions(data: Buffer): { width: number; height: number } {
+  if(data.length>=88&&data.readUInt32LE(0)===1&&data.toString('ascii',40,44)===' EMF'){
+    const width=(data.readInt32LE(32)-data.readInt32LE(24))*96/2540;
+    const height=(data.readInt32LE(36)-data.readInt32LE(28))*96/2540;
+    if(width>0&&height>0)return {width,height};
+  }
   // PNG IHDR
   if (data.length >= 24 && data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47) {
     const width = data.readUInt32BE(16);
@@ -171,7 +176,7 @@ function splitParagraphLines(nodes: readonly InlineNode[]): InlineNode[][] {
       lines.at(-1)!.push(node);
       continue;
     }
-    const parts = node.text.split(/\r?\n/);
+    const parts = node.text.split(/\r\n?|\n/);
     parts.forEach((part, idx) => {
       if (idx > 0) lines.push([]);
       if (part) lines.at(-1)!.push({ ...node, text: part });
@@ -203,7 +208,19 @@ function paragraphXml(inner: string, pPrInner = ''): string {
   return `<w:p>${pPr}${inner}</w:p>`;
 }
 
-function cellInlineXml(rawText: string, captions?: Captions, bold = false): string {
+// Each explicit text newline is an editable Word paragraph, including blank
+// lines. Keep block spacing at the outer edges, not between code lines.
+function tagParagraphs<T>(lines: T[], props: string, render: (line: T, i: number) => string): string {
+  return lines.map((line, i) => {
+    let pPr = props;
+    if (i > 0) pPr = pPr.replace(/w:before="[0-9]+"/, 'w:before="0"');
+    if (i < lines.length - 1) pPr = pPr.replace(/w:after="[0-9]+"/, 'w:after="0"');
+    return paragraphXml(render(line, i), pPr);
+  }).join('');
+}
+
+function cellInlineXml(rawText: string, captions?: Captions, bold = false, halfPt = 19, ink?: string): string {
+  const color=ink&&/^#[0-9a-f]{6}$/i.test(ink)?ink.slice(1).toUpperCase():'000000';
   const lines = rawText.split(/\r?\n/);
   return lines
     .map((line) => {
@@ -212,17 +229,26 @@ function cellInlineXml(rawText: string, captions?: Captions, bold = false): stri
         const parsed = tokenize(line, 'body');
         if (!parsed.errors.length && parsed.nodes.some((n) => n.kind === 'math')) {
           return paragraphXml(
-            inlineNodesToXml(parsed.nodes as InlineNode[], captions, { bold, halfPt: 19 }),
+            inlineNodesToXml(parsed.nodes as InlineNode[], captions, { bold, halfPt, color }),
             '<w:spacing w:before="40" w:after="40" w:line="280" w:lineRule="auto"/>',
           );
         }
       }
       return paragraphXml(
-        textRuns(resolveEqRefs(line, captions), undefined, { bold, halfPt: 19 }),
+        textRuns(resolveEqRefs(line, captions), undefined, { bold, halfPt, color }),
         '<w:spacing w:before="40" w:after="40" w:line="280" w:lineRule="auto"/>',
       );
     })
     .join('');
+}
+
+const cellEdges=['top','left','bottom','right'];
+const blackLine=' w:val="single" w:sz="4" w:space="0" w:color="000000"/>';
+const tableBorders='<w:tblBorders>'+[...cellEdges,'insideH','insideV'].map(edge=>'<w:'+edge+blackLine).join('')+'</w:tblBorders>';
+function cellBorders(mask=15){
+  if(mask===15)return '';
+  const bits=[1,8,4,2];
+  return '<w:tcBorders>'+cellEdges.map((edge,i)=>'<w:'+edge+((mask & bits[i]!) ? blackLine:' w:val="nil"/>')).join('')+'</w:tcBorders>';
 }
 
 function buildTableXml(table: TableBlock, captions?: Captions): string {
@@ -243,11 +269,10 @@ function buildTableXml(table: TableBlock, captions?: Captions): string {
   ];
 
   // Track vertical merges that span into subsequent rows
-  const activeVmerge = new Map<number, { remaining: number; cols: number }>();
+  const activeVmerge = new Map<number, { remaining: number; cols: number; borders?: number }>();
 
   const rowsXml = allRows
     .map(({ rowIdx, isHeader, cells }) => {
-      const trPr = isHeader ? '<w:trPr><w:tblHeader/></w:trPr>' : '';
       const tcs: string[] = [];
       let col = 0;
       while (col < colCount) {
@@ -262,6 +287,7 @@ function buildTableXml(table: TableBlock, captions?: Captions): string {
             `<w:tcW w:w="${spanWidth}" w:type="dxa"/>`,
             spanCols > 1 ? `<w:gridSpan w:val="${spanCols}"/>` : '',
             '<w:vMerge/>',
+            cellBorders(vCont.borders),
             '<w:vAlign w:val="center"/>',
           ].join('');
           tcs.push(`<w:tc><w:tcPr>${tcPrParts}</w:tcPr><w:p/></w:tc>`);
@@ -276,32 +302,33 @@ function buildTableXml(table: TableBlock, captions?: Captions): string {
         const spanCols = Math.min(colCount - col, Math.max(1, span?.cols ?? 1));
         const spanRows = Math.max(1, span?.rows ?? 1);
         if (spanRows > 1) {
-          activeVmerge.set(col, { remaining: spanRows - 1, cols: spanCols });
+          activeVmerge.set(col, { remaining: spanRows - 1, cols: spanCols, borders:table.cellStyles?.[key]?.borders });
         }
         const style = table.cellStyles?.[key];
-        const fill = style?.fill?.replace(/^#/, '').toUpperCase() ?? (isHeader ? 'F1F5F9' : undefined);
+        const fill = style?.fill?.replace(/^#/, '').toUpperCase();
         const align = style?.align ?? (isHeader ? 'center' : undefined);
         const spanWidth = colWidths.slice(col, col + spanCols).reduce((a, b) => a + b, 0);
         const tcPrParts = [
           `<w:tcW w:w="${spanWidth}" w:type="dxa"/>`,
           spanCols > 1 ? `<w:gridSpan w:val="${spanCols}"/>` : '',
           spanRows > 1 ? '<w:vMerge w:val="restart"/>' : '',
+          cellBorders(style?.borders),
           fill ? `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>` : '',
           '<w:vAlign w:val="center"/>',
         ].join('');
-        let content = cellInlineXml(cells[col] ?? '', captions, isHeader || Boolean(style?.bold));
+        let content = cellInlineXml(cells[col] ?? '', captions, Boolean(style?.bold), style?.size ? Math.round(style.size * 1.5) : 20, style?.color);
         if (align) {
           content = content.replace(/<w:pPr>/g, `<w:pPr><w:jc w:val="${align}"/>`).replace(/<w:p\/>/g, `<w:p><w:pPr><w:jc w:val="${align}"/></w:pPr></w:p>`);
         }
         tcs.push(`<w:tc><w:tcPr>${tcPrParts}</w:tcPr>${content}</w:tc>`);
         col += spanCols;
       }
-      return `<w:tr>${trPr}${tcs.join('')}</w:tr>`;
+      return `<w:tr>${tcs.join('')}</w:tr>`;
     })
     .join('');
 
   const tblGrid = colWidths.map((w) => `<w:gridCol w:w="${w}"/>`).join('');
-  return `<w:tbl><w:tblPr><w:tblStyle w:val="a1"/><w:tblW w:w="${PRINTABLE_WIDTH_TWIPS}" w:type="dxa"/><w:jc w:val="center"/><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:left w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/></w:tblBorders><w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="60" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${tblGrid}</w:tblGrid>${rowsXml}</w:tbl>`;
+  return `<w:tbl><w:tblPr><w:tblStyle w:val="a1"/><w:tblW w:w="${PRINTABLE_WIDTH_TWIPS}" w:type="dxa"/><w:jc w:val="center"/>${tableBorders}<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="60" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${tblGrid}</w:tblGrid>${rowsXml}</w:tbl>`;
 }
 
 function buildSimpleTableXml(headers: string[], rows: string[][]): string {
@@ -310,29 +337,31 @@ function buildSimpleTableXml(headers: string[], rows: string[][]): string {
   const colWidths = Array.from({ length: colCount }, (_, i) => (i === colCount - 1 ? PRINTABLE_WIDTH_TWIPS - base * (colCount - 1) : base));
   const tblGrid = colWidths.map((w) => `<w:gridCol w:w="${w}"/>`).join('');
   const makeRow = (cells: string[], header: boolean) => {
-    const trPr = header ? '<w:trPr><w:tblHeader/></w:trPr>' : '';
     const tcs = cells
       .map((val, i) => {
         const shd = header ? '<w:shd w:val="clear" w:color="auto" w:fill="F1F5F9"/>' : '';
-        return `<w:tc><w:tcPr><w:tcW w:w="${colWidths[i]}" w:type="dxa"/>${shd}<w:vAlign w:val="center"/></w:tcPr>${cellInlineXml(val, undefined, header)}</w:tc>`;
+        return `<w:tc><w:tcPr><w:tcW w:w="${colWidths[i]}" w:type="dxa"/>${shd}<w:vAlign w:val="center"/></w:tcPr>${cellInlineXml(val)}</w:tc>`;
       })
       .join('');
-    return `<w:tr>${trPr}${tcs}</w:tr>`;
+    return `<w:tr>${tcs}</w:tr>`;
   };
-  return `<w:tbl><w:tblPr><w:tblStyle w:val="a1"/><w:tblW w:w="${PRINTABLE_WIDTH_TWIPS}" w:type="dxa"/><w:jc w:val="center"/><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:left w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/></w:tblBorders><w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="60" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${tblGrid}</w:tblGrid>${makeRow(headers, true)}${rows.map((r) => makeRow(r, false)).join('')}</w:tbl>`;
+  return `<w:tbl><w:tblPr><w:tblStyle w:val="a1"/><w:tblW w:w="${PRINTABLE_WIDTH_TWIPS}" w:type="dxa"/><w:jc w:val="center"/>${tableBorders}<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="60" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${tblGrid}</w:tblGrid>${makeRow(headers, true)}${rows.map((r) => makeRow(r, false)).join('')}</w:tbl>`;
 }
 
-function buildDrawingXml(rId: string, docPrId: number, name: string, widthPx: number, heightPx: number): string {
+function buildDrawingXml(rId: string, docPrId: number, name: string, widthPx: number, heightPx: number, svgId?:string, crop?:import('../contracts').ImageBlock['crop']): string {
+  const left=crop?.left??0,top=crop?.top??0;
+  const pct=(value:number)=>Math.max(0,Math.round(value*100000));
+  const rect=crop?`<a:srcRect l="${pct(left)}" t="${pct(top)}" r="${pct(1-left-crop.width)}" b="${pct(1-top-crop.height)}"/>`:'';
+  const svg=svgId?'<a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="'+svgId+'"/></a:ext></a:extLst>':'';
   const cx = widthPx * EMU_PER_PX;
   const cy = heightPx * EMU_PER_PX;
-  return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="${docPrId}" name="${xmlEsc(name)}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${docPrId}" name="${xmlEsc(name)}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+  return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="${docPrId}" name="${xmlEsc(name)}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${docPrId}" name="${xmlEsc(name)}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rId}">${svg}</a:blip>${rect}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
 }
 
 function captionParagraphXml(text: string): string {
-  return paragraphXml(
-    textRuns(text, undefined, { color: '475569', halfPt: 19 }),
+  return tagParagraphs(text.split(/\r\n?|\n/),
     '<w:jc w:val="center"/><w:spacing w:before="80" w:after="160" w:line="280" w:lineRule="auto"/>',
-  );
+    line => textRuns(line, undefined, { color: '475569', halfPt: 19 }));
 }
 
 // Styles matching bandgap设计.docx: A4, Times New Roman + 宋体, 10.5pt (五号), 1.5x line spacing, justified body, bold H1-H4 (16/14/12/10.5pt).
@@ -463,6 +492,13 @@ const STYLES_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   </w:style>
 </w:styles>`;
 
+// Keep the outline independent of bullets and ordered lists in body paragraphs.
+const headingLevels=[0,1,2,3].map(level=>{
+  const pattern=Array.from({length:level+1},(_,i)=>'%'+(i+1)).join('.');
+  return '<w:lvl w:ilvl="'+level+'"><w:start w:val="1"/><w:numFmt w:val="decimal"/>'+
+    '<w:suff w:val="space"/><w:lvlText w:val="'+pattern+'"/><w:lvlJc w:val="left"/></w:lvl>';
+}).join('');
+
 const NUMBERING_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:abstractNum w:abstractNumId="0">
@@ -487,8 +523,10 @@ const NUMBERING_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
       <w:rPr><w:rFonts w:ascii="Times New Roman" w:eastAsia="宋体" w:hAnsi="Times New Roman" w:cs="Times New Roman"/></w:rPr>
     </w:lvl>
   </w:abstractNum>
+  <w:abstractNum w:abstractNumId="2"><w:multiLevelType w:val="multilevel"/>${headingLevels}</w:abstractNum>
   <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
   <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+  <w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>
 </w:numbering>`;
 
 const SETTINGS_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -579,20 +617,32 @@ export function writeWord(
   project: Project,
   target: string,
   imagePath: (id: BlockId) => string | null,
+  svgFallbacks?:ReadonlyMap<string,Buffer>,
 ): void {
   const captions = computeDocumentCaptions(doc);
   const bodyParts: string[] = [];
-  const mediaEntries: { name: string; data: Buffer; rId: string; ext: 'png' | 'jpeg' }[] = [];
+  const mediaEntries: { name: string; data: Buffer; rId: string; ext: 'png' | 'jpeg' | 'emf' | 'svg' }[] = [];
   let nextRelId = 4; // rId1=styles, rId2=numbering, rId3=settings
   let nextDocPrId = 1;
-  let nextOrderedNumId = 3;
+  let nextNumId = 4;
+  // Dragging can leave gaps such as 1.0.1. Isolate these from Word's automatic
+  // parent counters, which would otherwise invent missing ancestors.
+  const skipped=new Map<string,number>();
   const extraNums: { numId: number; start: number }[] = [];
 
   for (const item of buildOutlineItems(doc)) {
     const sec = doc.sections[item.sectionId]!;
     if (!sec.preamble) {
       const styleId = String(Math.min(4, Math.max(1, sec.level)));
-      bodyParts.push(paragraphXml(inlineNodesToXml(sec.title, captions), `<w:pStyle w:val="${styleId}"/>`));
+      let numId=3,depth=sec.level-1;
+      if(item.number.split('.').includes('0')){
+        const prefix=item.number.slice(0,item.number.lastIndexOf('.')+1);
+        numId=skipped.get(prefix)??nextNumId++;
+        skipped.set(prefix,numId);
+        depth=0;
+      }
+      const props='<w:pStyle w:val="'+styleId+'"/><w:numPr><w:ilvl w:val="'+depth+'"/><w:numId w:val="'+numId+'"/></w:numPr>';
+      bodyParts.push(paragraphXml(inlineNodesToXml(sec.title, captions),props));
     }
 
     for (const id of sec.blockIds) {
@@ -618,13 +668,13 @@ export function writeWord(
               if (ordMatch) {
                 const startVal = Number(ordMatch[1]);
                 if (activeOrderedId === null) {
-                  activeOrderedId = nextOrderedNumId++;
+                  activeOrderedId = nextNumId++;
                   extraNums.push({ numId: activeOrderedId, start: Number.isSafeInteger(startVal) && startVal > 0 ? startVal : 1 });
                 }
                 const stripped = stripPrefix(line, ordMatch[0].length);
                 bodyParts.push(
                   paragraphXml(
-                    inlineNodesToXml(stripped, captions),
+                    inlineNodesToXml(stripped, captions, {color:'000000'}),
                     `<w:pStyle w:val="a8"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="${activeOrderedId}"/></w:numPr>`,
                   ),
                 );
@@ -633,18 +683,18 @@ export function writeWord(
                 const stripped = stripPrefix(line, bulMatch[0].length);
                 bodyParts.push(
                   paragraphXml(
-                    inlineNodesToXml(stripped, captions),
+                    inlineNodesToXml(stripped, captions, {color:'000000'}),
                     '<w:pStyle w:val="a8"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>',
                   ),
                 );
               } else {
                 activeOrderedId = null;
-                bodyParts.push(paragraphXml(inlineNodesToXml(line, captions)));
+                bodyParts.push(paragraphXml(inlineNodesToXml(line, captions, {color:'000000'})));
               }
             }
           } else {
             const pPr = b.centered ? '<w:jc w:val="center"/>' : '';
-            bodyParts.push(paragraphXml(inlineNodesToXml(b.nodes, captions), pPr));
+            bodyParts.push(tagParagraphs(lines, pPr, line => inlineNodesToXml(line, captions, {color:'000000'})));
           }
           break;
         }
@@ -656,7 +706,8 @@ export function writeWord(
             '<w:ind w:left="240" w:right="120"/>' +
             '<w:spacing w:before="120" w:after="120" w:line="360" w:lineRule="auto"/>';
           const label = textRuns('Conclusion: ', undefined, { bold: true, color: '1D4ED8' });
-          bodyParts.push(paragraphXml(label + inlineNodesToXml(b.nodes, captions), pPr));
+          bodyParts.push(tagParagraphs(splitParagraphLines(b.nodes), pPr,
+            (line, i) => (i === 0 ? label : '') + inlineNodesToXml(line, captions)));
           break;
         }
 
@@ -691,12 +742,8 @@ export function writeWord(
             '<w:shd w:val="clear" w:color="auto" w:fill="F8FAFC"/>' +
             '<w:spacing w:before="100" w:after="100" w:line="280" w:lineRule="auto"/>' +
             '<w:jc w:val="left"/>';
-          bodyParts.push(
-            paragraphXml(
-              textRuns(b.code, undefined, { halfPt: 19 }),
-              pPr,
-            ),
-          );
+          bodyParts.push(tagParagraphs(b.code.split(/\r\n?|\n/), pPr,
+            line => textRuns(line, undefined, { halfPt: 19 })));
           break;
         }
 
@@ -713,20 +760,23 @@ export function writeWord(
           }
           const data = fs.readFileSync(file);
           const isPng = data.length >= 8 && data[0] === 0x89 && data[1] === 0x50;
-          const ext: 'png' | 'jpeg' = isPng ? 'png' : 'jpeg';
+          const ext = /[.]svg$/i.test(file)?'svg':/[.]emf$/i.test(file)?'emf':isPng?'png':'jpeg';
           const mediaIndex = mediaEntries.length + 1;
           const mediaName = `word/media/image${mediaIndex}.${ext}`;
           const rId = `rId${nextRelId++}`;
           mediaEntries.push({ name: mediaName, data, rId, ext });
 
-          const natural = readImageDimensions(data);
+          const fallback=ext==='svg'?svgFallbacks?.get(file):undefined;
+          const fallbackId=fallback?'rId'+nextRelId++:undefined;
+          if(fallback&&fallbackId)mediaEntries.push({name:'word/media/image'+mediaIndex+'.png',data:fallback,rId:fallbackId,ext:'png'});
+          const natural = readImageDimensions(fallback??data);
           const rawW = b.widthPx && b.widthPx > 0 ? b.widthPx : natural.width;
           const rawH = b.heightPx && b.heightPx > 0 ? b.heightPx : natural.height;
           const sized = clampImagePx(rawW, rawH);
           const align = b.alignment === 'left' || b.alignment === 'right' ? b.alignment : 'center';
           bodyParts.push(
             paragraphXml(
-              buildDrawingXml(rId, nextDocPrId++, `Image ${mediaIndex}`, sized.width, sized.height),
+              buildDrawingXml(fallbackId??rId, nextDocPrId++, `Image ${mediaIndex}`, sized.width, sized.height,fallbackId?rId:undefined,b.crop),
               `<w:jc w:val="${align}"/><w:spacing w:before="80" w:after="80" w:line="240" w:lineRule="auto"/>`,
             ),
           );
@@ -739,16 +789,25 @@ export function writeWord(
         }
 
         default: {
-          const record = readRecord(b, project);
+          const record = exportRecord(b, project);
           const fields = { ...(record?.fields ?? (b.kind === 'custom' ? b.fields : {})) };
           for (const key of b.kind === 'simulation' ? ['Result'] : b.kind === 'file' || b.kind === 'script' ? ['Path'] : []) {
             if (typeof fields[key] === 'string') fields[key] = path.win32.basename(fields[key]);
           }
           if (b.kind === 'pvt') delete fields.Results;
-          bodyParts.push(paragraphXml(textRuns((record?.type ?? b.kind).toUpperCase(), undefined, { bold: true })));
+          bodyParts.push(paragraphXml(textRuns(b.kind==='simulation'&&(b.extensionStyle||b.extensionName)?record!.type:(record?.type ?? b.kind).toUpperCase(), undefined, { bold: true })));
           const kvRows = Object.entries(fields).map(([k, v]) => [k, String(v ?? '')]);
           if (kvRows.length) {
             bodyParts.push(buildSimpleTableXml(['Field', 'Value'], kvRows));
+          }
+          for(const shot of record?.screenshots??[]){
+            const file=imagePath((id+'~shot'+shot.source) as BlockId);
+            if(!file)throw Error('Missing simulation screenshot.');
+            const data=fs.readFileSync(file),natural=readImageDimensions(data);
+            const size=clampImagePx(shot.size?.widthPx??natural.width,shot.size?.heightPx??natural.height);
+            const rId='rId'+nextRelId++;
+            mediaEntries.push({name:'word/media/image'+(mediaEntries.length+1)+'.png',data,rId,ext:'png'});
+            bodyParts.push(paragraphXml(textRuns(shot.key)),paragraphXml(buildDrawingXml(rId,nextDocPrId++,shot.key,size.width,size.height),'<w:jc w:val="'+(shot.alignment??'center')+'"/>'));
           }
           if (b.kind === 'pvt' && b.records.length) {
             bodyParts.push(
@@ -773,12 +832,9 @@ export function writeWord(
       }
 
       if (b.tags.showLabels && 'caption' in b && b.caption) {
-        bodyParts.push(
-          paragraphXml(
-            inlineNodesToXml(b.caption, captions, { color: '475569', halfPt: 19 }),
-            '<w:jc w:val="center"/><w:spacing w:before="60" w:after="120" w:line="280" w:lineRule="auto"/>',
-          ),
-        );
+        bodyParts.push(tagParagraphs(splitParagraphLines(b.caption),
+          '<w:jc w:val="center"/><w:spacing w:before="60" w:after="120" w:line="280" w:lineRule="auto"/>',
+          line => inlineNodesToXml(line, captions, { color: '475569', halfPt: 19 })));
       }
       const prefix = captions.get(id)?.figurePrefix;
       if (b.tags.showLabels && (b.tags.labels.length || prefix) && (b.kind === 'image' || b.kind === 'code')) {
@@ -825,6 +881,8 @@ export function writeWord(
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
     '<Default Extension="xml" ContentType="application/xml"/>' +
+    (mediaEntries.some(m=>m.ext==='svg')?'<Default Extension="svg" ContentType="image/svg+xml"/>':'') +
+    (mediaEntries.some(m=>m.ext==='emf')?'<Default Extension="emf" ContentType="image/x-emf"/>':'') +
     (hasPng ? '<Default Extension="png" ContentType="image/png"/>' : '') +
     (hasJpeg ? '<Default Extension="jpeg" ContentType="image/jpeg"/>' : '') +
     '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
@@ -833,7 +891,11 @@ export function writeWord(
     '<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>' +
     '</Types>';
 
-  const numberingXml = extraNums.length
+  const missingParents=Array.from(skipped,([prefix,id])=>
+    '<w:num w:numId="'+id+'"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/>'+
+    '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:suff w:val="space"/>'+
+    '<w:lvlText w:val="'+prefix+'%1"/></w:lvl></w:lvlOverride></w:num>').join('');
+  const numberingXml = extraNums.length||skipped.size
     ? NUMBERING_XML.replace(
         '</w:numbering>',
         extraNums
@@ -841,7 +903,7 @@ export function writeWord(
             ({ numId, start }) =>
               `  <w:num w:numId="${numId}"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="${start}"/></w:lvlOverride></w:num>\n`,
           )
-          .join('') + '</w:numbering>',
+          .join('') + missingParents + '</w:numbering>',
       )
     : NUMBERING_XML;
 

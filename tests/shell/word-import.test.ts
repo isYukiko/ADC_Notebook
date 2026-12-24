@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import * as zlib from 'node:zlib';
 import {DesktopSessionController} from '../../src/shell/desktop-session';
+import {texToOmml} from '../../src/print/tex-omml';
 import {writeWord} from '../../src/print/word';
 import {wordParts,xml,all,child} from '../../src/shell/word-package';
 
@@ -326,6 +327,7 @@ test('Word export matches bandgap设计.docx layout/styles and round-trips throu
   assert.ok(all(docXml,'m:eqArr').length>=1,'should emit OMML eqArr for cases');
   assert.ok(all(docXml,'m:nary').length>=2,'should emit OMML nary for sum and integral');
 
+  for(const n of all(docXml,'m:nary'))assert.ok(child(n,'m:e')?.children.length);
   // Round-trip: import exported .docx back into ADC Notebook
   const reimported=await s.importWord(outDocx);
   assert.ok(reimported.ok,reimported.message);
@@ -338,3 +340,48 @@ test('Word export matches bandgap设计.docx layout/styles and round-trips throu
   assert.ok(roundBlocks.some(b=>b.kind==='math'&&b.tex.includes('\\begin{cases}')),'round-tripped cases equation');
   assert.ok(roundBlocks.some(b=>b.kind==='math'&&b.tex.includes('\\sum')&&b.tex.includes('\\int')),'round-tripped sum & integral');
 });
+
+test('Word n-ary operands never leave an editable placeholder',()=>{
+  const parse=(s:string)=>xml(Buffer.from(texToOmml(s)));
+  const ops='sum prod coprod bigcap bigcup bigvee bigwedge bigoplus bigotimes bigodot int iint iiint oint oiint oiiint';
+  for(const op of ops.split(' ')){
+    const eq=parse('(\\'+op+'_{i=0}^{N-1}2^i C_u+C_a)');
+    const body=child(all(eq,'m:nary')[0],'m:e')!;
+    assert.deepEqual(all(body,'m:t').map(n=>n.text),['2','i'],op);
+    assert.equal(all(eq,'m:t').filter(n=>n.text==='+').length,1);
+  }
+  for(const tex of ['\\int\\,\\frac{1}{x}dx','\\sum\\limits_{j=0}^n{x_j+y_j}','\\sum_i\\prod_j a_{ij}','\\int\\!\\sqrt{x}dx']){
+    const body=child(all(parse(tex),'m:nary')[0],'m:e')!;
+    assert.ok(all(body,'m:t').some(n=>n.text.trim()),tex);
+    assert.doesNotMatch(texToOmml(tex),/<m:e\s*\/>/);
+  }
+  assert.equal(all(parse('\\left(\\sum_i\\right)'),'m:nary').length,0);
+});
+
+
+test('Word export uses paragraphs for hard returns within tags',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'adc-returns-'));
+  const s=await DesktopSessionController.open(root);
+  t.after(async()=>{await s.shutdown(true);fs.rmSync(root,{recursive:true,force:true})});
+  await s.createProject('Returns');s.createDocument('Test');
+  const section=s.insertSection({parentSectionId:null,level:1,titleText:'Title'}).state.sections[0]!.id;
+  const source='Alpha\n\nBeta $x$';
+  const block=s.insertParagraph(section,source).state.sections[0]!.blocks[0]!.id;
+  assert.ok((await s.edit({action:'format',block,source,start:0,end:11,format:'bold'})).ok);
+  assert.ok((await s.edit({action:'centerText',block,section})).ok);
+  s.insertParagraph(section,'One\nTwo');
+  s.insertConclusion(section,'First\nSecond');
+  assert.ok((await s.edit({action:'code',section,code:'a=1\nb=2',language:'python'})).ok);
+  const ctx=s.getActiveDocumentAndProject()!;
+  const dest=path.join(root,'returns.docx');
+  writeWord(ctx.document,ctx.project,dest,()=>null);
+  const doc=xml((await wordParts(dest)).get('word/document.xml'));
+  assert.equal(all(doc,'w:br').length,0);
+  const ps=all(doc,'w:p'),texts=ps.map(p=>all(p,'w:t').map(n=>n.text).join('').trim());
+  const i=texts.indexOf('Alpha');
+  assert.deepEqual(texts.slice(i,i+9),['Alpha','','Beta','One','Two','Conclusion: First','Second','a=1','b=2']);
+  for(const p of ps.slice(i,i+3))assert.equal(child(child(p,'w:pPr'),'w:jc')?.attr['w:val'],'center');
+  assert.ok(all(ps[i+2]!,'w:b').length);
+  assert.equal(all(ps[i+2]!,'m:oMath').length,1);
+});
+

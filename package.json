@@ -1,6 +1,6 @@
 {
   "name": "adc-notebook",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Offline Windows desktop notebook for analog IC design notes, simulation records, and script management.",
   "main": "dist/src/shell/main.js",

@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import * as os from 'node:os';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -27,6 +29,21 @@ function copyDirRecursive(srcDir: string, destDir: string): number {
     }
   }
   return count;
+}
+
+function embedNotebookIcon(root: string, exe: string) {
+  const framework = path.join(process.env.SystemRoot || 'C:\\Windows', 'Microsoft.NET');
+  const compiler = ['Framework64', 'Framework'].map(dir => path.join(framework, dir, 'v4.0.30319', 'csc.exe')).find(p => fs.existsSync(p));
+  if (!compiler) throw new Error('Embedding the Windows icon requires the .NET Framework 4 compiler.');
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'adc-icon-'));
+  try {
+    const tool = path.join(temp, 'icon-builder.exe');
+    execFileSync(compiler, ['/nologo', '/optimize+', '/reference:System.Drawing.dll', '/out:' + tool,
+      path.join(root, 'src', 'release', 'notebook-icon.cs')], { windowsHide: true });
+    execFileSync(tool, [exe, path.join(root, 'src', 'shell', 'renderer', 'notebook.png')], { windowsHide: true });
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 }
 
 function sha256File(filePath: string): string {
@@ -66,6 +83,7 @@ export function buildPortablePackage(
   const appExe = path.join(outputDir, 'ADC-Notebook.exe');
   if (fs.existsSync(defaultExe)) {
     fs.renameSync(defaultExe, appExe);
+    if (process.platform === 'win32') embedNotebookIcon(projectRoot, appExe);
   }
 
   const appRoot = path.join(outputDir, 'resources', 'app');
@@ -141,6 +159,7 @@ export function buildPortablePackage(
     appExe,
     path.join(appRoot, 'dist', 'src', 'shell', 'main.js'),
     path.join(appRoot, 'dist', 'src', 'shell', 'renderer', 'index.html'),
+    path.join(appRoot, 'dist', 'src', 'shell', 'renderer', 'notebook.png'),
     path.join(appRoot, 'dist', 'assets', 'katex', 'katex.min.css'),
   ];
   const checksumsPath = path.join(outputDir, 'checksums.sha256');

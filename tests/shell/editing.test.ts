@@ -1,4 +1,6 @@
 import {renderDocumentForPrint} from '../../src/print/pdf-export';
+import {writeWord} from '../../src/print/word';
+import {wordParts} from '../../src/shell/word-package';
 import {writeMarkdown} from '../../src/print/markdown';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -444,6 +446,13 @@ test('Roman table captions and range borders survive export and import',async t=
   const {document,project}=s.getActiveDocumentAndProject()!;
   const pdf=renderDocumentForPrint(document,project).html;
   assert.match(pdf,/TABLE I\. Gain<\/div><table/);
+  assert.match(pdf,/border:1px solid #000;border-style:none none none none/);
+  const docx=path.join(dir,'borders.docx');
+  writeWord(document,project,docx,()=>null);
+  const docXml=(await wordParts(docx)).get('word/document.xml')!.toString();
+  const grid=docXml.match(/<w:tblBorders>.*?<\/w:tblBorders>/)![0];
+  assert.equal(grid.match(/w:color="000000"/g)?.length,6);
+  assert.match(docXml,/<w:tcBorders>(?:<w:\w+ w:val="nil"\/>){4}<\/w:tcBorders>/);
   const file=path.join(dir,'borders.md');
   writeMarkdown(document,project,file,()=>null);
   const restored=(await s.importMarkdown(file)).state.sections.flatMap(sec=>sec.blocks).find(b=>b.kind==='table')!;
@@ -619,6 +628,36 @@ test('stale cuts fail, legacy locks allow cuts and newer edits guard paired undo
   assert.equal(s.undo().state.sections[0]!.blocks[0]!.text,'B');
 });
 
+test('startup index defers inactive project contents and rejects a changed file before switching',async t=>{
+  const {s,dir,id:original}=await setup(t);
+  const parent=fs.mkdtempSync(path.join(dir,'linked-'));
+  const linked=await s.projectAt(parent,'Deferred');
+  assert.ok(linked.ok,linked.message);
+  const id=linked.state.activeProjectId!;
+  const file=path.join(parent,'Deferred','projects',id+'.json');
+  s.createDocument('Indexed');
+  s.insertSection({level:1,parentSectionId:null,titleText:'Original heading'});
+  assert.ok((await s.saveNow()).ok);
+  assert.ok((await s.reopenLibrary()).ok);
+  assert.ok((await s.switchProject(original)).ok);
+  assert.ok((await s.reopenLibrary()).ok);
+  assert.equal(s.getState().projects.find(p=>p.id===id)?.documentCount,1);
+  const originalFile=fs.readFileSync(file,'utf8');
+  fs.writeFileSync(file,originalFile+' ');
+  assert.equal((await s.switchProject(id)).ok,false);
+  assert.equal(s.getState().activeProjectId,original);
+  assert.ok((await s.reopenLibrary()).ok);
+  const home=await s.switchProject(id,true);
+  assert.ok(home.ok,home.message);
+  assert.equal(home.state.activeDocumentId,null);
+  assert.equal(home.state.documents[0]?.name,'Indexed');
+  const loaded=await s.switchProject(id);
+  assert.ok(loaded.ok,loaded.message);
+  assert.equal(loaded.state.sections[0]?.titleText,'Original heading');
+  assert.equal(fs.readFileSync(file,'utf8'),originalFile+' ');
+});
+
+
 test('external folders survive a restart, coexist with legacy storage and can be opened under a fresh profile',async t=>{
   const {s,dir,id:legacy}=await setup(t);
   const parent=fs.realpathSync.native(fs.mkdtempSync(path.join(dir,'projects-home-')));
@@ -742,7 +781,7 @@ test('media sizes survive history, reopen and export with dimensions checked aga
   const image=blocks.find(b=>b.kind==='image')!.id;
   const table=blocks.find(b=>b.kind==='table')!.id;
   const pic={kind:'image',widthPx:340,heightPx:100,lockAspect:false} as const;
-  const grid={kind:'table',columnWidthsPx:[150,200],rowHeightsPx:[55,40]} as const;
+  const grid={kind:'table',fitMode:'col',columnWidthsPx:[150,200],rowHeightsPx:[55,40]} as const;
   const resize=(block:string,size:import('../../src/shell/desktop-session').MediaSize|null)=>
     s.edit({action:'resize',section,block,size});
   assert.equal((await resize(image,{...pic,widthPx:0})).ok,false);
@@ -978,6 +1017,39 @@ test('a lost project JSON is not silently recreated and recovery keeps remaining
   assert.equal((await s.reopenLibrary()).state.sections[0]!.blocks.at(-1)!.text,'unsaved');
 });
 
+test('tag clipboard carries mixed tags and independent managed files into a blank document in another project',async t=>{
+  const {s,section,doc}=await setup(t);
+  s.insertParagraph(section,'Alpha');
+  s.insertConclusion(section,'Pass');
+  s.insertMathBlock(section,'x^2');
+  s.pasteExcelTable(section,'A\tB\n1\t2');
+  await s.edit({action:'code',section,language:'python',code:'print(1)'});
+  for(const extensionName of ['Simulation','Layout','Custom']){
+    const result=s.ic({action:'record',section,input:{type:'sim',extensionName,fields:{Module:'ADC'}}});
+    assert.ok(result.ok,result.message);
+  }
+  const blocks=s.insertImage(section,'plot.png',undefined,Buffer.from('plot')).state.sections[0]!.blocks;
+  const original=s.imagePath(doc)!;
+  const ids=blocks.map(b=>b.id);
+  assert.ok((await s.edit({action:'collectTags',ids,cut:false})).ok);
+  const target=(await s.projectAt(storageParent(t),'Destination')).state.activeProjectId!;
+  const dest=s.createDocument('Blank').state.activeDocumentId!;
+  const result=await s.edit({action:'pasteTags'});
+  assert.ok(result.ok,result.message);
+  const row=result.state.sections[0]!;
+  assert.equal(row.number,'');
+  assert.deepEqual(row.blocks.map(b=>b.kind),blocks.map(b=>b.kind));
+  assert.ok(row.blocks.every(b=>!ids.includes(b.id)));
+  const copy=s.imagePath(dest)!;
+  assert.notEqual(copy,original);
+  assert.ok(copy.startsWith(s.projectFolder(target)!));
+  assert.equal(fs.readFileSync(copy,'utf8'),'plot');
+  assert.equal(s.undo().state.sections.length,0);
+  assert.equal(s.redo().state.sections[0]!.blocks.length,blocks.length);
+  assert.ok((await s.reopenLibrary()).ok);
+  assert.equal(fs.readFileSync(s.imagePath(dest)!,'utf8'),'plot');
+});
+
 test('cross-project copy remaps references, copies image and script history and leaves source untouched',async t=>{
   const {s,dir,id:source,doc,section}=await setup(t);
   const eq=s.insertMathBlock(section,'x',undefined,true).state.sections[0]!.blocks[0]!;
@@ -1160,7 +1232,7 @@ test('table math preserves editable TeX in headers and cells across save, PDF an
   const {document,project}=s.getActiveDocumentAndProject()!;
   const pdf=renderDocumentForPrint(document,project).html;
   assert.match(pdf,/<th><span class="katex"/);
-  assert.match(pdf,/<td><span class="katex-display"/);
+  assert.match(pdf,/<td><span data-display-tex="x\^2"><span class="katex-display"/);
   assert.match(pdf,/&lt;test&gt;/);
   assert.ok(pdf.includes('KaTeX_Main'));
   assert.match(pdf,/<path d="[^"]+"/);
@@ -1335,6 +1407,47 @@ test('delete disjoint tags across sections as one undo, preserve copied data and
   assert.deepEqual((await s.reopenLibrary()).state.sections,result.state.sections);
 });
 
+test('expanded H1 deletion preserves body, nested headings and undo history',async t=>{
+  const {s,section,doc}=await setup(t);
+  s.insertParagraph(section,'Body');
+  const child=s.insertSection({parentSectionId:section,level:2,titleText:'Nested'}).state.sections[1]!.id;
+  s.insertParagraph(child,'Inner');
+  const before=s.insertSection({parentSectionId:null,level:1,titleText:'Keep'}).state.sections;
+  const deleted=await s.edit({action:'deleteTags',documentId:doc,ids:[section],headingOnly:[section]});
+  assert.ok(deleted.ok,deleted.message);
+  const rows=deleted.state.sections;
+  assert.deepEqual(rows.map(r=>r.number),['','0.1','1']);
+  assert.equal(rows[1]!.id,child);
+  assert.deepEqual(rows.flatMap(r=>r.blocks),before.flatMap(r=>r.blocks));
+  assert.deepEqual(s.undo().state.sections,before);
+  assert.deepEqual(s.redo().state.sections,rows);
+});
+
+for(const level of [2,3,4] as const)test('delete H'+level+' alone or with its folded subtree, keeping the next sibling',async t=>{
+  const {s,doc,section}=await setup(t);
+  const ids=[section];
+  for(const depth of [2,3,4] as const){
+    const row=s.insertSection({parentSectionId:ids.at(-1)!,level:depth,titleText:'H'+depth}).state.sections.at(-1)!;
+    ids.push(row.id);
+    s.insertParagraph(row.id,'Body '+depth);
+  }
+  const before=s.insertSection({parentSectionId:ids[level-2]!,level,titleText:'Sibling'}).state.sections;
+  const target=ids[level-1]!;
+  const cmd={action:'deleteTags' as const,documentId:doc};
+  const single=await s.edit({...cmd,ids:[target],headingOnly:[target]});
+  assert.ok(single.ok,single.message);
+  const rows=single.state.sections;
+  assert.deepEqual(rows.map(r=>[r.id,r.level]),before.filter(r=>r.id!==target).map(r=>[r.id,r.level]));
+  assert.deepEqual(rows.flatMap(r=>r.blocks),before.flatMap(r=>r.blocks));
+  assert.deepEqual(s.undo().state.sections,before);
+  const branch=before.slice(level-1,-1).flatMap(r=>[r.id,...r.blocks.map(b=>b.id)]);
+  const folded=await s.edit({...cmd,ids:branch});
+  assert.ok(folded.ok,folded.message);
+  assert.deepEqual(folded.state.sections.map(r=>r.id),[...ids.slice(0,level-1),before.at(-1)!.id]);
+  assert.deepEqual(s.undo().state.sections,before);
+  assert.deepEqual(s.redo().state.sections,folded.state.sections);
+});
+
 test('delete a branch and another block once, restore nesting, order and file references',async t=>{
   const {s,section,doc}=await setup(t);
   const child=s.insertSection({parentSectionId:section,level:2,titleText:'Nested'}).state.sections[1]!.id;
@@ -1363,6 +1476,11 @@ test('table formatting, cross-header merges, templates, PDF and Markdown preserv
   const grid=s.pasteExcelTable(section,'A\tB\tC\n"two\nlines"\t$x$\tTail\nD\tE\tF').state.sections[0]!.blocks[0]!;
   const keys=['0:1','-1:0','0:0','-1:1'];
   const {cleanCellStyle}=await import('../../src/tables');
+  for(let pt=6;pt<=24;pt+=2){
+    const size=pt*4/3;
+    assert.equal(cleanCellStyle({size}).size,size);
+  }
+  assert.equal(cleanCellStyle({size:12.1}).size,undefined);
   for(const align of ['left','center','right'] as const){
     const legacy={align,vertical:'bottom'};
     assert.deepEqual(cleanCellStyle(legacy),{align});
@@ -1582,4 +1700,203 @@ test('math tag wrapEquation defaults to enabled for long equations and toggles c
   assert.ok(s.openDocument(doc).ok);
   assert.equal(s.getState().sections[0]!.blocks[0]!.tags.wrapEquation,false);
   assert.doesNotMatch(s.getState().sections[0]!.blocks[0]!.html,/mtable/);
+});
+
+test('merge and split Text tags preserve marks, math, order and single-step history',async t=>{
+  const {s,doc,section}=await setup(t);
+  const blocks=()=>s.getState().sections[0]!.blocks;
+  const values=()=>blocks().map(b=>b.text);
+  const edit=(action:'mergeText'|'splitText',...ids:string[])=>s.edit({action,documentId:doc,ids});
+  s.insertParagraph(section,'Gain $x$');
+  s.insertParagraph(section,'Middle');
+  s.insertParagraph(section,'Noise');
+  const [a,b,c]=blocks().map(x=>x.id) as [string,string,string];
+  assert.ok((await s.edit({action:'format',block:a,format:'bold',source:'Gain $x$',start:0,end:4})).ok);
+  assert.ok((await edit('mergeText',c,a)).ok);
+  assert.deepEqual(values(),['Gain $x$\nNoise','Middle']);
+  assert.match(blocks()[0]!.html!,/<strong>Gain/);
+  assert.ok(s.undo().ok);assert.deepEqual(blocks().map(x=>x.id),[a,b,c]);
+  assert.ok(s.redo().ok);
+  assert.ok((await edit('splitText',a)).ok);
+  assert.deepEqual(values(),['Gain $x$','Noise','Middle']);
+  assert.match(blocks()[0]!.html!,/<strong>Gain/);
+  assert.ok(s.undo().ok);assert.deepEqual(values(),['Gain $x$\nNoise','Middle']);
+  assert.ok(s.redo().ok);
+  assert.equal((await edit('splitText',b)).ok,false);
+  assert.equal((await edit('mergeText',a,section)).ok,false);
+  assert.ok(s.updateBlockInlineText(b,'body','First\n\nSecond\nThird').ok);
+  assert.ok((await edit('splitText',b)).ok);
+  assert.ok((await s.saveNow()).ok);await s.reopenLibrary();s.openDocument(doc);
+  assert.deepEqual(values(),['Gain $x$','Noise','First','Second','Third']);
+});
+
+
+for(const level of [2,3,4] as const)test('H'+level+' tool drop keeps exact block boundary and level',async t=>{
+  const {s,doc,section}=await setup(t);
+  s.insertParagraph(section,'Above');
+  const below=s.insertParagraph(section,'Below').state.sections[0]!.blocks[1]!.id;
+  const original=s.insertSection({parentSectionId:null,level:1,titleText:'Last'}).state.sections;
+  const drop=(before:string|null)=>s.ic({action:'insertHeading',level,documentId:doc,before});
+  const result=drop(below);
+  assert.ok(result.ok,result.message);
+  const rows=result.state.sections;
+  assert.deepEqual(rows.map(r=>[r.level,r.titleText,...r.blocks.map(b=>b.text)]),
+    [[1,'Setup','Above'],[level,'New section','Below'],[1,'Last']]);
+  assert.deepEqual(s.undo().state.sections,original);
+  assert.deepEqual(s.redo().state.sections,rows);
+  assert.deepEqual(drop(section).state.sections[0]!.level,level);
+  assert.deepEqual(drop(null).state.sections.at(-1)!.level,level);
+});
+
+test('H1 tool drop splits at the indicated block, renumbers descendants and undoes as one step',async t=>{
+  const {s,doc,section}=await setup(t);
+  s.insertParagraph(section,'Above');
+  const below=s.insertParagraph(section,'Below').state.sections[0]!.blocks[1]!.id;
+  s.insertSection({parentSectionId:section,level:2,titleText:'Nested'});
+  s.insertSection({parentSectionId:null,level:1,titleText:'Last'});
+  const drop=(before:string|null)=>s.ic({action:'insertHeading',level:1,documentId:doc,before});
+  const read=()=>s.getState().sections.map(x=>[x.number,x.titleText,...x.blocks.map(b=>b.text)]);
+  const original=read();
+  assert.ok(drop(below).ok);
+  const expected=[['1','Setup','Above'],['2','New section','Below'],['2.1','Nested'],['3','Last']];
+  assert.deepEqual(read(),expected);
+  assert.ok(s.undo().ok);assert.deepEqual(read(),original);
+  assert.ok(s.redo().ok);assert.deepEqual(read(),expected);
+  assert.equal(drop('missing').ok,false);assert.deepEqual(read(),expected);
+  assert.ok(drop(section).ok);assert.deepEqual(read()[0],['1','New section']);
+  assert.ok(s.undo().ok);
+  assert.ok(drop(null).ok);assert.deepEqual(read().at(-1),['4','New section']);
+  assert.ok(s.undo().ok);assert.ok((await s.saveNow()).ok);
+  await s.reopenLibrary();s.openDocument(doc);assert.deepEqual(read(),expected);
+});
+
+
+test('Word and PDF export black default text and retain explicit paragraph and cell colors',async t=>{
+  const {s,section,dir}=await setup(t);
+  const source='BlueBodyBlackBody';
+  const block=s.insertParagraph(section,source).state.sections[0]!.blocks[0]!.id;
+  assert.ok((await s.edit({action:'format',block,source,start:0,end:8,format:'color',color:'#0070c0'})).ok);
+  const table=s.pasteExcelTable(section,'ColumnA\tColumnB\nBlackCell\tRedCell').state.sections[0]!.blocks.find(b=>b.kind==='table')!;
+  assert.ok((await s.edit({action:'cells',section,block:table.id,keys:['0:1'],change:{op:'style',style:{color:'#ff0000'}}})).ok);
+  const {document,project}=s.getActiveDocumentAndProject()!;
+  const file=path.join(dir,'colors.docx');
+  writeWord(document,project,file,()=>null);
+  const text=(await wordParts(file)).get('word/document.xml')!.toString();
+  const runs=text.match(/<w:r>.*?<\/w:r>/gs)!;
+  for(const [value,color] of Object.entries({BlackBody:'000000',ColumnA:'000000',BlackCell:'000000',BlueBody:'0070C0',RedCell:'FF0000'})){
+    assert.ok(runs.find(run=>run.includes(value))?.includes('<w:color w:val="'+color+'"/>'),value);
+  }
+  const html=renderDocumentForPrint(document,project).html;
+  assert.ok(html.includes('.adcn-body:not(.adcn-conclusion),.adcn-table{color:#000000;}'));
+  assert.match(html,/color:#0070c0/i);
+  assert.match(html,/color:#ff0000/i);
+});
+
+test('Extension screenshot undo preserves file identity after deletion and index reuse',async t=>{
+  const {s,section}=await setup(t);
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
+  const input={type:'sim',fields:{Module:'ADC'},screenshots:[0,1].map(()=>({key:'Variables',source:png}))};
+  const first=s.ic({action:'record',section,input});
+  assert.ok(first.ok);
+  const block=first.state.sections[0]!.blocks[0]!;
+  const initial=block.record!.screenshots!;
+  const ids=initial.map(x=>x.fileId);
+  assert.ok(ids[0]&&ids[1]&&ids[0]!==ids[1]);
+  const update=(screenshots:typeof initial)=>s.ic({action:'record',section,block:block.id,input:{...input,screenshots}});
+  const reduced=update([initial[1]!]).state.sections[0]!.blocks[0]!.record!.screenshots!;
+  assert.equal(reduced[0]!.source,0);
+  const restored=update([initial[0]!,reduced[0]!]);
+  assert.ok(restored.ok);
+  assert.deepEqual(restored.state.sections[0]!.blocks[0]!.record!.screenshots!.map(x=>x.fileId),ids);
+  assert.equal(update([{...initial[0]!,fileId:'missing'}]).ok,false);
+  assert.ok(update([]).ok);
+  assert.ok(update([initial[0]!]).ok);
+  assert.ok(update([{key:'Variables',source:0}]).ok);
+});
+
+test('start Text in a blank document without a numbered heading, undo and redo atomically',async t=>{
+  const {s}=await setup(t);
+  const documentId=s.createDocument('Plain text').state.activeDocumentId!;
+  const start=()=>s.ic({action:'startText',documentId});
+  const first=start();
+  assert.ok(first.ok);
+  assert.equal(first.state.sections[0]!.number,'');
+  assert.equal(first.state.sections[0]!.blocks[0]!.kind,'paragraph');
+  assert.equal(start().ok,false);
+  assert.equal(s.undo().state.sections.length,0);
+  assert.equal(s.redo().state.sections[0]!.blocks.length,1);
+  const result=s.insertSection({parentSectionId:null,level:1,titleText:'First'});
+  assert.deepEqual(result.state.sections.map(x=>x.number),['','1']);
+});
+
+test('blank document accepts a first content drop or group in one undo step',async t=>{
+  const {s,section:original}=await setup(t);
+  const id=s.createDocument('Blank').state.activeDocumentId!;
+  const section=('intro-'+id) as typeof original;
+  assert.equal(s.insertMathBlock(section,'x').state.sections[0]!.blocks[0]!.kind,'math');
+  assert.equal(s.undo().state.sections.length,0);
+  assert.equal(s.pasteExcelTable(section,'A\tB').state.sections[0]!.blocks[0]!.kind,'table');
+  assert.equal(s.undo().state.sections.length,0);
+  const result=s.ic({action:'group',section,index:0,items:[
+    {type:'sim',fields:{Module:'A'}},{type:'sim',fields:{Module:'B'}}
+  ]});
+  assert.ok(result.ok);
+  assert.equal(result.state.sections[0]!.number,'');
+  assert.equal(result.state.sections[0]!.blocks.length,2);
+  assert.equal(s.undo().state.sections.length,0);
+  assert.equal(s.redo().state.sections[0]!.blocks.length,2);
+  s.createDocument('Other');
+  assert.equal(s.insertMathBlock(section,'y').ok,false);
+});
+
+test('ordered lists resume in a draft after math and plain text',async t=>{
+  const {s,section}=await setup(t);
+  s.insertParagraph(section,'1. Rate\n2. BER');
+  s.insertMathBlock(section,'BER=x/y');
+  s.insertParagraph(section,'Threshold');
+  const base=s.insertParagraph(section,'').state;
+  const last=base.sections[0]!.blocks.at(-1)!;
+  const delta=s.commitDraft(base.activeDocumentId!,base.statusBar.revision,section,last.id,'body','3. 眼图');
+  assert.ok('block' in delta);
+  assert.match(delta.block.html,/<ol class="ordered" start="3">/);
+  const blocks=s.getState().sections[0]!.blocks;
+  assert.equal(blocks.at(-1)!.html,delta.block.html);
+  assert.doesNotMatch(blocks[2]!.html,/<ol/);
+});
+
+test('display math shares wrap fallback across browser and offline rendering',async()=>{
+  const {mathWrap}=await import('../../src/math');
+  const raw='A='+Array(45).fill('B').join('+');
+  const seen:string[]=[];
+  const result=mathWrap.layout(raw,true,value=>{
+    seen.push(value);
+    if(value!==raw)throw new Error('wrapped layout rejected');
+    return value;
+  });
+  assert.equal(result,raw);
+  assert.equal(seen.length,2);
+  assert.equal(mathWrap.layout(raw,true,t=>t,t=>t===raw),raw);
+  assert.equal(mathWrap.layout(raw,false,t=>t),raw);
+});
+
+test('global equation wrap handles display math inside body tags without changing inline math or source',async t=>{
+  const {s,section}=await setup(t);
+  const formula='A[7:0]='+Array(20).fill('x_{1}').join('+')+'=B=C';
+  const source='$'+formula+'$ and $$'+formula+'$$';
+  s.insertParagraph(section,source);
+  s.insertConclusion(section,source);
+  for(const enabled of [true,false]){
+    const {document,project}=s.getExportSnapshot(enabled)!;
+    for(const block of Object.values(document.blocks)){
+      assert.ok(block.kind==='paragraph'||block.kind==='conclusion');
+      const [inline,display]=block.nodes.filter(n=>n.kind==='math');
+      assert.equal(inline!.tex,formula);
+      assert.equal(display!.tex.includes('\\begin{aligned}'),enabled);
+    }
+    assert.equal(renderDocumentForPrint(document,project).html.includes('class="mtable"'),enabled);
+  }
+  for(const b of s.getState().sections[0]!.blocks){
+    assert.equal(b.text,source);
+    assert.equal(b.html.split('data-display-tex=').length,2);
+  }
 });

@@ -1,4 +1,4 @@
-import {calculate,validRule} from './engineering';
+import {calculate,validRule,references} from './engineering';
 import {editGrid,rebase,type GridAction} from './grid-ops';
 import { randomUUID } from 'node:crypto';
 import type { BlockId, TableBlock, TableCell, TagMetadata, CellStyle, CellSpan } from '../contracts';
@@ -110,6 +110,7 @@ export function createTableBlockFromTsv(
   options: {
     blockId: BlockId;
     firstRowIsHeader?: boolean;
+    spans?:TableBlock['spans'];
     tags?: TagMetadata;
   },
 ): { ok: true; block: TableBlock } | { ok: false; message: string } {
@@ -144,6 +145,21 @@ export function createTableBlockFromTsv(
     updatedAt: ts,
   };
 
+  if(options.spans){
+    const spans:Record<string,CellSpan>={};
+    for(const [key,{rows,cols}] of Object.entries(options.spans)){
+      const [r,c]=key.split(':').map(Number) as [number,number];
+      spans[(r-(firstRowIsHeader?1:0))+':'+c]={rows,cols};
+    }
+    const merged={...block,spans};
+    try{
+      for(const key of coveredCells(merged)){
+        const [r,c]=key.split(':').map(Number) as [number,number];
+        if(parsed[r+(firstRowIsHeader?1:0)]![c])throw Error();
+      }
+      return {ok:true,block:merged};
+    }catch{return {ok:false,message:'Merged cells do not match the copied range.'}}
+  }
   return { ok: true, block };
 }
 
@@ -204,7 +220,7 @@ export function updateTableCell(
 
 type InsertSide='above'|'below'|'left'|'right';
 export type CellAction = GridAction
-  | {op:'insert';side:InsertSide}
+  | {op:'insert';side:InsertSide;count?:number}
   | {op:'merge'|'split'}
   | {op:'borders';mode:'all'|'none'}
   | {op:'style';style:CellStyle}
@@ -236,65 +252,103 @@ export function cleanCellStyle(style:CellStyle):CellStyle {
   if(Number.isInteger(style.borders)&&style.borders!>=0&&style.borders!<=15)out.borders=style.borders;
   if(style.rule&&validRule(style.rule))out.rule=style.rule;
   if(style.align==='left'||style.align==='center'||style.align==='right')out.align=style.align;
-  if(Number.isInteger(style.size)&&style.size!>=8&&style.size!<=72)out.size=style.size;
+  const px=style.size;
+  if(typeof px==='number'&&px>=8&&px<=72){
+    const pt=px*3/4;
+    if(Number.isInteger(px)||(pt<=24&&pt%2===0))out.size=px;
+  }
   return out;
 }
 
 // Coordinates include header row -1. A cut through another merged region
 // extends that span and adds empty entries to its reversible split map.
-function insertTrack(block:TableBlock,key:string,side:InsertSide):TableBlock{
+function insertTracks(block:TableBlock,key:string,side:InsertSide,count=1):TableBlock{
   const [r,c]=key.split(':').map(Number) as [number,number];
   if(!['above','below','left','right'].includes(side)||r+':'+c!==key||cellText(block,r,c)===undefined)
     throw Error('Invalid insertion point.');
   const anchor=block.spans?.[key];
   const horizontal=side==='left'||side==='right';
+  const height=block.rows.length+1,width=block.headers.length;
+  if(!Number.isSafeInteger(count)||count<1||(horizontal?height*(width+count):width*(height+count))>250000)
+    throw Error('Enter a positive whole number that keeps the table within 250,000 cells.');
   const at=horizontal?c+(side==='right'?(anchor?.cols??1):0):r+(side==='below'?(anchor?.rows??1):0);
   const shift=(k:string)=>{
     const [y,x]=k.split(':').map(Number) as [number,number];
-    return (y+Number(!horizontal&&y>=at))+':'+(x+Number(horizontal&&x>=at));
+    return (y+(!horizontal&&y>=at?count:0))+':'+(x+(horizontal&&x>=at?count:0));
   };
-  const insert=<T>(values:readonly T[],index:number,value:T)=>[...values.slice(0,index),value,...values.slice(index)];
+  const insert=<T>(values:readonly T[],index:number,make:(i:number)=>T)=>
+    [...values.slice(0,index),...Array.from({length:count},(_,i)=>make(i)),...values.slice(index)];
   const cell=(text=''):TableCell=>({text,id:randomUUID()});
-  const headers=horizontal?insert(block.headers,at,''):at===-1?block.headers.map(()=>''):block.headers;
-  const rows=horizontal?block.rows.map(row=>insert(row,at,cell())):
-    insert(block.rows,Math.max(0,at),block.headers.map(value=>cell(at===-1?value:'')));
+  const headers=horizontal?insert(block.headers,at,()=>''):at===-1?block.headers.map(()=>''):block.headers;
+  const rows=horizontal?block.rows.map(row=>insert(row,at,()=>cell())):
+    insert(block.rows,Math.max(0,at),i=>block.headers.map(value=>cell(at===-1&&i===count-1?value:'')));
   const widths=block.columnWidthsPx,heights=block.rowHeightsPx;
+  // For a merged selection, sample the edge immediately next to the insertion.
+  const after=side==='right'||side==='below';
+  const source=at-Number(after);
+  const owners=new Map<number,string>();
   const spans:Record<string,CellSpan>={};
   for(const [k,s] of Object.entries(block.spans??{})){
-    const start=Number(k.split(':')[horizontal?1:0]);
+    const [y,x]=k.split(':').map(Number) as [number,number];
+    const start=horizontal?x:y;
+    if(source>=start&&source<start+(horizontal?s.cols:s.rows)){
+      const first=horizontal?y:x;
+      for(let i=first;i<first+(horizontal?s.rows:s.cols);i++)owners.set(i,k);
+    }
     const offset=at-start;
     if(offset<=0||offset>=(horizontal?s.cols:s.rows)){spans[shift(k)]=s;continue}
-    const cols=s.cols+Number(horizontal),rows=s.rows+Number(!horizontal);
+    const cols=s.cols+(horizontal?count:0),rows=s.rows+(horizontal?0:count);
     if(cols>1000||rows>65534)throw Error('Split the merged cells before inserting.');
-    const lengths=s.lengths?.slice();
-    if(lengths){
-      if(horizontal)for(let i=rows-1;i>=0;i--)lengths.splice(i*s.cols+offset,0,0);
-      else lengths.splice(offset*cols,0,...Array(cols).fill(0));
-    }
+    const old=s.lengths;
+    const lengths=old&&Array.from({length:rows*cols},(_,i)=>{
+      const y=Math.floor(i/cols),x=i%cols,track=horizontal?x:y;
+      if(track>=offset&&track<offset+count)return 0;
+      return old[y*s.cols+x-(track>=offset?count*(horizontal?1:cols):0)]!;
+    });
     spans[k]={rows,cols,lengths};
   }
-  return rebase({...block,headers,rows,spans:block.spans?spans:undefined,
+  const next=rebase({...block,headers,rows,spans:block.spans?spans:undefined,
     cellStyles:block.cellStyles&&Object.fromEntries(Object.entries(block.cellStyles).map(([k,v])=>[shift(k),v])),
-    columnWidthsPx:horizontal&&widths?insert(widths,at,widths[c]!):widths,
-    rowHeightsPx:!horizontal&&heights?insert(heights,at+1,heights[r+1]!):heights,
+    columnWidthsPx:horizontal&&widths?insert(widths,at,()=>widths[source]!):widths,
+    rowHeightsPx:!horizontal&&heights?insert(heights,at+1,()=>heights[source+1]!):heights,
     revision:block.revision+1,updatedAt:new Date().toISOString()},
-    (y,x)=>[y+Number(!horizontal&&y>=at),x+Number(horizontal&&x>=at)]);
+    (y,x)=>[y+(!horizontal&&y>=at?count:0),x+(horizontal&&x>=at?count:0)]);
+  if(!next.cellStyles)return next;
+  const styles:Record<string,CellStyle>={...next.cellStyles};
+  const keyAt=(track:number,i:number)=>horizontal?i+':'+track:track+':'+i;
+  const translate=(value:string,delta:number)=>references(value,(y,x,fixY,fixX)=>[
+    y+(!horizontal&&!fixY?delta:0),x+(horizontal&&!fixX?delta:0)
+  ]);
+  for(let i=horizontal?-1:0;i<(horizontal?block.rows.length:block.headers.length);i++){
+    const style=styles[shift(owners.get(i)??keyAt(source,i))];
+    if(!style)continue;
+    for(let j=0;j<count;j++){
+      const copy={...style};
+      if(copy.rule){
+        const rule=copy.rule,delta=after?j+1:j-count;
+        copy.rule={...rule,a:translate(rule.a,delta),b:translate(rule.b,delta)};
+      }
+      styles[keyAt(at+j,i)]=copy;
+    }
+  }
+  return {...next,cellStyles:styles};
 }
 
 export function changeCells(block:TableBlock,keys:string[],action:CellAction):TableBlock{
   const selected=new Set(keys);
   if(!selected.size)throw Error('Select cells first.');
   const covered=coveredCells(block);
-  if(action.op==='erase'||action.op==='deleteRows'||action.op==='deleteCols'||action.op==='transpose'||action.op==='rule'||action.op==='paste')
+  if(action.op==='fill'||action.op==='erase'||action.op==='deleteRows'||action.op==='deleteCols'||action.op==='transpose'||action.op==='rule'||action.op==='paste')
     return editGrid(block,selected,action,covered,action.op==='paste'?parseExcelClipboardTsv(action.text):undefined);
   if(action.op==='insert'){
     if(selected.size!==1||covered.has(keys[0]!))throw Error('Choose one visible insertion point.');
-    return insertTrack(block,keys[0]!,action.side);
+    return insertTracks(block,keys[0]!,action.side,action.count);
   }
   const spans={...block.spans};
   const styles={...block.cellStyles};
   const edits:CellEdit[]=[];
-  let top=Infinity,left=Infinity,bottom=-1,right=-1,split=false;
+  let top=Infinity,left=Infinity,bottom=-1,right=-1,split=false,area=0;
+  let originals:Map<string,string>|undefined,mergedSpan:CellSpan|undefined;
   // A shared edge must be removed from both cells, including merged neighbors.
   const owners=new Map<string,string>();
   if(action.op==='borders'&&action.mode==='none'&&covered.size){
@@ -318,9 +372,12 @@ export function changeCells(block:TableBlock,keys:string[],action:CellAction):Ta
     if(text===undefined||r+':'+c!==key||covered.has(key))throw Error('Select visible cells again.');
     const span=spans[key];
     if(action.op==='merge'){
-      if(span)throw Error('Split merged cells before merging a new range.');
-      top=Math.min(top,r);left=Math.min(left,c);bottom=Math.max(bottom,r);right=Math.max(right,c);
-    }else if(action.op==='split'){
+      const h=span?.rows??1,w=span?.cols??1;
+      top=Math.min(top,r);left=Math.min(left,c);
+      bottom=Math.max(bottom,r+h-1);right=Math.max(right,c+w-1);
+      area+=h*w;
+    }
+    if(action.op==='split'||action.op==='merge'){
       if(!span)continue;
       split=true;
       let offset=0;
@@ -328,7 +385,10 @@ export function changeCells(block:TableBlock,keys:string[],action:CellAction):Ta
         span.lengths.some(n=>!Number.isSafeInteger(n)||n<0)))throw Error('Invalid merge metadata.');
       span.lengths?.forEach((length,i)=>{
         if(length&&offset&&text[offset-1]!=='\n')throw Error('Merged text changed.');
-        edits.push({row:r+Math.floor(i/span.cols),col:c+i%span.cols,text:text.slice(offset,offset+length)});
+        const row=r+Math.floor(i/span.cols),col=c+i%span.cols,value=text.slice(offset,offset+length);
+        // Reuse split offsets in memory. Publish only the final rectangle.
+        if(action.op==='merge')(originals??=new Map()).set(row+':'+col,value);
+        else edits.push({row,col,text:value});
         if(length)offset+=length+1;
       });
       if(span.lengths&&Math.max(0,offset-1)!==text.length)throw Error('Merged text changed.');
@@ -358,19 +418,20 @@ export function changeCells(block:TableBlock,keys:string[],action:CellAction):Ta
   }
   if(action.op==='merge'){
     const rows=bottom-top+1,cols=right-left+1;
-    if(rows*cols!==selected.size||selected.size<2||rows>65534||cols>1000)
+    if(rows*cols!==area||selected.size<2||rows>65534||cols>1000)
       throw Error('Select a continuous rectangle of at least two cells.');
     const parts:string[]=[];
     for(let row=top;row<=bottom;row++)for(let col=left;col<=right;col++){
-      parts.push(cellText(block,row,col)!);
+      parts.push(originals?.get(row+':'+col)??cellText(block,row,col)!);
       if(row!==top||col!==left)edits.push({row,col,text:''});
     }
     edits.push({row:top,col:left,text:parts.filter(Boolean).join('\n')});
-    spans[top+':'+left]={rows,cols,lengths:parts.map(s=>s.length)};
+    mergedSpan={rows,cols,lengths:parts.map(s=>s.length)};
   }
   if(action.op==='split'&&!split)throw Error('Select a merged cell to split.');
-  const next=editTableCells(action.op==='split'?{...block,spans}:block,edits);
+  const next=editTableCells(action.op==='split'||action.op==='merge'?{...block,spans}:block,edits);
   if(!next)throw Error('Invalid cell selection.');
+  if(mergedSpan)spans[top+':'+left]=mergedSpan;
   return {...next,spans:Object.keys(spans).length?spans:undefined,
     cellStyles:Object.keys(styles).length?styles:undefined,
     revision:block.revision+1,updatedAt:new Date().toISOString()};

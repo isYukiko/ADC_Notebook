@@ -29,7 +29,19 @@ export function cloneDocument(source:Project,doc:Document,target:Project){
 export function copyToProject(source:Project,doc:Document,target:Project,srcRoot:string,dstRoot:string,
   commit:(next:Project)=>boolean){
   const clone=cloneDocument(source,doc,target);
-  const files={...target.files},blocks={...clone.blocks};
+  const blocks={...clone.blocks};
+  return withCopiedAttachments(source,target,srcRoot,dstRoot,(remapBlock,files)=>{
+    for(const block of Object.values(blocks))blocks[block.id]=remapBlock(block);
+    const next={...target,files,documents:{...target.documents,[clone.id]:{...clone,blocks}},
+      documentOrder:[...target.documentOrder,clone.id]};
+    if(!commit(next))throw Error('Could not save the destination project. Check its location and permissions.');
+    return clone.name;
+  });
+}
+
+export function withCopiedAttachments<T>(source:Project,target:Project,srcRoot:string,dstRoot:string,
+  commit:(remap:(block:Block)=>Block,files:Project['files'])=>T):T{
+  const files={...target.files};
   const mapped=new Map<FileId,FileId>(),versions=new Map<FileVersionId,FileVersionId>();
   const created:string[]=[],folders:string[]=[];
   const src=path.join(srcRoot,'files'),dst=path.join(dstRoot,'files');
@@ -89,15 +101,11 @@ export function copyToProject(source:Project,doc:Document,target:Project,srcRoot
     return block;
   }
   try{
-    for(const block of Object.values(blocks))blocks[block.id]=remapBlock(block);
-    const next={...target,files,documents:{...target.documents,[clone.id]:{...clone,blocks}},
-      documentOrder:[...target.documentOrder,clone.id]};
-    if(!commit(next))throw Error('Could not save the destination project. Check its location and permissions.');
+    return commit(remapBlock,files);
   }catch(err){
     // Only remove the new, exclusive files from this attempt.
     for(const file of created)try{fs.unlinkSync(file)}catch{}
     for(const dir of folders)try{fs.rmdirSync(dir)}catch{}
     throw err;
   }
-  return clone.name;
 }

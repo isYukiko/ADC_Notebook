@@ -1,3 +1,5 @@
+import {imageHtml} from './image-crop';
+import { exportRecord } from '../shell/ic-records';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type {
@@ -198,9 +200,7 @@ function renderBlockForPrint(
   }
 
   if (blk.kind === 'math') {
-    const wrapped = blk.tags.wrapEquation !== false ? mathWrap.wrap(blk.tex) : blk.tex;
-    const wrappedRes = wrapped !== blk.tex ? render(wrapped, true) : null;
-    const res = wrappedRes?.ok ? wrappedRes : render(blk.tex, true);
+    const res=mathWrap.layout(blk.tex,blk.tags.wrapEquation!==false,tex=>render(tex,true),r=>r.ok);
     const cap = captions.get(blk.id);
     if(cap)return '<div class="adcn-math-block numbered" id="eq-'+cap.number+'"><div>'+res.html+
       '</div><span class="eq-number" aria-label="'+cap.label+'">('+cap.number+')</span></div>';
@@ -233,7 +233,7 @@ function renderBlockForPrint(
       .filter(Boolean)
       .join(' ');
     const mediaHtml = dataUri
-      ? `<img src="${dataUri}" alt="${safeAlt}" ${sizeAttrs} />`
+      ? imageHtml(blk,dataUri,safeAlt)||`<img src="${dataUri}" alt="${safeAlt}" ${sizeAttrs} />`
       : `<div class="adcn-img-placeholder">[Waveform: ${safeAlt}]</div>`;
     const align=blk.alignment==='left'||blk.alignment==='right'?blk.alignment:'center';
     return `<figure class="adcn-figure" style="text-align:${align}">${mediaHtml}${capText?'<figcaption>'+escapeAndSanitize(capText)+'</figcaption>':''}${labels}</figure>`;
@@ -265,19 +265,17 @@ function renderBlockForPrint(
   }
 
   if (blk.kind === 'simulation') {
-    const metaItems = [
-      blk.circuitRevision ? `Revision: ${escapeAndSanitize(blk.circuitRevision)}` : '',
-      blk.library ? `Library: ${escapeAndSanitize(blk.library)}` : '',
-      blk.cell ? `Cell: ${escapeAndSanitize(blk.cell)}` : '',
-      blk.view ? `View: ${escapeAndSanitize(blk.view)}` : '',
-      blk.test ? `Test: ${escapeAndSanitize(blk.test)}` : '',
-      blk.run ? `Run: ${escapeAndSanitize(blk.run)}` : '',
-      blk.history ? `History: ${escapeAndSanitize(blk.history)}` : '',
-      blk.corner ? `Corner: ${escapeAndSanitize(blk.corner)}` : '',
-      blk.temperature ? `Temperature: ${escapeAndSanitize(blk.temperature)}` : '',
-      blk.supply ? `Supply: ${escapeAndSanitize(blk.supply)}` : '',
-    ].filter(Boolean);
-    const fileNames = blk.fileRefs.map((ref) => {
+    const record=exportRecord(blk,project)!;
+    const metaItems=Object.entries(record.fields).filter(([k])=>!['Result','Module','Conclusion'].includes(k))
+      .map(([k,v])=>'<div><strong>'+escapeAndSanitize(k)+'</strong> '+escapeAndSanitize(v)+'</div>');
+    const shots=record.screenshots?.map(shot=>{
+      const ref=blk.fileRefs[Number(shot.source)]!;
+      const url=libraryFilesDir&&readManagedImageDataUri(libraryFilesDir,project,ref.fileId);
+      if(!url)throw Error('Missing simulation screenshot.');
+      const size=shot.size?'width:'+shot.size.widthPx+'px;aspect-ratio:'+shot.size.widthPx+'/'+shot.size.heightPx+';height:auto;':'';
+      return '<div>'+escapeAndSanitize(shot.key)+'<div style="text-align:'+(shot.alignment??'center')+'"><img style="'+size+'max-width:100%" src="'+url+'"></div></div>';
+    }).join('');
+    const fileNames = blk.fileRefs.filter(ref=>!ref.screenshot).map((ref) => {
       const rec = project.files[ref.fileId];
       return escapeAndSanitize(rec ? rec.displayName : ref.fileId);
     });
@@ -285,8 +283,9 @@ function renderBlockForPrint(
       blk.conclusion.length > 0 ? renderSafeInline(blk.conclusion).html : 'None';
     return [
       '<div class="adcn-sim-block">',
-      `<div><strong>Simulation:</strong> ${escapeAndSanitize(blk.name)}</div>`,
-      metaItems.length > 0 ? `<div>${metaItems.join(' | ')}</div>` : '',
+      `<div><strong>${escapeAndSanitize(blk.extensionStyle?.name||blk.extensionName||'Simulation')}:</strong> ${escapeAndSanitize(blk.name)}</div>`,
+      metaItems.length > 0 ? `<div>${metaItems.join('')}</div>` : '',
+      shots,
       fileNames.length > 0 ? `<div><strong>Linked file:</strong> ${fileNames.join(', ')}</div>` : '',
       `<div><strong>Conclusion:</strong> ${conclusionHtml}</div>`,
       '</div>',
@@ -303,6 +302,7 @@ function renderBlockForPrint(
     const noteHtml = blk.note ? `<div class="adcn-note">${renderSafeInline(blk.note).html}</div>` : '';
     return [
       '<div class="adcn-pvt-block">',
+      [blk.test,blk.history].filter(Boolean).map(x=>escapeAndSanitize(x!)).join(' · '),
       `<div><strong>PVT Verification:</strong> Planned ${blk.plannedPoints} / Valid ${blk.validPoints}</div>`,
       '<table class="adcn-table"><thead><tr><th>Parameters</th><th>Corner</th><th>Limit</th><th>Result</th><th>Margin</th><th>Status</th><th>Description</th></tr></thead>',
       `<tbody>${rowsHtml}</tbody></table>`,
@@ -396,11 +396,12 @@ export function renderDocumentForPrint(
     katexCss,
     'body{font-family:"Microsoft YaHei UI","Segoe UI",sans-serif;color:#111;margin:24px;line-height:'+style.bodyLineHeight+';}',
     'h1,h2,h3,h4,h5,.adcn-math-block{line-height:normal;}',
+    '.adcn-body:not(.adcn-conclusion),.adcn-table{color:#000000;}',
     '.adcn-body{white-space:pre-wrap;overflow-wrap:anywhere;}',
     '.adcn-body :is(sup,sub){line-height:0;}',
     '.adcn-body span[style*="font-size:"]:not(.katex *){line-height:max(1.15em,19.5pt);}',
-    '.adcn-table{border-collapse:collapse;width:100%;page-break-inside:auto;margin:8px 0;}',
-    '.adcn-table tr{page-break-inside:avoid;}',
+    '.adcn-table{border-collapse:collapse;width:100%;font-size:10pt;page-break-inside:auto;margin:8px 0;}',
+    '.adcn-table thead{display:table-row-group}.adcn-table th{font-weight:400}.adcn-table tr{page-break-inside:avoid;}',
     '.adcn-table th,.adcn-table td{border:1px solid #000;padding:6px 8px;text-align:left;}',
     '.ordered{margin:0;padding-left:3em;text-indent:0}.ordered li{white-space:pre-wrap}.ordered [hidden]{display:none}',
     '@page{margin:10mm}.adcn-math-block{break-inside:avoid}.katex-display{width:max-content;margin-inline:auto;}',

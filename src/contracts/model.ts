@@ -112,6 +112,7 @@ export interface TableBlock extends BaseBlock {
   readonly spans?:Readonly<Record<string,CellSpan>>;
   readonly alignment?: MediaAlignment;
   readonly kind: 'table';
+  readonly fitMode?: 'both'|'col'|'row';
   readonly columnWidthsPx?: readonly number[];
   /** Includes the header at index zero. */
   readonly rowHeightsPx?: readonly number[];
@@ -128,6 +129,8 @@ export interface ImageBlock extends BaseBlock {
   readonly widthPx?: number;
   readonly heightPx?: number;
   readonly lockAspect?: boolean;
+  /** Normalized source rectangle. Older bottom-right crops have zero offsets. */
+  readonly crop?: { readonly left?:number; readonly top?:number; readonly width:number; readonly height:number };
 }
 
 export interface ScriptBlock extends BaseBlock {
@@ -141,11 +144,31 @@ export interface ScriptBlock extends BaseBlock {
 }
 
 export interface SimulationFileRef {
+  readonly screenshot?: string;
+  readonly alignment?: MediaAlignment;
+  readonly size?: {widthPx:number;heightPx:number;lockAspect:boolean};
   readonly fileId: FileId;
   readonly versionId?: FileVersionId;
 }
 
+export interface InteractiveSetup {
+  readonly process:string;
+  readonly vdd:string;
+  readonly temperature:string;
+  readonly variables:string;
+  readonly comment:string;
+  readonly analyses:readonly {analysis:string;options:string;outputs:string}[];
+}
 export interface SimulationBlock extends BaseBlock {
+  readonly extensionName?:string;
+  readonly extensionStyle?:{name:string;color:string;icon:string};
+  readonly headings?:Record<string,{title:string;color:string;level?:number;removed?:boolean}>;
+  readonly fieldLayout?: readonly {key:string;collapsed:boolean;removed:boolean;allowImages?:boolean;title?:string;label?:string;color?:string;width?:string;custom?:{owner:string;value:string}}[];
+  // First setup retains the original fields so older projects remain readable.
+  readonly comment?:string;
+  readonly additionalInteractives?:readonly InteractiveSetup[];
+  readonly analyses?: readonly {analysis:string;options:string;outputs:string}[];
+  readonly setup?: Partial<Record<'Config'|'Environment'|'Simulator'|'Analyses'|'Variables'|'Outputs'|'Options',string>>;
   readonly kind: 'simulation';
   readonly name: string;
   readonly circuitRevision: string;
@@ -181,6 +204,8 @@ export interface PvtMetricRecord {
 }
 
 export interface PvtBlock extends BaseBlock {
+  readonly test?: string;
+  readonly history?: string;
   readonly kind: 'pvt';
   readonly plannedPoints: number;
   readonly validPoints: number;

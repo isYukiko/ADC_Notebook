@@ -4,18 +4,70 @@ namespace TableEditing {
   type Action=import('../../tables').CellAction;
   type Cell=HTMLTableCellElement;
   type Data=import('../../tables/engineering').GridResult;
-  let lastCopy:{text:string;origin?:[number,number]}|undefined;
+  type Spans=Record<string,import('../../contracts').CellSpan>;
+  let lastCopy:{text:string;origin?:[number,number];token?:string;spans?:Spans}|undefined;
+  // Quote even empty cells so a single blank cell survives the TSV parser.
+  export function markdownGrid(text:string){
+    if(text.includes('\t'))return;
+    const lines=text.trim().split(/\r?\n/);
+    if(!lines[0]?.includes('|')||!lines[1]?.includes('|'))return;
+    const split=(line:string)=>line.trim().replace(/^\||(?<!\\)\|$/g,'').split(/(?<!\\)\|/).map(v=>v.trim());
+    const divider=split(lines[1]);
+    if(!divider.every(v=>/^:?-{3,}:?$/.test(v)))return;
+    lines.splice(1,1);
+    const rows=lines.map(split);
+    if(rows.some(r=>r.length!==divider.length))return null;
+    return rows.map(r=>r.map(v=>'"'+v.replace(/\\\|/g,'|').replace(/<br\s*\/?>/gi,'\n').replace(/"/g,'""')+'"').join('\t')).join('\n');
+  }
+  // Excel's CF_HTML fragment can start at <col> or <tr>, inside the table.
+  export function clipboardTable(text:string,html:string){
+    if(!/<(?:table|tr)\b/i.test(html))return;
+    const template=document.createElement('template');
+    template.innerHTML=/<table\b/i.test(html)?html:'<table>'+html+'</table>';
+    const table=template.content.querySelector('table');
+    if(!table?.rows.length)return;
+    const spans:Spans={},until:number[]=[],lines:string[][]=[];
+    let width=0,height=table.rows.length;
+    const fallback=!text||!text.includes('\t')&&table.rows[0]!.cells.length>1;
+    for(let r=0;r<table.rows.length;r++){
+      let c=0;
+      const line:string[]=[];
+      for(const cell of table.rows[r]!.cells){
+        while((until[c]??0)>r)c++;
+        const rows=cell.rowSpan||table.rows.length-r,cols=cell.colSpan;
+        width=Math.max(width,c+cols);height=Math.max(height,r+rows);
+        if(width*height>250000)return;
+        if(rows>1||cols>1){
+          spans[r+':'+c]={rows,cols};
+          for(let j=c;j<c+cols;j++)until[j]=r+rows;
+        }
+        if(fallback){
+          const value=(cell.textContent??'').trim();
+          line[c]=/[\t\n"\r]/.test(value)?'"'+value.replace(/"/g,'""')+'"':value;
+        }
+        c+=cols;
+      }
+      if(fallback)lines.push(line);
+    }
+    if(fallback){
+      text=Array.from({length:height},(_,i)=>{
+        const row=lines[i]??[];row.length=width;return row.join('\t');
+      }).join('\n')+'\n';
+    }
+    return {tsv:text,spans:Object.keys(spans).length?spans:undefined};
+  }
   type Options={
+    memoryKey:string;
     data:Data;
     axes:boolean;
     readOnly?:()=>boolean;
     tip:(message:string)=>void;
     show:(title:string,html:string)=>void;
+    spans?:Readonly<Spans>;
     styles?:Readonly<Record<string,Style>>;
-    fit:()=>void;
-    fitMenu:(trigger:HTMLButtonElement)=>void;
+    fit?:(()=>void)|undefined;
     paints:Record<'color'|'background',string>;
-    palette:(tool:HTMLElement,kind:'color'|'background',apply:(value:string)=>void)=>void;
+    palette:(tool:HTMLElement,kind:'color'|'background',apply:(value:string|null)=>void)=>void;
     place:(menu:HTMLElement,x:number,y:number)=>void;
     history:(menu:HTMLElement)=>void;
     commit:(keys:string[],change:Action)=>void;
@@ -30,19 +82,47 @@ namespace TableEditing {
   let active:Grid|undefined;
   const grids=new WeakMap<HTMLTableElement,Grid>();
 
+  // The selection swatch is independent of the remembered palette shortcut.
+  export function paintState(button:HTMLElement,ink:boolean,values:(string|undefined)[]){
+    const value=values[0]?.toLowerCase();
+    const mixed=values.some(v=>v?.toLowerCase()!==value);
+    button.setAttribute('aria-pressed',mixed?'mixed':String(!!value));
+    button.style.setProperty('--paint',mixed?'transparent':value??(ink?'var(--fg)':'transparent'));
+  }
   export function clear(){
+    const table=active?.table;
+    if(table)document.dispatchEvent(new CustomEvent('adc-cell-clear',{detail:table}));
     GridTools.stats();active?.reset();active=undefined;bar.hidden=true;bar.replaceChildren();
   }
   export function update(table:HTMLTableElement,data:Data){
     grids.get(table)?.update(data);
   }
-  export function restore(table:HTMLTableElement,keys:string[]){
-    grids.get(table)?.restore(keys);
+  export function paintMarks(cell:HTMLElement,style?:Style){
+    cell.style.fontWeight=style?.bold===undefined?'':style.bold?'700':'400';
+    cell.style.fontStyle=style?.italic?'italic':'';
+    cell.style.textDecoration=[style?.underline?'underline':'',style?.strike?'line-through':''].join(' ').trim();
+  }
+  export function updateMarks(table:HTMLTableElement,keys:string[],styles:Options['styles']){
+    grids.get(table)?.updateMarks(keys,styles);
+  }
+  export function selection(){
+    return active?.selection();
+  }
+  // Remember addresses, never DOM nodes. Keep recent tables across document renders.
+  const recentCells=new Map<string,string>();
+  export function editLast(table:HTMLTableElement){
+    grids.get(table)?.editLast();
+  }
+  export interface CellSelection {id:string;keys:string[];anchor?:string;focus?:string}
+  export function restore(table:HTMLTableElement,keys:string[],point?:CellSelection){
+    grids.get(table)?.restore(keys,point);
   }
   document.addEventListener('pointerdown',e=>{
     if(!active)return;
     const target=e.target as Element;
-    if(!active.table.contains(target)&&!target.closest('#cell-bar,#paint-options,#adcn-context-menu,.grid-axes'))clear();
+    // Tools uses the cell's owning table as its insertion anchor.
+    if(e.button===0&&target.closest('#tools-tab,#toolbox-list [data-tag]'))return;
+    if(!active.table.contains(target)&&!target.closest('#cell-bar,#paint-options,#adcn-context-menu,.grid-axes,#btn-undo,#btn-redo'))clear();
   },true);
   document.addEventListener('focusin',event=>{
     if(active&&!active.table.contains(event.target as Node)&&
@@ -59,12 +139,13 @@ namespace TableEditing {
     if(active.isReadOnly()){event.stopImmediatePropagation();event.preventDefault();return}
     const text=event.clipboardData?.getData('text/plain');
     if(!text||event.target instanceof HTMLTextAreaElement&&!text.includes('\t'))return;
-    event.stopImmediatePropagation();event.preventDefault();active.paste(text);
+    event.stopImmediatePropagation();event.preventDefault();active.paste(text,event.clipboardData?.getData('text/html'));
   },true);
   document.addEventListener('keydown',event=>{
     if(!active||event.isComposing||document.querySelector('dialog[open],#adcn-context-menu:not([hidden])'))return;
-    if(event.key==='Escape'){clear();return}
+
     if(active.key(event)){event.stopImmediatePropagation();event.preventDefault();return}
+    if(event.key==='Escape'){clear();return}
     if(active.isReadOnly())return;
     if(!event.ctrlKey||event.altKey||event.shiftKey)return;
     const key=event.key.toLowerCase();
@@ -81,6 +162,8 @@ namespace TableEditing {
   class Grid {
     private cells:Cell[];
     private selected=new Set<Cell>();
+    private fillHandle?:HTMLSpanElement;
+    private cancelFill?:()=>void;
     private anchor?:Cell;
     private start?:Cell;
     private end?:Cell;
@@ -101,8 +184,7 @@ namespace TableEditing {
         if(document.activeElement===input)return;
         e.preventDefault();e.stopPropagation();
         this.select([cell],cell);
-        input.focus({preventScroll:true});
-        input.setSelectionRange(input.value.length,input.value.length);
+        this.edit(cell,e);
       });
       table.addEventListener('pointerdown',e=>this.down(e));
       table.addEventListener('pointermove',e=>this.move(e));
@@ -113,9 +195,9 @@ namespace TableEditing {
         const cell=(e.target as Element).closest<Cell>('[data-address]');
         if(!cell)return;
         if(!this.selected.has(cell)){this.partialAxis=false;this.select([cell],cell)}
-        if(!this.table.contains(document.activeElement))this.focus(cell);
         const field=e.target;
         if(field instanceof HTMLTextAreaElement&&field===document.activeElement&&field.selectionStart!==field.selectionEnd)return;
+        if(!cell.contains(document.activeElement))this.focus(cell);
         e.preventDefault();e.stopPropagation();
         this.menu(e.clientX,e.clientY,cell);
       });
@@ -124,23 +206,39 @@ namespace TableEditing {
       return !!this.opts.readOnly?.();
     }
     reset(){
+      this.cancelFill?.();
+      this.fillHandle?.remove();
       this.stop();
       this.selected.forEach(cell=>cell.classList.remove('cell-picked'));
       this.selected.clear();this.anchor=undefined;
     }
-    restore(keys:string[]){
+    selection(){
+      const id=this.table.closest<HTMLElement>('[data-block]')?.dataset.block;
+      if(!id||!this.selected.size||this.table.contains(document.activeElement)&&document.activeElement instanceof HTMLTextAreaElement)return;
+      const focused=document.activeElement?.closest<Cell>('[data-address]');
+      return {id,keys:Array.from(this.selected,address),anchor:this.anchor&&address(this.anchor),
+        focus:focused&&this.selected.has(focused)?address(focused):undefined};
+    }
+    restore(keys:string[],point?:CellSelection){
       const wanted=new Set(keys);
       const cells=this.cells.filter(cell=>wanted.has(address(cell)));
-      const first=cells[0]??this.cells[0];
-      if(first){this.select(cells.length?cells:[first],first);this.focus(first)}
+      // A dialog must never redirect a missing range to an unrelated cell.
+      const first=cells[0]??(point?undefined:this.cells[0]);
+      if(!first)return;
+      const anchor=point&&cells.find(c=>address(c)===point.anchor);
+      const focus=point&&cells.find(c=>address(c)===point.focus);
+      this.select(cells.length?cells:[first],anchor??first,false);
+      this.focus(focus??anchor??first);
     }
     private stop(){
       this.start=undefined;this.end=undefined;
     }
     private down(event:PointerEvent){
-      if(event.button!==0||!event.isPrimary)return;
       const target=event.target as Element;
-      if(target.closest('button,.size-col,.size-row'))return;
+      // Stop Chromium focusing the textarea before the cell menu opens.
+      if(event.button===2&&target.closest('[data-address]')&&target!==document.activeElement)event.preventDefault();
+      if(event.button!==0||!event.isPrimary)return;
+      if(target.closest('button'))return;
       const cell=target.closest<Cell>('[data-address]');
       if(!cell)return;
       if(target instanceof HTMLTextAreaElement&&target===document.activeElement&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey)return;
@@ -177,30 +275,112 @@ namespace TableEditing {
       const left=Math.min(col(a),col(b)),right=Math.max(col(a)+a.colSpan,col(b)+b.colSpan);
       this.select(this.cells.filter(c=>row(c)<bottom&&row(c)+c.rowSpan>top&&col(c)<right&&col(c)+c.colSpan>left),a);
     }
-    private select(cells:Cell[],anchor:Cell){
+    private select(cells:Cell[],anchor:Cell,revealProperties=true){
+      // Range selection and keyboard navigation can run without a bubbling click.
       if(active!==this){clear();active=this}
       this.anchor=anchor;
+      if(cells.length===1){
+        const key=this.opts.memoryKey;
+        recentCells.delete(key);
+        recentCells.set(key,address(anchor));
+        if(recentCells.size>256)recentCells.delete(recentCells.keys().next().value!);
+      }
       this.selected.forEach(cell=>cell.classList.remove('cell-picked'));
       this.selected=new Set(cells);
+      if(this.table.closest('#doc-view'))this.table.dispatchEvent(new CustomEvent('adc-cell-selection',{bubbles:true,detail:revealProperties}));
       this.selected.forEach(cell=>cell.classList.add('cell-picked'));
       if(cells.length>1&&this.table.contains(document.activeElement))(document.activeElement as HTMLElement).blur();
       GridTools.stats(this.selected,this.opts.data);
       this.toolbar();
+      this.showFill();
+    }
+    private showFill(){
+      this.fillHandle?.remove();
+      if(this.isReadOnly())return;
+      let first:Cell|undefined,last:Cell|undefined;
+      for(const c of this.selected){
+        if(merged(c))return;
+        if(!first||row(c)<row(first)||row(c)===row(first)&&col(c)<col(first))first=c;
+        if(!last||row(c)>row(last)||row(c)===row(last)&&col(c)>col(last))last=c;
+      }
+      if(!first||!last||last!==first&&!this.canMerge())return;
+      const handle=this.fillHandle??=document.createElement('span');
+      handle.className='cell-fill';
+      handle.title=UiI18n.pick('Drag to fill · Ctrl switches copy and series','拖动填充 · Ctrl 切换复制和序列');
+      handle.onclick=e=>e.stopPropagation();
+      handle.ondblclick=e=>e.stopPropagation();
+      const a=first,b=last;
+      handle.onpointerdown=e=>this.startFill(e,handle,a,b);
+      last.append(handle);
+    }
+    private startFill(e:PointerEvent,handle:HTMLElement,a:Cell,b:Cell){
+      if(e.button!==0||!e.isPrimary||this.isReadOnly())return;
+      e.preventDefault();e.stopPropagation();
+      const frame=this.table.parentElement!;
+      const preview=document.createElement('div');
+      preview.className='fill-preview';preview.hidden=true;frame.append(preview);
+      const scale=frame.getBoundingClientRect().width/frame.offsetWidth;
+      let axis:'row'|'col'='row',end:number|undefined;
+      const move=(ev:PointerEvent)=>{
+        const first=a.getBoundingClientRect(),last=b.getBoundingClientRect();
+        const x=ev.clientX,y=ev.clientY;
+        const dx=Math.max(first.left-x,x-last.right,0),dy=Math.max(first.top-y,y-last.bottom,0);
+        if(!dx&&!dy){end=undefined;preview.hidden=true;return}
+        const vertical=dy>=dx;
+        const rect=this.table.getBoundingClientRect();
+        const hit=document.elementFromPoint(
+          vertical?last.left+last.width/2:Math.max(rect.left+2,Math.min(rect.right-2,x)),
+          vertical?Math.max(rect.top+2,Math.min(rect.bottom-2,y)):last.top+last.height/2
+        )?.closest<Cell>('[data-address]');
+        if(!hit||!this.table.contains(hit)){end=undefined;preview.hidden=true;return}
+        const target=vertical?row(hit):col(hit);
+        if(vertical?target>=row(a)&&target<=row(b):target>=col(a)&&target<=col(b)){
+          end=undefined;preview.hidden=true;return;
+        }
+        if(end===target&&vertical===(axis==='row'))return;
+        end=target;axis=vertical?'row':'col';
+        const frameRect=frame.getBoundingClientRect(),t=hit.getBoundingClientRect();
+        const left=vertical?first.left:Math.min(first.left,t.left);
+        const top=vertical?Math.min(first.top,t.top):first.top;
+        const right=vertical?last.right:Math.max(last.right,t.right);
+        const bottom=vertical?Math.max(last.bottom,t.bottom):last.bottom;
+        Object.assign(preview.style,{left:(left-frameRect.left)/scale+'px',top:(top-frameRect.top)/scale+'px',
+          width:(right-left)/scale+'px',height:(bottom-top)/scale+'px'});
+        preview.hidden=false;
+      };
+      const cancel=()=>{
+        handle.onpointermove=handle.onpointerup=handle.onpointercancel=handle.onlostpointercapture=null;
+        if(handle.hasPointerCapture(e.pointerId))handle.releasePointerCapture(e.pointerId);
+        this.cancelFill=undefined;preview.remove();
+        window.removeEventListener('keydown',escape,true);window.removeEventListener('blur',cancel);
+      };
+      const escape=(key:KeyboardEvent)=>{
+        if(key.key==='Escape'){key.preventDefault();key.stopImmediatePropagation();cancel()}
+      };
+      this.cancelFill=cancel;
+      handle.setPointerCapture(e.pointerId);
+      handle.onpointermove=move;
+      handle.onpointerup=ev=>{
+        move(ev);cancel();
+        if(end!==undefined)this.apply({op:'fill',axis,end,ctrl:ev.ctrlKey});
+      };
+      handle.onpointercancel=handle.onlostpointercapture=cancel;
+      window.addEventListener('keydown',escape,true);window.addEventListener('blur',cancel);
     }
     private partialAxis=false;
     private axisStart?:{axis:string;i:number};
-    private axis(axis:string,i:number,e:MouseEvent){
+    private axis(axis:string,i:number,e?:MouseEvent,origin?:Cell){
       const include=(c:Cell,k:number)=>axis==='row'?row(c)<=k&&k<row(c)+c.rowSpan:col(c)<=k&&k<col(c)+c.colSpan;
-      const first=e.shiftKey&&this.axisStart?.axis===axis?this.axisStart.i:i;
-      if(!e.shiftKey)this.axisStart={axis,i};
+      const first=e?.shiftKey&&this.axisStart?.axis===axis?this.axisStart.i:i;
+      if(!e?.shiftKey)this.axisStart={axis,i};
       const range=this.cells.filter(c=>{
         const n=axis==='row'?row(c):col(c);
         return axis==='all'||include(c,Math.min(first,i))||n>=Math.min(first,i)&&n<=Math.max(first,i);
       });
       if(!range.length)return;
       let cells=range;
-      if(e.type==='contextmenu'&&range.every(c=>this.selected.has(c)))cells=[...this.selected];
-      else if(e.ctrlKey){
+      if(e?.type==='contextmenu'&&range.every(c=>this.selected.has(c)))cells=[...this.selected];
+      else if(e?.ctrlKey){
         const set=new Set(this.selected);
         const remove=range.every(c=>set.has(c));
         for(const c of range)if(remove)set.delete(c);else set.add(c);
@@ -213,29 +393,99 @@ namespace TableEditing {
         const start=axis==='row'?row(c):col(c),span=axis==='row'?c.rowSpan:c.colSpan;
         return span>1&&(start<Math.min(first,i)||start+span-1>Math.max(first,i));
       });
-      this.select(cells,cells[0]!);this.focus(cells[0]!);
-      if(e.type==='contextmenu')this.menu(e.clientX,e.clientY,cells[0]!);
+      const anchor=origin??cells[0]!;
+      this.select(cells,anchor);this.focus(anchor);
+      if(e?.type==='contextmenu')this.menu(e.clientX,e.clientY,anchor);
+    }
+    editLast(){
+      if(this.isReadOnly())return;
+      const last=recentCells.get(this.opts.memoryKey);
+      const cell=(last&&this.cells.find(c=>address(c)===last))||this.cells[0];
+      if(!cell)return;
+      this.select([cell],cell);
+      this.edit(cell);
+      cell.scrollIntoView({block:'nearest',inline:'nearest'});
+    }
+    private edit(cell:Cell,pointer?:MouseEvent){
+      const input=cell.querySelector('textarea')!;
+      input.focus({preventScroll:true});
+      const hit=pointer&&document.caretPositionFromPoint?.(pointer.clientX,pointer.clientY);
+      const offset=hit?.offsetNode===input?hit.offset:input.value.length;
+      input.setSelectionRange(offset,offset);
     }
     private focus(c:Cell){
       c.tabIndex=-1;c.focus({preventScroll:true});
     }
+    updateMarks(keys:string[],styles:Options['styles']){
+      this.opts.styles=styles;
+      const changed=new Set(keys);
+      for(const cell of this.cells){
+        const key=address(cell);
+        if(changed.has(key))paintMarks(cell,styles?.[key]);
+      }
+      if(active===this&&this.anchor)this.toolbar();
+    }
     update(data:Data){
       this.opts.data=data;
-      if(active===this)GridTools.stats(this.selected,data);
+      if(active===this){
+        GridTools.stats(this.selected,data);
+        const fill=bar.querySelector<HTMLElement>('[data-tool=fill]');
+        if(fill)this.reflectPaint(fill,'fill');
+      }
     }
     key(e:KeyboardEvent){
       if(e.target instanceof HTMLSelectElement||e.target instanceof HTMLButtonElement)return;
       const editing=e.target instanceof HTMLTextAreaElement;
       const key=e.key;
+      if(key==='Escape'&&editing&&this.table.contains(e.target)){
+        const cell=e.target.closest<Cell>('[data-address]');
+        if(!cell)return;
+        // Blur commits the edit normally. Keep navigation on this exact cell.
+        this.focus(cell);
+        this.select([cell],cell);
+        return true;
+      }
+      if((e.code==='Space'||key===' ')&&!e.altKey&&!e.metaKey&&e.ctrlKey!==e.shiftKey){
+        const cell=e.target instanceof Element?e.target.closest<Cell>('[data-address]'):null;
+        if(!cell||!this.selected.has(cell))return;
+        if(!e.repeat){
+          if(editing)this.focus(cell);
+          this.axis(e.shiftKey?'row':'col',e.shiftKey?row(cell):col(cell),undefined,cell);
+        }
+        return true;
+      }
       if(e.ctrlKey||e.metaKey){
-        if(editing)return;
+        if(editing||e.shiftKey||e.altKey||e.metaKey)return;
         if(key.toLowerCase()==='a'){this.select(this.cells,this.cells[0]!);return true}
         if(['c','v','x'].includes(key.toLowerCase()))e.stopImmediatePropagation();
         return;
       }
+      if(editing&&key==='Enter'&&e.altKey&&!e.shiftKey&&this.table.contains(e.target)){
+        // Native editing preserves the selection replacement and text undo history.
+        if(!this.isReadOnly())document.execCommand('insertLineBreak');
+        return true;
+      }
       if(!this.anchor||e.altKey)return;
-      if(key==='Delete'&&!editing){if(!this.isReadOnly())this.apply({op:'erase'});return true}
-      if(editing&&key!=='Tab'&&(key!=='Enter'||e.shiftKey))return;
+      if(!editing&&this.selected.size===1&&e.target===this.anchor&&!this.isReadOnly()){
+        if(key==='F2'&&!e.shiftKey){
+          this.edit(this.anchor);
+          return true;
+        }
+        if(key.length===1||key==='Process'||key==='Dead'||e.keyCode===229){
+          // Keep the native default action so typing and IME composition replace
+          // the selection as one undoable edit. Cancelled composition keeps the value.
+          const input=this.anchor.querySelector('textarea')!;
+          input.focus({preventScroll:true});
+          input.select();
+          e.stopImmediatePropagation();
+          return;
+        }
+      }
+      if(key==='Delete'&&!editing){
+        if(!e.shiftKey&&!e.repeat&&!this.isReadOnly())this.apply({op:'erase'});
+        return true;
+      }
+      if(editing&&key!=='Tab'&&key!=='Enter')return;
       if(!['Tab','Enter','ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(key))return;
       const current=this.anchor;
       let next:Cell|undefined;
@@ -246,8 +496,11 @@ namespace TableEditing {
         const y=row(current)+dy,x=col(current)+dx;
         next=this.cells.find(c=>row(c)<=y&&row(c)+c.rowSpan>y&&col(c)<=x&&col(c)+c.colSpan>x);
       }
-      if(!next)next=current;
-      this.select([next],next);this.focus(next);
+      // Blur commits the current edit. Navigation always lands in Selected.
+      next??=current;
+      this.axisStart=undefined;this.partialAxis=false;
+      this.select([next],next);
+      this.focus(next);
       next.scrollIntoView({block:'nearest',inline:'nearest'});
       return true;
     }
@@ -263,25 +516,48 @@ namespace TableEditing {
         const s=values?this.opts.data.display[address(cell)]??raw:raw;
         lines[row(cell)-y]![col(cell)-x]=/[\t\n"\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;
       }
-      const text=lines.map(r=>r.join('\t')).join('\n');
-      return {text,origin:cut||values||!cells.some(c=>c.querySelector('textarea')!.value.startsWith('='))?undefined:[y,x] as [number,number]};
+      let text=lines.map(r=>r.join('\t')).join('\n');
+      let html:string|undefined,token:string|undefined,spans:Spans|undefined;
+      if(!values&&cells.some(merged)){
+        // TSV has no spans. Supply an HTML table for spreadsheets and identify
+        // our own copy without trusting arbitrary HTML from the clipboard.
+        token=crypto.randomUUID();spans={};
+        const rows=lines.map(line=>line.map(()=>'<td></td>'));
+        for(const cell of cells){
+          const i=row(cell)-y,j=col(cell)-x;
+          const raw=cell.querySelector('textarea')!.value;
+          if(merged(cell)){
+            spans[i+':'+j]={rows:cell.rowSpan,cols:cell.colSpan,lengths:this.opts.spans?.[address(cell)]?.lengths};
+            for(let k=i;k<i+cell.rowSpan;k++)rows[k]!.fill('',j,j+cell.colSpan);
+          }
+          const body=raw.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\r?\n/g,'<br>');
+          rows[i]![j]='<td rowspan="'+cell.rowSpan+'" colspan="'+cell.colSpan+'">'+body+'</td>';
+        }
+        html='<table id="adc-'+token+'">'+rows.map(line=>'<tr>'+line.join('')+'</tr>').join('')+'</table>';
+        if(text.endsWith('\n'))text+='""';
+      }
+      return {text,html,token,spans,origin:cut||values||!cells.some(c=>c.querySelector('textarea')!.value.startsWith('='))?undefined:[y,x] as [number,number]};
     }
     copySelection(data:DataTransfer,cut=false){
       if(cut&&this.isReadOnly())return false;
       if(document.activeElement instanceof HTMLTextAreaElement)return false;
       const clip=this.clipboard(cut);
       if(!clip?.text)return false;
-      data.setData('text/plain',clip.text);lastCopy=clip.origin?clip:undefined;
+      data.setData('text/plain',clip.text);
+      if(clip.html)data.setData('text/html',clip.html);
+      lastCopy=clip.origin||clip.spans?{text:clip.text,origin:clip.origin,token:clip.token,spans:clip.spans}:undefined;
       if(cut)this.apply({op:'erase'});
       return true;
     }
-    paste(text:string){
+    paste(text:string,html=''){
       if(!text||this.isReadOnly())return;
       const normalize=(s:string)=>s.replace(/\r\n/g,'\n');
-      const origin=lastCopy&&normalize(lastCopy.text)===normalize(text)?lastCopy.origin:undefined;
-      this.apply({op:'paste',text,origin});
+      const source=lastCopy&&normalize(lastCopy.text)===normalize(text)&&
+        (!lastCopy.token||html.includes('adc-'+lastCopy.token))?lastCopy:undefined;
+      const table=source?.spans?undefined:clipboardTable(text,html);
+      this.apply({op:'paste',text:table?.tsv??text,origin:source?.origin,spans:source?.spans??table?.spans});
     }
-    private menu(x:number,y:number,cell:Cell){
+    private menu(x:number,y:number,cell:Cell,toolbar=false){
       type Items=[string,()=>void][];
       const t=UiI18n.t;
       const keys=[...this.selected].map(address);
@@ -295,11 +571,44 @@ namespace TableEditing {
         const clip=this.clipboard(cut,values);
         if(!clip?.text)return;
         try{
-          await navigator.clipboard.writeText(clip.text);lastCopy=clip.origin?clip:undefined;
+          if(clip.html)await navigator.clipboard.write([new ClipboardItem({
+            'text/plain':new Blob([clip.text],{type:'text/plain'}),
+            'text/html':new Blob([clip.html],{type:'text/html'})
+          })]);
+          else await navigator.clipboard.writeText(clip.text);
+          lastCopy=clip.origin||clip.spans?{text:clip.text,origin:clip.origin,token:clip.token,spans:clip.spans}:undefined;
           if(cut)commit({op:'erase'});
         }catch{this.opts.tip(t('Use the keyboard shortcut to copy cells.'))}
       };
-      const insert=(side:'above'|'below'|'left'|'right')=>this.opts.commit([address(cell)],{op:'insert',side});
+      let quantity:HTMLInputElement|undefined;
+      const tracks=(horizontal:boolean)=>{
+        const start=horizontal?col:row;
+        const end=(c:Cell)=>start(c)+(horizontal?c.colSpan:c.rowSpan);
+        let first=cell,last=cell;
+        const indices=new Set<number>();
+        for(const c of this.selected){
+          if(start(c)<start(first))first=c;
+          if(end(c)>end(last))last=c;
+          for(let n=start(c);n<end(c);n++)indices.add(n);
+        }
+        return {first,last,count:this.selected.size===1?1:indices.size};
+      };
+      const rowRange=tracks(false),colRange=tracks(true);
+      const count=(n:number)=>quantity?.value?quantity.valueAsNumber:n;
+      const insert=(side:'above'|'below'|'left'|'right')=>{
+        const range=side==='left'||side==='right'?colRange:rowRange;
+        const anchor=side==='above'||side==='left'?range.first:range.last;
+        this.opts.commit([address(anchor)],{op:'insert',side,count:count(range.count)});
+      };
+      const labels=()=>{
+        const r=count(rowRange.count),c=count(colRange.count);
+        return [
+          r===1?t('Row Above'):UiI18n.pick(r+' Rows Above','向上插入 '+r+' 行'),
+          r===1?t('Row Below'):UiI18n.pick(r+' Rows Below','向下插入 '+r+' 行'),
+          c===1?t('Column Left'):UiI18n.pick(c+' Columns Left','向左插入 '+c+' 列'),
+          c===1?t('Column Right'):UiI18n.pick(c+' Columns Right','向右插入 '+c+' 列')
+        ];
+      };
       if(this.isReadOnly()){
         this.opts.popup(x,y,[
           [t('Copy'),()=>transfer(false)],
@@ -310,25 +619,47 @@ namespace TableEditing {
         this.opts.place(menu,x,y);
         return;
       }
+      const eng=keys.every(k=>this.opts.styles?.[k]?.engineering);
+      const engLabel=t('Engineering Notation');
+      const moreLabel=t('More');
+      const actions:Items=[[engLabel,()=>commit({op:'style',style:{engineering:!eng}})],
+        [t('Conditional Formatting…'),()=>GridTools.rulePanel(this.opts.styles?.[address(cell)]?.rule,this.opts.show,rule=>commit({op:'rule',rule}))],
+        [t('Copy Values'),()=>transfer(false,true)],[t('Transpose Table'),()=>commit({op:'transpose'})]];
+      const markEngineering=(container:HTMLElement)=>{
+        const toggle=Array.from(container.querySelectorAll('button')).find(b=>b.textContent===engLabel);
+        if(toggle){
+          toggle.setAttribute('role','menuitemcheckbox');
+          toggle.setAttribute('aria-checked',String(eng));
+        }
+      };
+      if(toolbar){
+        this.opts.popup(x,y,actions);
+        const menu=document.getElementById('adcn-context-menu')!;
+        markEngineering(menu);
+        this.opts.place(menu,x,y);
+        return;
+      }
       const main:Items=[];
       const branches=new Map<string,Items>();
       const sub=(title:string,items:Items)=>{branches.set(title,items);main.push([title,()=>{}])};
       main.push([t('Copy'),()=>transfer(false)],[t('Cut'),()=>transfer(true)],[t('Paste'),async()=>{
-        try{this.paste(await navigator.clipboard.readText())}catch{this.opts.tip(t('Use Ctrl+V to paste cells.'))}
+        try{
+          const [item]=await navigator.clipboard.read();
+          if(item?.types.includes('text/plain'))this.paste(await (await item.getType('text/plain')).text(),
+            item.types.includes('text/html')?await (await item.getType('text/html')).text():'');
+        }catch{
+          try{this.paste(await navigator.clipboard.readText())}catch{this.opts.tip(t('Use Ctrl+V to paste cells.'))}
+        }
       }],[t('Select All'),()=>{this.select(this.cells,this.cells[0]!);this.focus(this.cells[0]!)}]);
-      sub(t('Insert'),[[t('Row Above'),()=>insert('above')],[t('Row Below'),()=>insert('below')],
-        [t('Column Left'),()=>insert('left')],[t('Column Right'),()=>insert('right')]]);
+      const sides=['above','below','left','right'] as const;
+      sub(t('Insert'),labels().map((label,i)=>[label,()=>insert(sides[i]!)]));
       sub(t('Delete'),[[t('Clear Contents'),()=>commit({op:'erase'})],[t('Delete Rows'),()=>commit({op:'deleteRows'})],
         [t('Delete Columns'),()=>commit({op:'deleteCols'})]]);
       if(this.canMerge())main.push([t('Merge Cells'),()=>commit({op:'merge'})]);
       if([...this.selected].some(merged))main.push([t('Split Cells'),()=>commit({op:'split'})]);
-      const eng=keys.every(k=>this.opts.styles?.[k]?.engineering);
-      const engLabel=t('Engineering Notation');
-      const moreLabel=t('More');
-      sub(moreLabel,[[engLabel,()=>commit({op:'style',style:{engineering:!eng}})],
-        [t('Conditional Formatting…'),()=>GridTools.rulePanel(this.opts.styles?.[address(cell)]?.rule,this.opts.show,rule=>commit({op:'rule',rule}))],
-        [t('Copy Values'),()=>transfer(false,true)],[t('Transpose Table'),()=>commit({op:'transpose'})],
-        [t('AutoFit Contents'),this.opts.fit],[t('Cell Shading…'),()=>this.palette('fill')],
+      if(this.opts.fit)actions.push([t('AutoFit Contents'),this.opts.fit]);
+      sub(moreLabel,[...actions,
+        [t('Fill…'),()=>this.palette('fill')],
         [t('Automatic Text Color'),()=>commit({op:'resetColor',key:'color'})],[t('No Fill'),()=>commit({op:'resetColor',key:'fill'})]]);
       this.opts.popup(x,y,main);
       const menu=document.getElementById('adcn-context-menu')!;
@@ -341,11 +672,25 @@ namespace TableEditing {
         const items=branches.get(btn.textContent!);
         if(items)this.opts.branch(btn,child=>{
           this.opts.popup(x,y,items,child);
-          const toggle=Array.from(child.querySelectorAll('button')).find(b=>b.textContent===engLabel);
-          if(toggle){
-            toggle.setAttribute('role','menuitemcheckbox');
-            toggle.setAttribute('aria-checked',String(eng));
+          if(items===branches.get(t('Insert'))){
+            const label=document.createElement('label');
+            label.className='insert-count';
+            label.textContent=UiI18n.pick('Count','数量');
+            const field=document.createElement('input');
+            quantity=field;field.type='number';field.min='1';field.step='1';
+            field.placeholder=UiI18n.pick('Auto','自动');
+            const updateCount=()=>{
+              const titles=labels();
+              child.querySelectorAll('button').forEach((button,i)=>{
+                button.disabled=!field.validity.valid;
+                if(!button.disabled)button.textContent=titles[i]!;
+              });
+            };
+            label.onclick=e=>e.stopPropagation();
+            label.append(field);child.prepend(label);
+            field.oninput=updateCount;updateCount();
           }
+          markEngineering(child);
         });
         if(btn.textContent===moreLabel)btn.classList.add('menu-break');
       });
@@ -353,25 +698,38 @@ namespace TableEditing {
     }
     private canMerge(){
       if(this.selected.size<2)return false;
-      let x=Infinity,y=Infinity,u=-1,v=-1;
+      let x=Infinity,y=Infinity,u=-1,v=-1,area=0;
       for(const c of this.selected){
-        if(merged(c))return false;
-        x=Math.min(x,col(c));y=Math.min(y,row(c));u=Math.max(u,col(c));v=Math.max(v,row(c));
+        x=Math.min(x,col(c));y=Math.min(y,row(c));
+        u=Math.max(u,col(c)+c.colSpan);v=Math.max(v,row(c)+c.rowSpan);
+        area+=c.rowSpan*c.colSpan;
       }
-      return (u-x+1)*(v-y+1)===this.selected.size;
+      return (u-x)*(v-y)===area;
     }
     private apply(action:Action){
       if(this.isReadOnly())return;
       this.opts.commit([...this.selected].map(address),action);
     }
     private style(s:Style){this.apply({op:'style',style:s})}
-    private enabled(key:'bold'|'italic'|'underline'|'strike'){
-      return [...this.selected].every(c=>this.opts.styles?.[address(c)]?.[key]??(key==='bold'&&row(c)===-1));
+    private reflectPaint(button:HTMLElement,id:'color'|'fill'){
+      paintState(button,id==='color',[...this.selected].map(cell=>{
+        const k=address(cell);
+        return (id==='fill'?this.opts.data.fills[k]:undefined)??this.opts.styles?.[k]?.[id];
+      }));
     }
-    toggle(key:'bold'|'italic'|'underline'|'strike'){this.style({[key]:!this.enabled(key)})}
+    private markState(key:'bold'|'italic'|'underline'|'strike'){
+      let value:boolean|undefined;
+      for(const c of this.selected){
+        const on=this.opts.styles?.[address(c)]?.[key]??false;
+        if(value!==undefined&&value!==on)return 'mixed';
+        value=on;
+      }
+      return String(!!value);
+    }
+    toggle(key:'bold'|'italic'|'underline'|'strike'){this.style({[key]:this.markState(key)!=='true'})}
     private palette(kind:'fill'|'color'){
       const trigger=bar.querySelector<HTMLElement>('[data-tool="'+kind+'"]')!;
-      this.opts.palette(trigger,kind==='fill'?'background':'color',value=>this.style({[kind]:value}));
+      this.opts.palette(trigger,kind==='fill'?'background':'color',value=>value===null?this.apply({op:'resetColor',key:kind}):this.style({[kind]:value}));
     }
     private toolbar(){
       if(this.isReadOnly()){bar.hidden=true;bar.replaceChildren();return}
@@ -383,19 +741,39 @@ namespace TableEditing {
       };
       const icons:Record<string,string>={
         borders:'M3 3h18v18H3z M12 3v2m0 3v2m0 4v2m0 3v2M3 12h2m3 0h2m4 0h2m3 0h2',
-        fit:'M3 4v16M21 4v16M6 12h12M9 9l-3 3 3 3M15 9l3 3-3 3',
         merge:'M3 7V4h18v3M3 17v3h18v-3M2 12h7m-3-3 3 3-3 3M22 12h-7m3-3-3 3 3 3',
         split:'M12 3v18M9 12H2m3-3-3 3 3 3M15 12h7m-3-3 3 3-3 3',
       };
       const t=UiI18n.t;
       const first=this.opts.styles?.[address(this.anchor!)]??{};
-      const select=(title:string,values:string[],value:string,change:(v:string)=>void,inExtra=false)=>{
-        const s=document.createElement('select');s.title=title;s.setAttribute('aria-label',title);
-        values.forEach(v=>s.add(new Option(t(v),v)));s.value=value;s.onchange=()=>change(s.value);(inExtra?extra:bar).append(s);
-      };
-      const sizes=new Set([...this.selected].map(c=>this.opts.styles?.[address(c)]?.size??13));
-      select(t('Font Size'),GridTools.fontSizes,sizes.size>1?'':GridTools.fontName(first.size??13,13),
-        v=>this.style({size:GridTools.fontPixels(v,13)}));
+      const size=document.createElement('select');
+      size.title=t('Font Size')+' (pt)';
+      size.setAttribute('aria-label',t('Font Size'));
+      for(let pt=6;pt<=24;pt+=2)size.add(new Option(String(pt),String(pt)));
+      // Stored cell sizes use CSS pixels. Keep legacy values visible without rounding.
+      const points=new Set([...this.selected].map(c=>{
+        const px=this.opts.styles?.[address(c)]?.size;
+        return px===undefined?10:px*3/4;
+      }));
+      const value=points.size===1?String(points.values().next().value):'';
+      size.value=value;
+      if(value&&size.selectedIndex<0){
+        const legacy=new Option(value,value);legacy.hidden=true;size.add(legacy);size.value=value;
+      }
+      size.onchange=()=>this.style({size:Number(size.value)*4/3});
+      bar.append(size);
+      const alignments=['left','center','right'] as const;
+      const names={left:t('Left'),center:t('Center'),right:t('Right')};
+      const current=first.align??'left';
+      const align=tool('align','',t('Text Alignment'),()=>{
+        const r=align.getBoundingClientRect();
+        this.opts.popup(r.left,r.bottom+4,alignments.map(value=>[names[value],()=>this.style({align:value})]));
+      });
+      align.title+=' · '+names[current];
+      align.setAttribute('aria-haspopup','menu');
+      const start=current==='right'?10:current==='center'?7:4;
+      align.innerHTML='<svg class="lucide" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4.5h16 M'+start+' 9.5h10 M4 14.5h16 M'+start+' 19.5h10"/></svg>';
+      bar.append(align);
       // Reuse the exact text controls, including SVGs and semantic marks.
       for(const id of ['bold','italic','strike','underline','color','fill'] as const){
         const key=id==='fill'?'background':id;
@@ -405,11 +783,11 @@ namespace TableEditing {
         b.onmousedown=e=>e.preventDefault();
         if(id==='color'||id==='fill'){
           const paint=id==='color'?'color':'background';
-          b.title=t(id==='color'?'Text Color':'Cell Shading')+UiI18n.pick(' · Right-click to choose',' · 右键选色');
-          const values=new Set([...this.selected].map(c=>this.opts.styles?.[address(c)]?.[id]));
-          const active=values.size===1&&!!first[id];
-          b.setAttribute('aria-pressed',values.size>1?'mixed':String(active));
-          b.style.setProperty('--paint',active?first[id]!:this.opts.paints[paint]);
+          const label=t(id==='color'?'Text Color':'Fill');
+          b.setAttribute('aria-label',label);
+          b.title=label+UiI18n.pick(' · Right-click to choose',' · 右键选色');
+          this.reflectPaint(b,id);
+          const active=!!first[id]&&[...this.selected].every(c=>this.opts.styles?.[address(c)]?.[id]===first[id]);
           b.onclick=e=>{
             e.stopPropagation();
             if(active)this.apply({op:'resetColor',key:id});
@@ -418,26 +796,23 @@ namespace TableEditing {
           b.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();this.palette(id)};
         }else{
           b.title=source.title.split(' (')[0]!;
-          b.setAttribute('aria-pressed',String(this.enabled(id)));
+          b.setAttribute('aria-pressed',this.markState(id));
           b.onclick=e=>{e.stopPropagation();this.toggle(id)};
         }
         bar.append(b);
       }
       bar.append(extra);
-      select(t('Text Alignment'),['Left','Center','Right'],({left:'Left',right:'Right',center:'Center'})[first.align??'left'],
-        v=>this.style({align:v.toLowerCase() as Style['align']}),true);
       const framed=[...this.selected].every(cell=>(this.opts.styles?.[address(cell)]?.borders??15)===15);
       const borders=tool('borders','',t('Borders'),()=>this.apply({op:'borders',mode:framed?'none':'all'}));
       borders.setAttribute('aria-pressed',String(framed));
-      const fit=tool('fit',t('AutoFit'),t('AutoFit'),()=>this.opts.fitMenu(fit));
-      fit.setAttribute('aria-haspopup','menu');
-      tool('merge',t('Merge'),t('Merge Cells'),()=>this.apply({op:'merge'})).disabled=!this.canMerge();
-      tool('split',t('Split'),t('Split Cells'),()=>this.apply({op:'split'})).disabled=![...this.selected].some(merged);
-      const splitting=[...this.selected].some(merged);
-      extra.querySelector<HTMLElement>('[data-tool=split]')!.hidden=!splitting;
-      extra.querySelector<HTMLElement>('[data-tool=merge]')!.hidden=splitting;
+      const canMerge=this.canMerge();
+      const splitOnly=this.selected.size===1&&merged(this.selected.values().next().value!);
+      const merge=tool('merge',t('Merge'),t('Merge Cells'),()=>this.apply({op:'merge'}));
+      const split=tool('split',t('Split'),t('Split Cells'),()=>this.apply({op:'split'}));
+      merge.hidden=splitOnly;merge.disabled=!canMerge;
+      split.hidden=!splitOnly;split.disabled=!splitOnly;
       const more=tool('more','',t('Cell Actions'),()=>{
-        const p=more.getBoundingClientRect();this.menu(p.left,p.bottom+4,this.anchor!);
+        const p=more.getBoundingClientRect();this.menu(p.left,p.bottom+4,this.anchor!,true);
       });
       for(const [id,d] of Object.entries(icons)){
         bar.querySelector('[data-tool="'+id+'"]')!.innerHTML='<svg class="lucide" viewBox="0 0 24 24" aria-hidden="true"><path d="'+d+'"/></svg>';
