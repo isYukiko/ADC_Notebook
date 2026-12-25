@@ -6,13 +6,14 @@ const seeds = (process.env.ADC_SEEDS || '73,618,2026').split(',').map(Number);
 const steps = Number(process.env.ADC_STEPS || 60);
 assert.ok(seeds.every(n=>Number.isInteger(n)&&n>0&&n<=0xffffffff));
 assert.ok(Number.isSafeInteger(steps)&&steps>0);
-const suite = process.argv.includes('--viewport')?'viewport':process.env.ADC_SUITE || 'all';
+const operations = process.argv.includes('--operations');
+const suite = operations||process.argv.includes('--viewport')?'viewport':process.env.ADC_SUITE || 'all';
 assert.ok(['all','matrix','random','burst','viewport'].includes(suite));
 
 (async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'adc-p0-'));
  const args=['--library',path.join(dir,'library'),'--user-data-dir='+path.join(dir,'profile')];
- const exe=process.argv.slice(2).find(arg=>arg!=='--viewport');
+ const exe=process.argv.slice(2).find(arg=>arg!=='--viewport'&&arg!=='--operations');
  const app=await _electron.launch({
    ...(exe?{executablePath:path.resolve(exe)}:{executablePath:require('electron')}),
    args:exe?args:[path.resolve('dist/src/shell/main.js'),...args],timeout:20000
@@ -70,8 +71,22 @@ assert.ok(['all','matrix','random','burst','viewport'].includes(suite));
        await p.reload();await tick(500);
      }
    }
+   if(operations){
+     const png=path.join(dir,'fixture.png');
+     const data=await p.evaluate(()=>{
+       const canvas=document.createElement('canvas');
+       canvas.width=80;canvas.height=120;canvas.getContext('2d').fillRect(6,6,60,60);
+       return canvas.toDataURL().split(',')[1];
+     });
+     fs.writeFileSync(png,Buffer.from(data,'base64'));
+     await app.evaluate(({dialog},file)=>{
+       const choose=dialog.showOpenDialog;
+       dialog.showOpenDialog=(win,opts)=>opts?.title==='Insert image'
+         ? Promise.resolve({canceled:false,filePaths:[file]}) : choose(win,opts);
+     },png);
+   }
    if(suite==='viewport')await require('./viewport.cjs')({
-     p,click,tick,press,fixture,run,record:name=>{trace.push(name);checked++}
+     p,click,tick,press,fixture,run,operations,record:name=>{trace.push(name);checked++}
    });
    if(suite==='all'||suite==='matrix'){
      const destructive=['Delete','Backspace','Control+z','Control+y','Control+Alt+k','Control+b',

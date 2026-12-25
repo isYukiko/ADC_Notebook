@@ -1,8 +1,8 @@
 // Only stationary operations belong here. Finish intentional navigation before arming.
 const assert=require('node:assert/strict');
 
-async function measure(p,anchor,action,delay=450){
-  await anchor.evaluate(node=>{
+async function measure(p,anchor,action,delay=450,trackBlockX=false){
+  await anchor.evaluate((node,blockX)=>{
     const pane=document.querySelector('#pane-center');
     const owner=node.closest('[data-block]')||node.closest('[data-section]');
     const id=owner.dataset.block||owner.dataset.section;
@@ -20,7 +20,8 @@ async function measure(p,anchor,action,delay=450){
       const inner=n.closest('.size-viewport');
       if(!base && (r.top>=bounds.bottom||r.bottom<=bounds.top||r.left>=bounds.right||r.right<=bounds.left))
         throw Error('Probe must start on a visible anchor: '+selector);
-      const pos={x:r.left,y:r.top,scrollX:pane.scrollLeft,scrollY:pane.scrollTop,
+      const pos={x:blockX?n.closest('[data-block]').getBoundingClientRect().left:r.left,
+        cellX:r.left,y:r.top,scrollX:pane.scrollLeft,scrollY:pane.scrollTop,
         tableX:inner?.scrollLeft||0,tableY:inner?.scrollTop||0};
       base??=pos;
       last={};
@@ -38,7 +39,7 @@ async function measure(p,anchor,action,delay=450){
       cancelAnimationFrame(raf);sample();delete window.__stopViewportProbe;
       return {id,address,count,missing,peaks,last};
     };
-  });
+  },trackBlockX);
   let report;
   try{
     await action();
@@ -52,7 +53,8 @@ function deviations(result){
   if(result.missing||result.count<3)drift.push(['lost anchor',{frames:result.missing,samples:result.count}]);
   return drift;
 }
-module.exports=async function viewport({p,click,tick,press,fixture,run,record}){
+module.exports=async function viewport({p,click,tick,press,fixture,run,record,operations}){
+  if(operations)return require('./viewport-operations.cjs')({p,click,tick,fixture,run,record,measure,deviations});
   const cell=(r,c=0)=>p.locator('.adcn-table [data-address="'+r+':'+c+'"]').first();
   const center=async n=>{
     await n.evaluate(e=>e.scrollIntoView({block:'center',inline:'center',behavior:'instant'}));
