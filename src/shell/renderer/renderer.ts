@@ -72,7 +72,9 @@
       rawText: string,
     ) => Promise<DesktopCommandResultLike>;
     saveImageAs(doc:string,block?:string):Promise<{outputPath?:string;canceled?:boolean;error?:string}>;
+    copyImage: (doc:string,id:string,preview?:Uint8Array,cropped?:boolean)=>Promise<boolean>;
     readImage: (doc: string, block?: string) => Promise<string | null>;
+    extensionImage: (data:Uint8Array)=>Promise<{format:'png'|'svg';data:Uint8Array}|null>;
     pasteImage: (section:string,index:number,data?:Uint8Array)=>Promise<DesktopCommandResultLike>;
     insertImage: (section: string, index?: number) => Promise<DesktopCommandResultLike>;
     pasteExcelTable: (sectionId: string, rawTsv: string, index?: number, spans?:import('../../contracts').TableBlock['spans']) => Promise<DesktopCommandResultLike>;
@@ -108,6 +110,7 @@
 
   interface DesktopViewStateLike {
     windowed:boolean;
+    renderTokens?:Readonly<Record<string,number>>;
     libraryRoot:string;
     offlineOnly: boolean;
     readOnly: boolean;
@@ -120,7 +123,7 @@
     activeProjectId: string | null;
     dirtyDocuments?:readonly string[];
     activeDocumentId: string | null;
-    files:string[];
+    files:{block:string;kind:string;name:string}[];
     documents: Array<{ createdAt:string;updatedAt:string;starred:boolean;tags:Metadata;count:number;first:string; id: string; name: string; tagColor: string; revision: number }>;
     outline: Array<{
       sectionId: string;
@@ -188,6 +191,7 @@
   }
 
   interface DesktopCommandResultLike {
+    dirtyCells?:string[];
     insertedTags?:string[];
     code?:string;
     ok: boolean;
@@ -231,7 +235,19 @@
   const interaction=new EditorCommands.Interaction(()=>!!currentState?.readOnly||isBrowseMode());
   const isDocReadOnly=()=>interaction.readOnly;
   let extraStatusNote = '';
-  let nextFocusTarget: { draftKey: string; caretOffset: number; reveal?:boolean } | null = null;
+  // Focus belongs to the command that created the field, never to the next unrelated render.
+  type InsertionFocus={draftKey:string;caret:number|'select'};
+  type ActionResult=DesktopCommandResultLike & {cellDelta?:CellDelta;insertionFocus?:InsertionFocus;selectInserted?:string};
+  type InsertOrigin={origin?:EditorPoint;panel?:{index?:number}};
+  function focusResult(result:DesktopCommandResultLike,draftKey:string,caret:InsertionFocus['caret']=0){
+    return {...result,insertionFocus:{draftKey,caret}};
+  }
+  function insertedField(result:DesktopCommandResultLike,section:string,index?:number,selectOnly=false):ActionResult{
+    const block=result.ok&&result.state.sections.find(s=>s.id===section)?.blocks.at(index??-1);
+    if(!block)return result;
+    if(selectOnly)return {...result,selectInserted:block.id};
+    return block.kind==='code'?focusResult(result,'code:'+block.id,block.text.length):focusResult(result,'blk:'+block.id);
+  }
   const pendingDraftFlushes = new Map<string, () => Promise<void>>();
   const activeIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -473,7 +489,7 @@
       if(input&&!input.value.trim()){input.focus();return}
       panel.close();
       void runAction(()=>api.edit({action,id:p.id,name:input?.value}));
-    },'solid');
+    },action==='archive'?'solid danger':'solid');
     input?.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();apply.click()}});
   }
   el('recycle-bin').onclick=async()=>{
@@ -496,7 +512,7 @@
         panel.close();
         void runAction(async()=>{const result=await api.edit({action:'empty'});
           if(result.ok)tip('Moved to the Windows Recycle Bin.');return result});
-      },'solid');
+      },'solid danger');
     }catch{tip('Unable to read the Recycle Bin.')}
   };
   type MenuChoices=Array<[string,()=>void]>;
@@ -529,6 +545,7 @@
     });
   }
   const outlinePane=el('pane-left'),divider=el('outline-resizer');
+  const sidebarScroll=el('sidebar-scroll');
   let widthLibrary:string|undefined;
   function setOutlineWidth(width:number){
     if(width>0)outlinePane.style.setProperty('--outline-width',width+'px');
@@ -595,7 +612,7 @@
   // instead and hit-test the current layout again after each scroll.
   type DropRow={node:HTMLElement;id:string};
   type HeadingDrop={before:string|null;position:'before'|'after';mark:HTMLElement;label:string};
-  type SheetDrag={slot?:{card:HTMLElement;before?:string};ids?:string[];copy?:boolean;headings?:{pane:HTMLElement;items:DropRow[];sections:DesktopViewStateLike['sections']};handle:HTMLElement;pointer:number;kind:'heading'|'block'|'tag';value:string;
+  type SheetDrag={fromContent?:boolean;slot?:InsertionResolver.Drop;headingSlot?:HeadingDrop;ids?:string[];copy?:boolean;headings?:{pane:HTMLElement;items:DropRow[];sections:DesktopViewStateLike['sections']};handle:HTMLElement;pointer:number;kind:'heading'|'block'|'tag';value:string;
     x:number;y:number;shift:boolean;active:boolean;titleAnchor?:Range;titleRange?:Range};
   let drag:SheetDrag|undefined;
   let frame=0,previousTime=0,pauseEdgeUntil=0;
@@ -621,29 +638,31 @@
   function wireSheetDrag(handle:HTMLElement,kind:SheetDrag['kind'],value:string){
     handle.classList.add('sheet-drag');
     handle.ondragstart=e=>e.preventDefault();
-    handle.addEventListener('pointerdown',e=>{
-      if(isBrowseMode()||e.button!==0||!e.isPrimary||drag||(e.target as Element).closest('.adcn-section-num'))return;
-      drag={handle,pointer:e.pointerId,kind,value,x:e.clientX,y:e.clientY,shift:e.shiftKey,active:false};
-      if(kind==='block'){
-        const picked=selectedTags().map(tagId);
-        drag.ids=picked.includes(value)?picked:[value];
-      }
-      drag.copy=e.ctrlKey;
-      if(handle.matches('.adcn-title-preview')&&!e.shiftKey&&!e.ctrlKey){
-        const anchor=document.caretRangeFromPoint(e.clientX,e.clientY);
-        if(anchor&&handle.contains(anchor.startContainer)&&
-           !anchor.startContainer.parentElement?.closest('.adcn-section-num,.katex'))drag.titleAnchor=anchor;
-      }
-      if(!handle.classList.contains('adcn-outline-item'))document.body.classList.add('sheet-holding');
-      handle.setPointerCapture(e.pointerId);
-    });
+    handle.addEventListener('pointerdown',e=>beginSheetDrag(e,handle,kind,value));
     handle.addEventListener('lostpointercapture',e=>{
       if(drag?.handle===handle&&drag.pointer===e.pointerId)finishDrag();
     });
   }
+  function beginSheetDrag(e:PointerEvent,handle:HTMLElement,kind:SheetDrag['kind'],value:string,fromContent=false){
+    if(isBrowseMode()||e.button!==0||!e.isPrimary||drag||(e.target as Element).closest('.adcn-section-num'))return;
+    drag={fromContent,handle,pointer:e.pointerId,kind,value,x:e.clientX,y:e.clientY,shift:e.shiftKey,active:false};
+    if(kind==='block'){
+      const picked=selectedTags().map(tagId);
+      drag.ids=picked.includes(value)?picked:[value];
+    }
+    drag.copy=e.ctrlKey;
+    if(handle.matches('.adcn-title-preview')&&!e.shiftKey&&!e.ctrlKey){
+      const anchor=document.caretRangeFromPoint(e.clientX,e.clientY);
+      if(anchor&&handle.contains(anchor.startContainer)&&
+         !anchor.startContainer.parentElement?.closest('.adcn-section-num,.katex'))drag.titleAnchor=anchor;
+    }
+    if(!handle.classList.contains('adcn-outline-item'))document.body.classList.add('sheet-holding');
+    // Keep clicks on the original preview until the pointer crosses the drag threshold.
+    if(!fromContent)handle.setPointerCapture(e.pointerId);
+  }
   function scrollPane(d:SheetDrag){
-    const left=el('pane-left'),bounds=left.getBoundingClientRect();
-    if(!left.hidden&&d.x>=bounds.left&&d.x<bounds.right)return left;
+    const bounds=outlinePane.getBoundingClientRect();
+    if(!outlinePane.hidden&&d.x>=bounds.left&&d.x<bounds.right)return sidebarScroll;
     return el('pane-center');
   }
   function clearMark(){
@@ -663,25 +682,13 @@
     const box=sheet.getBoundingClientRect();
     return left+Number(left+1<papers.length&&x>box.left+box.width/2);
   }
-  function blockSlot(card:HTMLElement,x:number,y:number){
-    const rows=Array.from(card.querySelectorAll<HTMLElement>('.adcn-block-item:not([hidden])'));
-    return EditorCommands.dropSlot(rows,pageAt(x,y),y,row=>{
-      const rect=row.getBoundingClientRect();
-      return {page:spread?Number(row.dataset.page):0,middle:rect.top+rect.height/2};
-    });
-  }
-  function dropBefore(card:HTMLElement,x:number,y:number){
-    // Folded rows have no geometry. Use the same gap as a selected heading.
-    if(card.classList.contains('closed'))return insertionPoint(card.dataset.section)?.section?.blocks[0]?.id;
-    return blockSlot(card,x,y).before?.dataset.block;
-  }
   function outlineTarget(d:SheetDrag){
     const row=document.elementFromPoint(d.x,d.y)?.closest('.outline-row');
     return row?.querySelector<HTMLElement>('.adcn-outline-item');
   }
   function hit(d:SheetDrag){
     const pane=scrollPane(d);
-    if(pane===el('pane-left')){
+    if(pane===sidebarScroll){
       const id=outlineTarget(d)?.dataset.section;
       return id?docView?.querySelector<HTMLElement>('.adcn-section-card[data-section="'+CSS.escape(id)+'"]'):null;
     }
@@ -693,20 +700,23 @@
     // The selection bar travels outside the card. Project gutter and gap hits onto the page.
     const page=pageAt(d.x,d.y);
     const cards=Array.from(pane.querySelectorAll<HTMLElement>('.adcn-section-card:not([hidden])'));
-    let nearest:HTMLElement|undefined,distance=Infinity;
+    let preceding:HTMLElement|undefined;
     for(const card of cards){
       const nodes=spread?[card,...card.querySelectorAll<HTMLElement>('.adcn-block-item:not([hidden])')]:[card];
       for(const n of nodes){
         if(spread&&Number(n.dataset.page)!==page)continue;
-        const box=n.getBoundingClientRect(),gap=Math.max(box.top-d.y,d.y-box.bottom,0);
-        if(gap<distance){nearest=card;distance=gap}
-        if(!distance)return nearest;
+        // The entire gap above a heading belongs to the preceding visible
+        // section. A nearest-edge test sends the lower half below the heading.
+        const box=n.getBoundingClientRect();
+        if(d.y<box.top)return preceding??card;
+        if(d.y<=box.bottom)return card;
+        preceding=card;
       }
     }
-    return nearest;
+    return preceding;
   }
   function headingDrop(d:SheetDrag):HeadingDrop|undefined{
-    const pane=scrollPane(d),outline=pane===el('pane-left');
+    const pane=scrollPane(d),outline=pane===sidebarScroll;
     const hitNode=document.elementFromPoint(d.x,d.y);
     if(!hitNode||!pane.contains(hitNode)||hitNode.closest('.tit')||
        (outline&&el('outline-list').hidden))return;
@@ -728,22 +738,15 @@
       return;
     }
     const paged=spread&&!outline,page=paged?pageAt(d.x,d.y):0;
-    const slot=EditorCommands.dropSlot(items,page,d.y,({node})=>{
-      const title=node.classList.contains('adcn-section-card')?
-        node.querySelector<HTMLElement>('.adcn-title-preview')!:node;
-      const box=(title.offsetHeight?title:node).getBoundingClientRect();
-      return {page:paged?Number(node.dataset.page):0,middle:box.top+box.height/2};
-    });
-    const next=slot.before,mark=(next??slot.after!).node;
-    return {before:next?.id??null,position:next?'before':'after',mark,
+    return {...InsertionResolver.heading(items,page,d.y,paged),
       label:folded.has(d.value)?pick('Move section and contents','移动章节及内容'):pick('Move heading only','仅移动标题')};
   }
   const headingLevel=(tag:string)=>/^sec-h[1-4]$/.test(tag)?Number(tag.at(-1)) as 1|2|3|4:undefined;
   const insertingHeading=(d:SheetDrag)=>d.kind==='tag'&&headingLevel(d.value)!==undefined;
   function paintDrag(d:SheetDrag){
-    clearMark();d.slot=undefined;
+    clearMark();d.slot=undefined;d.headingSlot=undefined;
     if(d.kind==='heading'||insertingHeading(d)){
-      const drop=headingDrop(d);
+      const drop=d.headingSlot=headingDrop(d);
       const label=drop?.label??pick('Move heading','移动标题');
       dragLabel(insertingHeading(d)?'H'+headingLevel(d.value):d.copy?pick(label.replace('Move','Copy'),label.replace('移动','复制')):label);
       if(drop){
@@ -757,15 +760,12 @@
       dragLabel(pick((d.copy?'Copy ':'Move ')+(count===1?'block':count+' blocks'),(d.copy?'复制 ':'移动 ')+count+' 个块'));
     }
     const target=hit(d);
-    if(!target)return;
-    const outline=outlineTarget(d);
-    if(outline){marked=outline;marked.dataset.drop='after';return}
-    if(target instanceof HTMLElement&&target.classList.contains('empty-sheet')){marked=target;marked.dataset.drop='after';return}
-    const card=target.closest<HTMLElement>('.adcn-section-card')!;
-    const {before:next,after}=blockSlot(card,d.x,d.y);
-    if(next||after)d.slot={card,before:next?.dataset.block};
-    marked=next??after??card;
-    marked.dataset.drop=next?'before':'after';
+    if(!target||!currentState?.activeDocumentId)return;
+    const slot=d.slot=InsertionResolver.content(target,outlineTarget(d),currentState.sections,
+      currentState.activeDocumentId,pageAt(d.x,d.y),d.y,spread);
+    if(!slot)return;
+    marked=slot.mark;
+    marked.dataset.drop=slot.position;
   }
   function followDrag(now:number){
     const d=drag;
@@ -820,6 +820,10 @@
         }
       }
       d.titleRange=undefined;CSS.highlights.delete('heading-selection');
+      if(d.fromContent){
+        if(!d.handle.isConnected||interaction.mode!=='Selected'||!interaction.ids.has(d.value)){finishDrag();return}
+        d.handle.setPointerCapture(d.pointer);
+      }
       d.active=true;previousTime=performance.now();pauseEdgeUntil=0;
       document.body.classList.add('sheet-dragging');
       if(d.kind==='heading'||insertingHeading(d))document.body.classList.add('moving-heading');
@@ -849,7 +853,10 @@
   window.addEventListener('pointerup',e=>{
     const d=drag;
     if(!d||d.pointer!==e.pointerId)return;
-    d.x=e.clientX;d.y=e.clientY;
+    // Pointer-up may be the first event at the final coordinate.
+    if(d.active&&!d.titleRange&&(d.x!==e.clientX||d.y!==e.clientY||d.shift!==e.shiftKey)){
+      d.x=e.clientX;d.y=e.clientY;d.shift=e.shiftKey;paintDrag(d);
+    }
     if(d.titleRange){
       const range=d.titleRange;
       const input=d.handle.closest('section')!.querySelector<HTMLInputElement>('.adcn-title-input')!;
@@ -861,26 +868,27 @@
     }
     if(d.kind==='heading'||insertingHeading(d)){
       d.shift=e.shiftKey;
-      const drop=d.active?headingDrop(d):undefined;
+      const drop=d.active?d.headingSlot:undefined;
       finishDrag();
-      if(drop){
+      if(drop?.mark.isConnected){
         if(insertingHeading(d))insertHeading(headingLevel(d.value)!,drop.before);
         else void moveHeading(d.value,drop,e.ctrlKey);
       }
       return;
     }
-    const target=d.active?hit(d):null;
+    const slot=d.active?d.slot:undefined;
     finishDrag();
-    if(!target)return;
+    if(!slot?.target.isConnected||!slot.mark.isConnected)return;
+    const {target,gap,before}=slot;
     if(target.classList.contains('empty-sheet')){addTag(d.value,null,null,0);return}
     const destination=target.closest<HTMLElement>('.adcn-section-card')!;
-    const append=!!outlineTarget(d);
+    if(gap){
+      if(d.kind==='block')void dropBlocks(d.ids??[d.value],gap.section,null,e.ctrlKey);
+      else addTag(d.value,gap.section,null,gap.index);
+      return;
+    }
     const dataTransfer=new DataTransfer();
     if(d.ids)dataTransfer.setData('application/x-adc-selection',JSON.stringify(d.ids));
-    // DragEvent truncates fractional clientY. Commit the gap shown by the
-    // guide, including at half-pixel midpoints and non-integral page zoom.
-    const before=append?undefined:d.slot?.card===destination?d.slot.before:
-      dropBefore(destination,d.x,d.y);
     // Table insertion reveals its section only after the picker commits.
     if(!(d.kind==='tag'&&d.value==='tag-table')&&folded.delete(destination.dataset.section!))applyFold();
     if(before)dataTransfer.setData('application/x-adc-before',before);
@@ -915,19 +923,35 @@
     });
     if(doc!==currentState?.activeDocumentId||interaction.section!==source)return;
     const card=docView?.querySelector<HTMLElement>('[data-section="'+CSS.escape(source)+'"]');
-    card?.querySelector('.adcn-title-preview')?.scrollIntoView({block:'nearest'});
+    ViewportController.reveal(card?.querySelector('.adcn-title-preview'));
     el('outline-list').querySelector('[data-section="'+CSS.escape(source)+'"]')?.scrollIntoView({block:'nearest'});
   }
-  function updateCount(){
+  const wordCounts=new WeakMap<HTMLElement,number>();
+  function words(text:string){
+    return text.match(/\p{Script=Han}|(?:(?!\p{Script=Han})[\p{L}\p{N}_])+/gu)?.length??0;
+  }
+  function updateCount(reuse=false){
     const counter=document.getElementById('word-count');
     if(!counter)return;
-    const text=Array.from(document.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>(
-      '#doc-view .adcn-title-input,#doc-view textarea,#doc-view .adcn-table-cell-input,#doc-view .table-header-input')).map(field=>field.value);
-    for(const sec of currentState?.sections??[])for(const b of sec.blocks){
-      if(b.record||b.kind==='math')text.push(b.text);
-
+    let count=0;
+    for(const card of documentCards.values()){
+      let n=reuse?wordCounts.get(card):undefined;
+      if(n===undefined){
+        n=words(card.querySelector<HTMLInputElement>('.adcn-title-input')?.value??'');
+        wordCounts.set(card,n);
+      }
+      count+=n;
     }
-    const count=text.join(' ').match(/\p{Script=Han}|(?:(?!\p{Script=Han})[\p{L}\p{N}_])+/gu)?.length??0;
+    for(const node of documentBlocks.values()){
+      let n=reuse?wordCounts.get(node):undefined;
+      if(n===undefined){
+        const b=renderedBlocks.get(node);
+        n=b&&(b.record||b.kind==='math')?words(b.text):0;
+        for(const field of node.querySelectorAll('textarea'))n+=words(field.value);
+        wordCounts.set(node,n);
+      }
+      count+=n;
+    }
     counter.textContent=pick(count.toLocaleString('en-US')+(count===1?' word':' words'),count.toLocaleString('zh-CN')+' 字');
   }
   let countTimer=0;
@@ -963,32 +987,10 @@
     }
   }
   // Session-only navigation state belongs to an open tab, never to an edit transaction.
-  type ViewAnchor={block?:string;section?:string;offset:number};
-  // Virtualized rows can change height when a tab is remounted. Track a visible
-  // row, without measuring the entire document or retaining detached elements.
-  function viewAnchor(pane:HTMLElement):ViewAnchor|undefined{
-    if(!pane.scrollTop||pane.hidden)return;
-    const box=pane.getBoundingClientRect();
-    for(const dy of [12,36,72,128,200])for(const ratio of spread?[0.25,0.75]:[0.5]){
-      const x=box.left+pane.clientWidth*ratio;
-      if(dy>=pane.clientHeight)break;
-      const row=document.elementFromPoint(x,box.top+dy)?.closest<HTMLElement>('.adcn-block-item,.adcn-section-head');
-      if(!row||!pane.contains(row))continue;
-      return {block:row.dataset.block,section:row.closest<HTMLElement>('.adcn-section-card')?.dataset.section,
-        offset:row.getBoundingClientRect().top-box.top};
-    }
-  }
+  type ViewAnchor=ViewportController.ViewAnchor;
   function restoreTabView(pane:HTMLElement,view:TabView){
-    pane.scrollLeft=view.left;
-    el('pane-left').scrollTop=view.outline;
-    const anchor=view.anchor;
-    const row=anchor?.block?pane.querySelector<HTMLElement>('[data-block="'+CSS.escape(anchor.block)+'"]'):
-      anchor?.section?pane.querySelector<HTMLElement>('.adcn-section-card[data-section="'+CSS.escape(anchor.section)+'"] .adcn-section-head'):null;
-    if(!anchor||!row||row.closest('[hidden]')){pane.scrollTop=view.top;return}
-    anchorJump(()=>row.isConnected&&pane.contains(row)&&!row.closest('[hidden]'),()=>{
-      const delta=row.getBoundingClientRect().top-pane.getBoundingClientRect().top-anchor.offset;
-      if(Math.abs(delta)>0.5)pane.scrollTop+=delta;
-    });
+    sidebarScroll.scrollTop=view.outline;
+    ViewportController.preserve(pane,view);
   }
   type TabView={anchor?:ViewAnchor;outline:number;point?:EditorPoint;browsing?:EditorPoint;top:number;left:number;folds:string[];filters:string[]};
   let tabOrigin:EditorPoint|undefined;
@@ -1031,6 +1033,8 @@
     trigger.dataset.sortMode=mode;
     trigger.innerHTML='<svg viewBox="0 0 32 18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+sortPaths[mode]+'"/></svg>';
   }
+  let navigationKey='';
+  const outlineRows=new Map<string,{row:HTMLElement;key:string}>();
   function renderNavigation(s:DesktopViewStateLike,home:boolean,retain=false){
     const active=s.documents.find(d=>d.id===s.activeDocumentId);
     el('adcn').toggleAttribute('data-home',home);
@@ -1040,6 +1044,19 @@
     el('new-project').hidden=el('open-project').hidden=!home;el('project-home').hidden=home;
     el('project-home').querySelector('span')!.textContent=s.statusBar.projectName;
     el('total').textContent=String(s.projects.length);
+    const tabs=projectOpenTabs(s.activeProjectId);
+    if(!home&&active)tabs.add(active.id);
+    // The tab callbacks depend on order, label, properties and open state, not content revisions.
+    const key=home?'':JSON.stringify([UiI18n.isZh(),s.activeProjectId,s.activeDocumentId,s.readOnly,
+      s.statusBar.projectName,stored('doc-sort','manual'),s.documents.map(d=>[
+        d.id,d.name,d.starred,d.tags,tabs.has(d.id),d!==active&&s.dirtyDocuments?.includes(d.id)
+      ])]);
+    if(retain&&key===navigationKey){
+      docView!.querySelectorAll('.image-slot,.empty-sheet').forEach(n=>n.remove());
+      renderDocumentOutline(s);
+      return;
+    }
+    navigationKey=key;
     el('project-list').replaceChildren();el('doc-tag-list').replaceChildren();
     const sort=stored<keyof typeof sortPaths>('sort','manual');
     const trigger=el('project-sort');
@@ -1076,7 +1093,7 @@
         showPanel('Remove unavailable location',pick('<p>Remove this link from Home? No files will be deleted.</p>','<p>从首页移除此位置记录？不会删除任何文件。</p>')+'<p>'+esc(path)+'</p>');
         button(panelActions(),t('Remove link'),()=>{
           panel.close();void runAction(()=>api.edit({action:'forgetLocation',folder:path}));
-        },'solid');
+        },'solid danger');
       },'outline');
     }
     if(!offline.hidden)button(offline,t('Retry'),()=>void runAction(()=>api.reopenLibrary()),'outline');
@@ -1362,7 +1379,7 @@
                 '<p>Move <b>'+count+' documents</b> to the Recycle Bin? You can restore them from this project.</p>',
                 '<p>将选中的 <b>'+count+' 个文档</b>移至回收站？之后仍可在本项目中恢复。</p>',
               ));
-              button(panelActions(),t('Move to Recycle Bin'),()=>{panel.close();runBatch('delete')},'solid');
+              button(panelActions(),t('Move to Recycle Bin'),()=>{panel.close();runBatch('delete')},'solid danger');
             }],
           ]);
           return;
@@ -1388,7 +1405,7 @@
             '<p>Move <b>'+esc(d.name)+'</b> to the Recycle Bin? You can restore it from this project.</p>',
             '<p>将 <b>'+esc(d.name)+'</b> 移至回收站？之后仍可在本项目中恢复。</p>',
           ));
-          button(panelActions(),t('Move to Recycle Bin'),()=>{panel.close();update('delete')},'solid');
+          button(panelActions(),t('Move to Recycle Bin'),()=>{panel.close();update('delete')},'solid danger');
         }]]);
       };
       target.draggable=true;
@@ -1415,12 +1432,33 @@
         void runAction(()=>api.reorderDocuments(order));
       };
     });
-    outlineCaptions.clear();
-    outlineList!.replaceChildren();
+    renderDocumentOutline(s);
+  }
+  function renderDocumentOutline(s:DesktopViewStateLike){
+    const live=new Set<string>();
+    let cursor=outlineList!.firstElementChild;
+
     for(const [index,item] of s.outline.entries()){
+      const id=item.sectionId;
+      live.add(id);
+      const expandable=(s.outline[index+1]?.level??0)>item.level;
+      const tone=tagTone('sec-h'+item.level,tones[item.level-1]!);
+      const key=JSON.stringify([item.level,item.number,item.titleHtml,tone,UiI18n.isZh()]);
+      const prior=outlineRows.get(id);
+      if(prior?.key===key){
+        const control=prior.row.querySelector('.outline-fold');
+        if(expandable&&!control)button(prior.row,'',()=>toggleFold(id),'outline-fold');
+        if(!expandable)control?.remove();
+        if(prior.row!==cursor)outlineList!.insertBefore(prior.row,cursor);
+        cursor=prior.row.nextElementSibling;
+        continue;
+      }
       const row=document.createElement('div');
       row.className='outline-row';
-      outlineList!.append(row);
+      outlineList!.insertBefore(row,cursor);
+      if(prior?.row===cursor)cursor=cursor.nextElementSibling;
+      prior?.row.remove();
+      outlineRows.set(id,{row,key});
       const b=button(row, '<span>'+item.number+'</span><span class="outline-caption">'+item.titleHtml+'</span>',()=>{
         jumpToSection(item.sectionId);
       },'tree adcn-outline-item'+(item.sectionId===interaction.section?' sel':''));
@@ -1440,39 +1478,81 @@
       wireHeading(b,item.sectionId);
       b.dataset.level=String(item.level);
       b.title=t('Click to jump to section. Drag to move. Collapse first to include contents.');
-      if((s.outline[index+1]?.level??0)>item.level)
-        button(row,'',()=>toggleFold(item.sectionId),'outline-fold');
+      if(expandable)button(row,'',()=>toggleFold(id),'outline-fold');
       b.dataset.a='goto';b.dataset.section=item.sectionId;
       row.style.marginLeft=(item.level-1)*13+'px';
       outlineCaptions.set(item.sectionId,b.querySelector<HTMLElement>('.outline-caption')!);
-      b.style.setProperty('--tone',tagTone('sec-h'+item.level,tones[item.level-1]!));
+      b.style.setProperty('--tone',tone);
     }
-    el('files-list').textContent=s.files.join('\n')||t('No files linked');
+    for(const [id,entry] of outlineRows)if(!live.has(id)){
+      entry.row.remove();outlineRows.delete(id);outlineCaptions.delete(id);
+    }
+    if(!el('files-list').hidden)renderFiles(s);
+  }
+  const fileRows=new Map<string,HTMLButtonElement>();
+  function renderFiles(s:DesktopViewStateLike){
+    const list=el('files-list');
+    const live=new Set<string>();
+    let cursor=list.firstElementChild;
+    for(const file of s.files){
+      const id=file.block;
+      live.add(id);
+      let row=fileRows.get(id);
+      if(!row){
+        row=button(list,'',()=>jumpToFile(id),'tree file-entry');
+        row.dataset.a='goto-file';
+        fileRows.set(id,row);
+      }
+      if(row.textContent!==file.name)row.textContent=row.title=file.name;
+      if(row.dataset.kind!==file.kind){
+        row.dataset.kind=file.kind;
+        row.style.setProperty('--tone',tagTone('tag-'+file.kind,tags['tag-'+file.kind]?.[2]??'#347ac1'));
+      }
+      if(row!==cursor)list.insertBefore(row,cursor);
+      cursor=row.nextElementSibling;
+    }
+    for(const [id,row] of fileRows)if(!live.has(id)){row.remove();fileRows.delete(id)}
+    filterFiles();
+  }
+  function filterFiles(){
+    const list=el('files-list');
+    if(list.hidden)return;
+    let visible=false;
+    for(const row of fileRows.values()){
+      const hide=tagFilter.size>0&&!tagFilter.has(row.dataset.kind!);
+      if(row.hidden!==hide)row.hidden=hide;
+      if(!hide)visible=true;
+    }
+    let empty=list.querySelector<HTMLElement>('.files-empty');
+    if(visible){empty?.remove();return}
+    if(!empty){empty=document.createElement('div');empty.className='files-empty';list.append(empty)}
+    const message=fileRows.size?pick('No matching files','没有匹配的文件'):t('No files linked');
+    if(empty.textContent!==message)empty.textContent=message;
+  }
+  function jumpToFile(id:string){
+    const node=documentBlocks.get(id);
+    const card=node?.closest<HTMLElement>('.adcn-section-card');
+    if(!node||!card||fileRows.get(id)?.hidden)return;
+    if(TableEditing.selection())TableEditing.clear();
+    if(node.closest('[hidden]'))expandPath(card,true);
+    fileRows.get(id)?.blur();
+    pickTag(node,card.dataset.section!,id);
+    jumpTo(node,'center');
+  }
+  function syncFileSelection(){
+    if(el('files-list').hidden)return;
+    for(const [id,row] of fileRows){
+      const selected=interaction.ids.has(id);
+      if(row.classList.contains('sel')!==selected)row.classList.toggle('sel',selected);
+      if(row.getAttribute('aria-pressed')!==String(selected))row.setAttribute('aria-pressed',String(selected));
+    }
   }
   // A long smooth scroll crosses hundreds of unmeasured rows. Jump directly
   // and anchor the destination while nearby equations and text acquire size.
-  let jumpFrame=0;
-  function cancelJump(){cancelAnimationFrame(jumpFrame);jumpFrame=0}
+  const {anchorJump,cancelJump}=ViewportController;
   for(const type of ['wheel','pointerdown','keydown'])window.addEventListener(type,cancelJump,{capture:true,passive:true});
   function jumpTo(target:HTMLElement,block:'start'|'center'){
-    cancelJump();
-    if(!docView?.classList.contains('large-doc')||spread){
-      target.scrollIntoView({block,behavior:'smooth'});
-      return;
-    }
-    anchorJump(()=>target.isConnected&&!target.closest('[hidden]'),()=>{
-      target.scrollIntoView({block,behavior:'instant',inline:'nearest'});
-    });
-  }
-  function anchorJump(valid:()=>boolean,place:()=>void){
-    cancelJump();
-    const deadline=performance.now()+350;
-    const align=()=>{
-      if(!valid())return;
-      place();
-      if(performance.now()<deadline)jumpFrame=requestAnimationFrame(align);
-    };
-    align();
+    ViewportController.navigate(target,block,!!docView?.classList.contains('large-doc')&&!spread);
   }
   function jumpToSection(id:string){
     const card=Array.from(document.querySelectorAll<HTMLElement>('.adcn-section-card')).find(c=>c.dataset.section===id);
@@ -1715,6 +1795,8 @@
   }
   function applyFold(){
     const matches=matchingSections();
+    filterFiles();
+    lastFilter=!!matches||!!folded.size;
     function visibleRows(selector:string,visit:(node:HTMLElement,closed:boolean)=>void){
       let depth=4;
       document.querySelectorAll<HTMLElement>(selector).forEach(node=>{
@@ -2053,12 +2135,6 @@
     if(!specs.length)spec.options[0]!.text='Add a Spec Tag first';
   }
 
-  function alignmentIcon(pos:Alignment){
-        const start=pos==='left'?3:pos==='right'?11:7;
-        const svg='<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">'+
-          '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M3 5h18 M'+start+' 10h10 M3 15h18 M'+start+' 20h10"/></svg>';
-    return svg;
-  }
   function imageDimensions<T extends {widthPx:number;heightPx:number;lockAspect:boolean}>(image:HTMLImageElement|null,base:T,w:number,h:number,axis:'width'|'height'|'both'):T{
       if(base.lockAspect){
         const ratio=image?.naturalWidth&&image.naturalHeight?image.naturalWidth/image.naturalHeight:base.widthPx/base.heightPx;
@@ -2082,7 +2158,7 @@
       changed();
       frame.dataset.align=item.alignment??'center';
       img.style.width=size.widthPx+'px';img.style.aspectRatio=size.widthPx+' / '+size.heightPx;
-      for(const b of Array.from(align.querySelectorAll('button')))b.setAttribute('aria-pressed',String(b.dataset.align===frame.dataset.align));
+      TableEditing.showAlignment(alignButton,frame.dataset.align,true);
     }
     function checkpoint(){
       remember(EditorCommands.swap(()=>({size:item.size,alignment:item.alignment}),
@@ -2092,11 +2168,10 @@
       item.size=imageDimensions(img,base(),w,h,axis);
       repaint();
     }
-    for(const pos of ['left','center','right'] as const){
-      const title=t(pos==='center'?'Center':'Align '+pos);
-      const btn=button(align,alignmentIcon(pos),()=>{checkpoint();item.alignment=pos;repaint()},'',title);
-      btn.dataset.align=pos;btn.setAttribute('aria-label',title);
-    }
+    const alignButton=button(align,'',()=>{
+      checkpoint();item.alignment=TableEditing.nextAlignment(item.alignment??'center');repaint();
+    });
+    alignButton.onmousedown=e=>e.preventDefault();
     function number(axis:'width'|'height'){
       const label=document.createElement('label');label.textContent=t(axis==='width'?'Width':'Height')+' (px)';
       const input=document.createElement('input');input.type='number';input.min='1';input.max='32768';input.required=true;
@@ -2289,13 +2364,15 @@
     const {remember}=history;
     function replay(direction:EditorCommands.Direction){
       if(host.inert)return;
-      resetImage();
       if(!history.replay(direction))return;
+      // Image history repaints the live size and alignment controls. Dispose
+      // them only if the selected screenshot no longer belongs to this field.
+      if(closeImage&&!parts.single?.querySelector('.shot-selected'))resetImage();
       const status=host.parentElement?.querySelector('.sim-save-one');
       if(status)status.textContent='Save Tag';
       if([...parts.ids].some(n=>!host.contains(n)||n.hidden))clearPart();
       applyFolds();syncRemovals();syncSelection();
-      if(parts.single&&!parts.single.contains(document.activeElement)&&!host.parentElement?.querySelector('.sim-settings :focus'))focusPart(parts.single);
+      if(!closeImage&&parts.single&&!parts.single.contains(document.activeElement)&&!host.parentElement?.querySelector('.sim-settings :focus'))focusPart(parts.single);
     }
     function rememberPosition(node:HTMLElement){
       remember(EditorCommands.swap(()=>({parent:node.parentElement,next:node.nextSibling}),
@@ -2999,12 +3076,13 @@
         {
           control.onpaste=e=>{
             if(wrap.dataset.allowImages!=='true')return;
-            const file=Array.from(e.clipboardData?.files??[]).find(f=>f.type==='image/png');
+            const file=Array.from(e.clipboardData?.files??[]).find(f=>f.type==='image/png'||f.type==='image/jpeg'||f.type==='image/svg+xml');
             if(!file)return;
             e.preventDefault();
-            const task=file.arrayBuffer().then(bytes=>{
-              const item={key:name,source:new Uint8Array(bytes)};
-              items.push(item);const frame=preview(item,file);
+            const task=extensionScreenshot(file).then(source=>{
+              if(!wrap.isConnected)return;
+              const item={key:name,source};
+              items.push(item);const frame=preview(item,new Blob([new Uint8Array(source)],{type:'image/png'}));
               remember(()=>{items.splice(items.indexOf(item),1);frame.remove();select(wrap)},
                 ()=>{items.push(item);wrap.append(frame);select(wrap)});
             }).catch(()=>tip('Could not read the screenshot.'));
@@ -3015,7 +3093,7 @@
         if(!value&&!items.length){wrap.remove();return}
         const text=document.createElement('div');text.textContent=value;wrap.append(text);
       }
-      function preview(item:typeof items[number],file?:File){
+      function preview(item:typeof items[number],file?:Blob){
         const frame=document.createElement('div');frame.className='sim-shot';wrap.append(frame);
         frame.dataset.align=item.alignment??'center';
         const holder=document.createElement('div');frame.append(holder);
@@ -3029,6 +3107,7 @@
           e.stopPropagation();
           const img=holder.querySelector('img');
           if(!img||e.target!==img)return;
+          focusPart(wrap,false);
           select(wrap);
           const tools=details.querySelector<HTMLElement>('.sim-settings')!;
           closeImage=imageControls(tools,frame,img,item,remember,syncActions);
@@ -3187,10 +3266,16 @@
     details.append(form);
     const gate=EditorCommands.saveGate();
     let origin=panelReturn;
-    function recordTransition(state:DesktopViewStateLike,id:string){
-      const point=tagPoint(state,id);
-      if(rememberBefore(origin,state))rememberAfter(state,point);
-      origin=point;
+    function commitRecordView(result:ActionResult,updated:ViewBlock|undefined,close:boolean){
+      const after=updated&&type==='sim'?tagPoint(result.state,updated.id):undefined;
+      if(!commitEdit(result,after?origin:undefined,{
+        prepare:()=>{
+          if(!block)revealInsertion(result.state,section);
+          if(close)panel.close();
+        },after
+      },origin?.doc))return false;
+      if(after)origin=after;
+      return true;
     }
     async function writeRecord<T>(commit:()=>Promise<T>){
       return gate.run(async()=>{
@@ -3208,9 +3293,7 @@
         if(!result.ok){tip(result.message??'Could not save tag.');return}
         const blocks=result.state.sections.find(x=>x.id===section)?.blocks;
         const updated=blocks?.find(x=>block?x.id===block.id:!before.has(x.id)&&x.record?.type==='sim');
-        if(updated)recordTransition(result.state,updated.id);
-        if(!block)revealInsertion(result.state,section);
-        renderState(result.state);
+        if(!commitRecordView(result,updated,false))return;
         if(!updated?.record){tip('Reopen Simulation to continue editing.');panel.close();return}
         block=updated;
         return updated.record;
@@ -3276,12 +3359,7 @@
       if(result.code==='CANCELED')return;
       if(!result.ok){tip(result.message??'Check input.');return}
       const updated=block??result.state.sections.find(s=>s.id===section)?.blocks.at(index??-1);
-      if(type==='sim'&&updated)recordTransition(result.state,updated.id);
-      if(!block){
-        revealInsertion(result.state,section);
-        if(type==='sim')block=updated;
-      }
-      panel.close();renderState(result.state);
+      if(commitRecordView(result,updated,true)&&!block&&type==='sim')block=updated;
     };
     const save=(browse=false)=>writeRecord(()=>commitRecord(browse));
     if(editor){
@@ -3329,7 +3407,7 @@
     form.onsubmit=e=>{e.preventDefault();void save()};
     if(type!=='sim')form.querySelector<HTMLElement>('input,textarea')?.focus();
   }
-  function recordView(box:HTMLElement,section:string,b:ViewBlock,documentId:string){
+  function recordView(box:HTMLElement,owner:()=>string,b:ViewBlock,documentId:string){
     const input=b.record!;
     const {type,fields}=input;
     box.classList.add('ic-record');
@@ -3340,9 +3418,9 @@
     title.title=pick('Double-click to edit','双击编辑');
     box.ondblclick=e=>{
       if(isBrowseMode()||(e.target as Element).closest('button'))return;
-      if(!interaction.ids.has(b.id))pickTag(box,section,b.id);
+      if(!interaction.ids.has(b.id))pickTag(box,owner(),b.id);
       const key=(e.target as Element).closest<HTMLElement>('.sim-field')?.dataset.field;
-      recordForm(section,input,undefined,b);
+      recordForm(owner(),input,undefined,b);
       if(key){
         const tag=details.querySelector<HTMLElement>('.sim-field[data-field="'+CSS.escape(key)+'"]');
         tag?.querySelector<HTMLButtonElement>('.sim-fold[aria-expanded=false]')?.click();
@@ -3381,7 +3459,7 @@
         e.stopPropagation();
         const tag=img.closest<HTMLElement>('.sim-field')!;
         const index=Array.from(tag.querySelectorAll('.sim-shot')).indexOf(img.closest('.sim-shot')!);
-        recordForm(section,input,undefined,b);
+        recordForm(owner(),input,undefined,b);
         const shot=details.querySelector('[data-field="'+CSS.escape(tag.dataset.field!)+'"]')?.querySelectorAll('.sim-shot')[index];
         shot?.setAttribute('data-open','');shot?.scrollIntoView({block:'nearest'});
       });return;
@@ -3471,7 +3549,7 @@
     button(actions,t('+ Block'),()=>part({type:'paragraph',fields:{}}),'outline');
     if(at>=0)button(actions,t('Delete'),()=>{
       panel.close();deleteGroup(groups,old!);
-    },'outline');
+    },'outline danger');
     button(actions,t('Save group'),()=>{
       try{
         const items=Array.from(details.querySelectorAll('.part')).map(row=>{
@@ -3490,6 +3568,51 @@
         if(persist('groups',groups)){removedGroups=undefined;panel.close();renderTools()}
       }catch(err){tip((err as Error).message)}
     },'solid');
+  }
+  async function extensionScreenshot(file:File){
+    const bytes=new Uint8Array(await file.arrayBuffer());
+    const drawing=await api.extensionImage(bytes);
+    const fallback=()=>{
+      if(file.type==='image/png')return bytes;
+      throw Error('Unsupported screenshot');
+    };
+    if(!drawing)return fallback();
+    if(drawing.format==='png')return drawing.data;
+    // Render vector artwork only at the PNG-only screenshot boundary.
+    const img=new Image(),url=URL.createObjectURL(new Blob([new Uint8Array(drawing.data)],{type:'image/svg+xml'}));
+    try{
+      img.src=url;await img.decode();
+      const w=img.naturalWidth,h=img.naturalHeight;
+      if(!w||!h)return fallback();
+      const canvas=document.createElement('canvas');
+      const scale=Math.min(3,6144/Math.max(w,h),Math.sqrt(16000000/(w*h)));
+      canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
+      canvas.getContext('2d')!.drawImage(img,0,0,canvas.width,canvas.height);
+      const png=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve));
+      return png?new Uint8Array(await png.arrayBuffer()):fallback();
+    }catch{return fallback()}
+    finally{URL.revokeObjectURL(url)}
+  }
+  async function copyImage(doc:string,block:ViewBlock){
+    try{
+      const crop=block.size?.kind==='image'?block.size.crop:undefined;
+      const img=documentBlocks.get(block.id)?.querySelector('img');
+      let preview:Uint8Array|undefined;
+      if(crop||img?.src.startsWith('data:image/svg+xml')){
+        if(!img)return false;
+        await img.decode();
+        const w=img.naturalWidth,h=img.naturalHeight;
+        const width=w*(crop?.width??1),height=h*(crop?.height??1);
+        const scale=Math.min(img.src.startsWith('data:image/svg+xml')?3:1,6144/Math.max(width,height),Math.sqrt(16000000/(width*height)));
+        const canvas=document.createElement('canvas');
+        canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
+        canvas.getContext('2d')!.drawImage(img,w*(crop?.left??0),h*(crop?.top??0),width,height,0,0,canvas.width,canvas.height);
+        const png=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve));
+        if(!png)return false;
+        preview=new Uint8Array(await png.arrayBuffer());
+      }
+      return await api.copyImage(doc,block.id,preview,!!crop);
+    }catch{return false}
   }
   async function saveImageAs(doc:string,block?:string){
     const result=await api.saveImageAs(doc,block);
@@ -3518,7 +3641,7 @@
 
   // Size protection is local to this app session, never a document edit.
   const unlockedMedia=new Set<string>();
-  const mediaControls=new WeakMap<HTMLElement,{locked:()=>boolean;properties:(pane:HTMLElement)=>void;reset:()=>void;fit?:()=>void;alignmentBar?:(parent:HTMLElement,menu:boolean)=>void}>();
+  const mediaControls=new WeakMap<HTMLElement,{locked:()=>boolean;properties:(pane:HTMLElement)=>void;reset:()=>void;fit?:()=>void;cycleAlignment?:()=>void}>();
   const sumPixels=(values:readonly number[])=>values.reduce((a,b)=>a+b,0);
   const clampPx=(value:number,min=1)=>Math.max(min,Math.min(32768,Math.round(value)));
   // Distribute rounding error across tracks so their sum matches the entered total.
@@ -3554,7 +3677,7 @@
     window.getSelection()?.removeAllRanges();
     frame.focus({preventScroll:true});
   }
-  function wireMedia(node:HTMLElement,section:string,block:ViewBlock,content:HTMLImageElement|HTMLTableElement,documentId:string){
+  function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,content:HTMLImageElement|HTMLTableElement,documentId:string){
     const lockKey=JSON.stringify([currentState?.activeProjectId,documentId,block.id]);
     const locked=()=>!unlockedMedia.has(lockKey);
     const table=content instanceof HTMLTableElement?content:null;
@@ -3565,7 +3688,7 @@
     if(clip){clip.className='image-clip';clip.append(content)}
     frame.append(clip??content);node.prepend(viewport);
     const columns=document.createElement('colgroup');
-    const rows=table?Array.from(table.rows):[];
+    let rows=table?Array.from(table.rows):[];
     if(table){
       for(const _ of block.headers??[])columns.append(document.createElement('col'));
       table.prepend(columns);
@@ -3582,34 +3705,17 @@
     }
     const fallback='center';
     let alignment=table?fallback:block.alignment;
-    let propertyBar:HTMLElement|undefined;
+    let alignButton:HTMLButtonElement|undefined;
     function paintAlignment(){
       const active=alignment??fallback;
       frame.dataset.align=active;
-      propertyBar?.querySelectorAll('button').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.align===active)));
+      if(alignButton)TableEditing.showAlignment(alignButton,active,true);
     }
-    function alignmentBar(parent:HTMLElement,menu:boolean){
-      const bar=document.createElement('div');
-      bar.className='media-align'+(menu?' menu-row menu-break':'');
-      bar.setAttribute('role','group');bar.setAttribute('aria-label',t('Alignment'));
-      parent.append(bar);
-      if(!menu)propertyBar=bar;
-      for(const pos of ['left','center','right'] as const){
-        const title=t(pos==='center'?'Center':'Align '+pos);
-        const start=pos==='left'?3:pos==='right'?11:7;
-        const svg='<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">'+
-          '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M3 5h18 M'+start+' 10h10 M3 15h18 M'+start+' 20h10"/></svg>';
-        const btn=button(bar,menu?title:svg,()=>{
-          if(menu)hideContextMenu();
-          if(alignment===pos||isDocReadOnly())return;
-          alignment=pos;paintAlignment();
-          persist({action:'alignMedia',section,block:block.id,alignment:pos});
-        },'',title);
-        btn.setAttribute('aria-label',title);btn.dataset.align=pos;
-        btn.setAttribute('aria-pressed',String(pos===(alignment??fallback)));
-        btn.disabled=isDocReadOnly();
-        btn.onmousedown=e=>e.preventDefault();
-      }
+    function cycleAlignment(){
+      if(isDocReadOnly())return;
+      alignment=TableEditing.nextAlignment(alignment??fallback);
+      paintAlignment();
+      persist({action:'alignMedia',section:owner(),block:block.id,alignment});
     }
     paintAlignment();
     let col=0,row=0;
@@ -3660,7 +3766,7 @@
       if(image)refresh(measure());
       if(table)updateFitLabel();
       refresh(measure());
-      persist({action:'resize',section,block:block.id,size});
+      persist({action:'resize',section:owner(),block:block.id,size});
     }
     function persist(command:Extract<Command,{action:'resize'|'alignMedia'}>){
       renderedBlocks.delete(node);
@@ -3668,7 +3774,7 @@
       const commit=async()=>{
         const result=await api.edit(command);
         if(!result.ok){
-          const previous=result.state.sections.find(s=>s.id===section)?.blocks.find(b=>b.id===block.id);
+          const previous=result.state.sections.find(s=>s.id===command.section)?.blocks.find(b=>b.id===block.id);
           if(command.action==='resize'){saved=previous?.size??null;paint(saved);updateFitLabel();refresh(measure())}
           else{alignment=previous?.alignment;paintAlignment()}
           tip(result.message??'Could not update layout.');
@@ -4046,13 +4152,32 @@
       };
       syncLock();
       const title=document.createElement('div');title.className='label';title.textContent=t('Alignment');
-      if(image){box.append(title);alignmentBar(box,false)}
+      if(image){
+        const bar=document.createElement('div');bar.className='media-align';
+        box.append(title,bar);
+        alignButton=button(bar,'',cycleAlignment);
+        alignButton.disabled=isDocReadOnly();
+        alignButton.onmousedown=e=>e.preventDefault();
+        paintAlignment();
+      }
       refresh(measure());
       if(isDocReadOnly()){
         box.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>('input,select,button').forEach(control=>{control.disabled=true});
       }
     }
-    mediaControls.set(node,{locked,properties,reset:resetSize,...(table?{fit:()=>fit()}:{alignmentBar})});
+    mediaControls.set(node,{locked,properties,reset:resetSize,...(table?{fit:()=>fit()}:{cycleAlignment})});
+    return (next:ViewBlock)=>{
+      if(!table||!next.headers)return;
+      block=next;
+      rows=Array.from(table.rows);
+      const count=next.headers.length;
+      while(columns.childElementCount<count)columns.append(document.createElement('col'));
+      while(columns.childElementCount>count)columns.lastElementChild!.remove();
+      row=Math.max(0,Math.min(row,rows.length-1));
+      col=Math.max(0,Math.min(col,count-1));
+      saved=next.size??null;
+      paint(saved);updateFitLabel();
+    };
   }
 
   function showImageSlot(section:string,index:number){
@@ -4060,6 +4185,7 @@
       .find(node=>node.dataset.section===section);
     const blank=!currentState?.sections.length?docView?.querySelector<HTMLElement>('.empty-sheet'):null;
     if((!card&&!blank)||isDocReadOnly())return;
+    const origin=editorPoint();
     document.querySelector('.image-slot')?.remove();
     clearSelection();
     interaction.block=null;interaction.host=null;selectCard(section);
@@ -4080,7 +4206,7 @@
         if(!result.ok){tip(result.message??'Unable to insert image.');return}
         if(result.code==='CANCELED')return;
         interaction.block=result.state.sections.find(s=>s.id===section)?.blocks[index]?.id??null;
-        renderState(result.state);
+        commitAction(result,section,origin);
       }catch{tip('Could not insert the image. Try again.')}
       finally{busy=false;if(slot.isConnected)slot.focus({preventScroll:true})}
     };
@@ -4107,18 +4233,7 @@
 
   // Resolve the insertion gap from document order, never from the last focused field.
   function insertionPoint(anchor?:string,above=false){
-    const sections=currentState!.sections;
-    if(!anchor){
-      const section=sections.at(-1);
-      return {section,index:section?.blocks.length??0,before:null,after:undefined};
-    }
-    for(const [i,section] of sections.entries()){
-      const pos=section.blocks.findIndex(block=>block.id===anchor);
-      if(pos<0&&section.id!==anchor)continue;
-      const index=pos<0?0:pos+(above?0:1);
-      return {section,index,before:section.blocks[index]?.id??sections[i+1]?.id??null,
-        after:section.blocks[index-1]?.id??null};
-    }
+    return InsertionResolver.at(currentState!.sections,anchor,above);
   }
   // Multi-selection always ends at the last selected Tag in document order.
   // Keep a block ID for cuts, since removing earlier rows shifts the index.
@@ -4151,41 +4266,27 @@
     const {section,index,before}=point;
     const level=headingLevel(id);
     if(level){insertHeading(level,before);return}
-    if(id==='tag-paragraph'&&point.after===undefined){appendText();return}
     const at=section?.id??'intro-'+currentState.activeDocumentId;
     if(id==='tag-image'){void runAction(()=>api.insertImage(at,index),at);return}
     addTag(id,at,null,index);
   }
   function appendText(){void insertTextTag()}
   let insertingText=false;
-  async function insertTextTag(anchor?:string,above=false){
+  function insertTextTag(anchor?:string,above=false){
+    const point=insertionPoint(anchor,above);
+    if(point)return insertTextAt(point.section?.id,point.index,'paragraph',above);
+  }
+  async function insertTextAt(section:string|undefined,index:number|undefined,kind:'paragraph'|'conclusion',selectOnly=false){
     const doc=currentState?.activeDocumentId;
     if(!doc||isDocReadOnly()||insertingText)return;
+    const destination=section??'intro-'+doc;
     insertingText=true;
-    let inserted:string|undefined;
     try{
       await runAction(async()=>{
-        const point=insertionPoint(anchor,above);
-        if(!point)return {ok:false,state:currentState!};
-        const {section:destination,index}=point;
-        const result=destination?await api.insertParagraph(destination.id,'',index):
-          await api.ic({action:'startText',documentId:doc});
-        if(result.ok){
-          const section=destination?result.state.sections.find(s=>s.id===destination.id):result.state.sections.at(-1);
-          const block=section?.blocks[index];
-          if(section&&block){
-            revealInsertion(result.state,section.id);
-            interaction.block=block.id;
-            if(above)inserted=block.id;
-            else nextFocusTarget={draftKey:'blk:'+block.id,caretOffset:0,reveal:true};
-          }
-        }
-        return result;
-      });
-      if(inserted&&currentState?.activeDocumentId===doc){
-        const node=docView?.querySelector<HTMLElement>('[data-block="'+CSS.escape(inserted)+'"]');
-        if(node){selectCanvasTag(node);rememberAfter(currentState)}
-      }
+        const result=kind==='conclusion'?await api.insertConclusion(destination,'',index):
+          await api.insertParagraph(destination,'',index);
+        return insertedField(result,destination,index,selectOnly);
+      },destination);
     }finally{insertingText=false}
   }
   function selectCanvasTag(node:HTMLElement){
@@ -4197,7 +4298,7 @@
     interaction.replace([id]);
     syncTagSelection(section,node.dataset.block);
     const row=node.dataset.block?node:node.querySelector('.adcn-title-preview');
-    row?.scrollIntoView({block:'nearest',inline:'nearest'});
+    ViewportController.reveal(row);
   }
   let pendingJump:AbortController|undefined;
   function jumpDocument(end:boolean){
@@ -4235,7 +4336,7 @@
     if(next)selectCanvasTag(next);
   }
   const {enterField,resetEnter}=EditorInput.install({
-    panel,bindings:()=>bindings,commands:()=>commands,paste:()=>void api.paste(),
+    panel,overlayKey,bindings:()=>bindings,commands:()=>commands,paste:()=>void api.paste(),
     nested:()=>editorFocus.nested(),documentDialog:()=>!!details.querySelector('#doc-fields'),
     selection:interaction,
     documentId:()=>currentState?.layout.activeView==='document'?currentState.activeDocumentId:null,
@@ -4258,40 +4359,24 @@
   function insertHeading(level:1|2|3|4,before:string|null){
     const documentId=currentState?.activeDocumentId;
     if(!documentId||isDocReadOnly())return;
-    let id:string|undefined;
     void runAction(async()=>{
       const result=await api.ic({action:'insertHeading',level,documentId,before});
-      id=result.insertedTags?.[0];
-      if(result.ok&&id){revealInsertion(result.state,id);interaction.section=id;interaction.block=null}
-      return result;
-    }).then(()=>{
-      if(!id||currentState?.activeDocumentId!==documentId)return;
-      const field=docView?.querySelector<HTMLInputElement>('[data-section="'+CSS.escape(id)+'"] .adcn-title-input');
-      if(field){focusInserted(field);if(document.activeElement===field){trackInsertion(field);field.select()}}
+      const id=result.insertedTags?.[0];
+      if(!result.ok||!id)return result;
+      revealInsertion(result.state,id);
+      return focusResult(result,'title:'+id,'select');
     });
   }
   function addTag(id:string,section=interaction.section,host=interaction.host,index?:number) {
     if(isBrowseMode())return;
-    if(id.startsWith('sec-')){
-      const level=Number(id.at(-1)) as 1|2|3|4;
-      const list=currentState?.sections??[];
-      const idx=list.findIndex(x=>x.id===section);
-      // The nearest preceding ancestor must belong to the selected branch.
-      const parent=level===1?null:list.slice(0,idx+1).reverse().find(x=>x.number&&x.level<level);
-      if(parent && parent.level!==level-1){tip('Add a parent heading first.');return}
-      if(level>1&&!parent){tip('Add a parent heading first.');return}
-      const before=new Set(list.map(item=>item.id));
-      void runAction(()=>api.insertSection({parentSectionId:parent?.id??null,level,titleText:'New section'})).then(()=>{
-        const list=Array.from(document.querySelectorAll<HTMLInputElement>('.adcn-title-input'));
-        const field=list.find(t=>t.value==='New section'&&t.closest('section')?.dataset.level===String(level)&&
-          !before.has(t.closest('section')!.dataset.section!));
-        if(field){focusInserted(field);if(document.activeElement===field)field.select()}
-      });
+    const level=headingLevel(id);
+    if(level){
+      const point=insertionPoint(section??undefined);
+      if(point)insertHeading(level,point.before);
       return;
     }
     // Plain Markdown can consist entirely of unnumbered introductory blocks.
     section??=currentState?.sections[0]?.id??null;
-    if(!currentState?.sections.length&&id==='tag-paragraph'){appendText();return}
     // Resolve the first block only on commit, so cancelling a picker leaves no section.
     if(!currentState?.sections.length&&currentState?.activeDocumentId)section='intro-'+currentState.activeDocumentId;
     if(!section){tip('Add a section first.');return}
@@ -4313,7 +4398,9 @@
       showPanel('Insert code','<label>'+t('Language')+'<select>'+languageOptions('matlab')+'</select></label>',true);
       button(panelActions(),t('Insert code'),()=>{
         const language=details.querySelector('select')!.value as Language;
-        panel.close();insertCode(section,language,'',index);
+        panel.close();
+        void insertFromPanel(section,index,async()=>insertedField(
+          await api.edit({action:'code',section,language,code:'',index}),section,index));
       },'solid');return;
     }
     if(id==='tag-image'){
@@ -4388,14 +4475,8 @@
       };
       button(panelActions(),t('Insert table'),insert,'solid');return;
     }
-    void runAction(()=>id==='tag-conclusion'
-      ?api.insertConclusion(section,'',index)
-      :api.insertParagraph(section,'',index),section).then(()=>{
-      const cards=Array.from(document.querySelectorAll<HTMLElement>('.adcn-section-card'));
-      const blocks=cards.find(c=>c.dataset.section===section)?.querySelectorAll('.adcn-block-item');
-      const field=blocks?.item(index??blocks.length-1)?.querySelector('textarea');
-      if(field)focusInserted(field);
-    });
+    if(id==='tag-paragraph'||id==='tag-conclusion')
+      void insertTextAt(section,index,id==='tag-conclusion'?'conclusion':'paragraph');
   }
   function numberControl(id:string,checked=false){
     return '<label class="equation-number-option"><input type="checkbox" id="'+id+'" '+(checked?'checked':'')+'> '+t('Show Equation Number')+'</label>';
@@ -4573,6 +4654,7 @@
         '</div>');
     }
     const input=el('tex') as HTMLTextAreaElement;
+    editorFocus.attachEquation(input);
     input.value=MathPunctuation.tex(existing?.tex??target?.value.slice(start,end)??'');
     const source=()=>{
       const raw=MathPunctuation.tex(input.value).trim();
@@ -4779,16 +4861,6 @@
     }
     return html+esc(source.slice(pos));
   }
-  function insertCode(section:string,language:Language,code:string,index?:number,block?:string){
-    if(isBrowseMode())return;
-    void runAction(async()=>{
-      const result=await api.edit({action:'code',section,language,code,index,block});
-      const list=result.state.sections.find(s=>s.id===section)?.blocks;
-      const id=block??list?.[index??list.length-1]?.id;
-      if(result.ok&&id)nextFocusTarget={draftKey:'code:'+id,caretOffset:code.length};
-      return result;
-    },block?undefined:section);
-  }
   type BodyContent=import('../desktop-session').BodyContent;
   function codeLanguage(name:string){
       const key=name.toLowerCase().replace(/[\s_-]/g,'');
@@ -4801,6 +4873,9 @@
     const text=data.getData('text/plain').replace(/\r\n?/g,'\n');
     const fenced=/^\s*\x60{3}([^\n\x60]*)\n([\s\S]*?)\n?\x60{3}\s*$/.exec(text);
     if(fenced)return {kind:'code',language:codeLanguage(fenced[1]!),code:fenced[2]!};
+    const image=Array.from(data.files).find(file=>file.type.startsWith('image/'));
+    // Word wraps a standalone drawing in an empty HTML layout table.
+    if(image&&!text.trim()&&!text.includes('\t'))return image;
     const grid=TableEditing.clipboardTable(text,data.getData('text/html'));
     if(grid)return {kind:'table',...grid};
     // Inspect inert markup only. Never mount clipboard HTML or load external images.
@@ -4823,7 +4898,7 @@
     }
     if(text.includes('\t')&&!text.trimEnd().split('\n').every(row=>!row.trimStart().includes('\t')))
       return {kind:'table',tsv:text};
-    return Array.from(data.files).find(file=>file.type.startsWith('image/'))??null;
+    return image??null;
   }
 
   let closeQuickTags: (()=>void)|undefined;
@@ -4864,17 +4939,21 @@
     function choose(id:string){
       close(true);
       if(!ta.isConnected)return;
-      const index=currentState?.sections.find(s=>s.id===section)?.blocks.findIndex(b=>b.id===block)??-1;
-      if(index<0)return;
-      if(heading&&id.startsWith('sec-')){heading(Number(id.at(-1)) as 1|2|3|4);return}
+      const point=insertionPoint(block);
+      if(!point||point.section?.id!==section)return;
       if(id==='tag-conclusion'&&heading&&!ta.value){
         void runAction(async()=>{
           const result=await api.edit({action:'convert',section,block,kind:'conclusion'});
-          if(result.ok)nextFocusTarget={draftKey:'blk:'+block,caretOffset:0};
-          return result;
+          return focusResult(result,'blk:'+block);
         });return;
       }
-      addTag(id,section,ta,index+1);
+      const level=headingLevel(id);
+      if(level){
+        if(heading)heading(level);
+        else insertHeading(level,point.before);
+        return;
+      }
+      addTag(id,section,ta,point.index);
     }
     let active=0;
     function mark(next:number){
@@ -4921,19 +5000,19 @@
     filter();query.focus({preventScroll:true});
   }
 
-  function wireSlash(ta:HTMLTextAreaElement,section:string,block:string,heading?:(level:1|2|3|4)=>void){
+  function wireSlash(ta:HTMLTextAreaElement,owner:()=>string,block:string,heading?:(level:1|2|3|4)=>void){
     ta.addEventListener('keydown',e=>{
       if(e.key!=='/'||e.isComposing||e.ctrlKey||e.metaKey||e.altKey||ta.readOnly||ta.selectionStart!==ta.selectionEnd)return;
       if(ta.selectionStart&&!/\s/.test(ta.value[ta.selectionStart-1]!))return;
       const prefix=ta.value.slice(0,ta.selectionStart);
       if((prefix.match(/(?<!\\)\${1,2}/g)?.length??0)%2)return;
-      e.preventDefault();e.stopPropagation();quickTags(ta,section,block,heading);
+      e.preventDefault();e.stopPropagation();quickTags(ta,owner(),block,heading);
     });
   }
 
-  function wireParagraph(ta:HTMLTextAreaElement,section:string,block:string){
+  function wireParagraph(ta:HTMLTextAreaElement,owner:()=>string,block:string){
     function insert(value:BodyContent|File,start=ta.selectionStart,end=ta.selectionEnd){
-      const source=ta.value;
+      const source=ta.value,section=owner(),origin=editorPoint();
       const ids=new Set(currentState?.sections.map(s=>s.id));
       ta.readOnly=true;
       void runAction(async()=>{
@@ -4942,20 +5021,23 @@
         const res=await api.edit({action:'body',section,block,source,start,end,content});
         if(res.ok){
           const target=res.state.sections.find(s=>!ids.has(s.id));
-          if(target)nextFocusTarget={draftKey:'title:'+target.id,caretOffset:target.titleText.length};
-          else {
+          if(target){
+            // An inline heading conversion continues the active typing session.
+            revealInsertion(res.state,target.id);
+            return focusResult(res,'title:'+target.id,target.titleText.length);
+          }else {
             const blocks=res.state.sections.find(s=>s.id===section)?.blocks;
             const index=currentState?.sections.find(s=>s.id===section)?.blocks.findIndex(b=>b.id===block)??-1;
             const pos=index+Number(start>0);
-            if(content.kind==='code'&&blocks?.[pos])nextFocusTarget={draftKey:'code:'+blocks[pos]!.id,caretOffset:content.code.length};
-            else if(end<source.length&&blocks?.[pos+1])nextFocusTarget={draftKey:'blk:'+blocks[pos+1]!.id,caretOffset:0};
+            if(content.kind==='code'&&blocks?.[pos])return focusResult(res,'code:'+blocks[pos]!.id,content.code.length);
+            if(end<source.length&&blocks?.[pos+1])return focusResult(res,'blk:'+blocks[pos+1]!.id);
           }
         }
         return res;
-      }).catch(()=>tip('Could not insert clipboard content.')).finally(()=>{ta.readOnly=false});
+      },undefined,true,{origin}).catch(()=>tip('Could not insert clipboard content.')).finally(()=>{ta.readOnly=false});
     }
     paragraphInsert.set(ta,insert);
-    wireSlash(ta,section,block,level=>insert({kind:'heading',level,title:''}));
+    wireSlash(ta,owner,block,level=>insert({kind:'heading',level,title:''}));
     let insertionStart=0,composing=false;
     ta.addEventListener('beforeinput',()=>{if(!composing)insertionStart=ta.selectionStart});
     ta.addEventListener('compositionstart',()=>{composing=true;insertionStart=ta.selectionStart});
@@ -4973,7 +5055,7 @@
       }else{
         // Remove the empty shortcut before opening the dialog so blur saves valid text.
         ta.setRangeText('',start,pos,'end');
-        formula(section,null,undefined,undefined,(value,numbered)=>{
+        formula(owner(),null,undefined,undefined,(value,numbered)=>{
           if(ta.isConnected)insert({kind:'math',tex:value,numbered},from,to-(pos-start));
         });
       }
@@ -5060,17 +5142,18 @@
       }
     });
   }
-  function draftFocus(input:HTMLInputElement|HTMLTextAreaElement,section:string,block:string|null) {
-    input.onfocus=()=>{clearSelection();interaction.host=input;interaction.block=block;selectCard(section)};
+  function draftFocus(input:HTMLInputElement|HTMLTextAreaElement,owner:()=>string,block:string|null) {
+    input.onfocus=()=>{clearSelection();interaction.host=input;interaction.block=block;selectCard(owner())};
     input.addEventListener('keydown',e=>{
       if(!(e instanceof KeyboardEvent)||e.isComposing)return;
       if(e.key==='Escape')input.blur();
       if(!e.shiftKey&&!e.metaKey&&e.ctrlKey&&e.altKey&&e.code==='KeyR'&&input instanceof HTMLTextAreaElement){
         e.preventDefault();equationPicker(input);return;
       }
-      if(!e.ctrlKey&&!e.shiftKey&&!e.metaKey&&e.altKey&&e.code==='Equal'){e.preventDefault();formula(section,input)}
+      if(!e.ctrlKey&&!e.shiftKey&&!e.metaKey&&e.altKey&&e.code==='Equal'){e.preventDefault();formula(owner(),input)}
       if(e.key==='Enter'&&!e.shiftKey&&input instanceof HTMLInputElement){
-        e.preventDefault();addTag('tag-paragraph',section);
+        e.preventDefault();
+        if(!e.repeat)void insertTextTag(owner());
       }
     });
   }
@@ -5517,6 +5600,7 @@
     };
     const activate=(first:boolean,event:MouseEvent)=>{
       show(first);
+      if(two==='files-list'&&!first&&currentState){renderFiles(currentState);syncFileSelection()}
       // Pointer activation should not trap Enter on a tab. Keep keyboard tab navigation native.
       if(a==='tools-tab'&&event.detail&&interaction.ids.size)returnToCanvas();
     };
@@ -5589,7 +5673,7 @@
         // A freshly opened cell has no native edit. Let document history handle
         // the preceding table operation instead of swallowing Ctrl+Z.
         if(target.closest('input:not([type=checkbox]),textarea,[contenteditable]')&&
-          !target.matches('.adcn-table-cell-input,.table-header-input'))return;
+          !target.matches('.adcn-table-cell-input,.table-header-input')&&!atInsertion(target)&&!formatOwnsUndo(target))return;
         e.preventDefault();undoDocument();return;
       }
     }
@@ -5628,13 +5712,55 @@
   }
   win.__adcnFlushDrafts = draftsReady;
 
-  document.addEventListener('keydown',event=>{
-    if(!contextMenuEl||contextMenuEl.hidden||event.isComposing)return;
-    if(event.key==='Tab'){hideContextMenu();return}
-    if(!['ArrowUp','ArrowDown','ArrowRight','ArrowLeft','Home','End'].includes(event.key))return;
-    event.preventDefault();event.stopImmediatePropagation();
+  function overlayKey(event:KeyboardEvent):boolean{
+    const target=event.target;
+    if(!(target instanceof Element))return false;
+    const dialog=target.closest('dialog[open]');
+    // A modal supersedes any document menu that may still be mounted.
+    const scope=dialog??document;
+    const popup=scope.querySelector<HTMLElement>(':popover-open');
+    if(popup){
+      if(popup.classList.contains('sim-layout-editor')&&popup.contains(target))return false;
+      if(event.key==='Escape'){
+        if(!event.isComposing)popup.hidePopover();
+        return true;
+      }
+      // Keep focus and native text selection in the editor while a palette
+      // is open. Only its highlighted option can receive keyboard activation.
+      const buttons=Array.from(popup.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+      const marked=buttons.findIndex(b=>b.hasAttribute('data-key-active'));
+      const index=marked<0?buttons.findIndex(b=>b.matches(':focus')):marked;
+      const key=event.key;
+      if(!event.isComposing&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&buttons.length){
+        if(key==='Enter'||key===' '){
+          if(!event.repeat)buttons[index]?.click();
+        }else if(['Tab','ArrowDown','ArrowUp','ArrowLeft','ArrowRight','Home','End'].includes(key)){
+          const backwards=key==='ArrowUp'||key==='ArrowLeft'||(key==='Tab'&&event.shiftKey);
+          const next=key==='Home'?0:key==='End'?buttons.length-1:backwards?
+            (index<=0?buttons.length-1:index-1):(index+1)%buttons.length;
+          buttons.forEach((b,i)=>b.toggleAttribute('data-key-active',i===next));
+        }
+      }
+      return true;
+    }
+    if(dialog||!contextMenuEl||contextMenuEl.hidden)return false;
+    if(event.key==='Escape'){
+      const owner=menuOwner;
+      hideContextMenu();owner?.focus({preventScroll:true});return true;
+    }
+    if(event.key==='Tab'){hideContextMenu();return true}
+    if(event.isComposing)return !contextMenuEl.contains(target);
+    if(contextMenuEl.contains(target)&&target.matches('input,textarea,select'))return false;
+    if(['ArrowUp','ArrowDown','ArrowRight','ArrowLeft','Home','End'].includes(event.key)){
+      navigateMenu(event,contextMenuEl);return true;
+    }
+    if((event.key==='Enter'||event.key===' ')&&!event.repeat&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&
+      target instanceof HTMLButtonElement&&contextMenuEl.contains(target))target.click();
+    return true;
+  }
+  function navigateMenu(event:KeyboardEvent,root:HTMLElement){
     const current=document.activeElement;
-    const menu=current?.closest<HTMLElement>('.context')??contextMenuEl;
+    const menu=current?.closest<HTMLElement>('.context')??root;
     if(event.key==='ArrowRight'){
       if(current instanceof HTMLButtonElement)branchOpener.get(current)?.().querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
       return;
@@ -5653,7 +5779,7 @@
     const next=event.key==='Home'?0:event.key==='End'?buttons.length-1:
       event.key==='ArrowDown'?(index+1)%buttons.length:index<=0?buttons.length-1:index-1;
     buttons[next]?.focus();
-  },true);
+  }
   const exportButton=el('export-menu') as HTMLButtonElement;
   function hideContextMenu(): void {
     menuOwner?.setAttribute('aria-expanded','false');
@@ -5738,7 +5864,7 @@
       caption.textContent=multi?pick(selected.length+' tags',selected.length+' 个标签'):block?tagName(block):pick('Heading '+section.number,'标题 '+section.number);
       menu.append(caption);
       if(selectedText)action('Copy',()=>void copyText(selectedText));
-      action(multi?pick('Copy Tags','复制多个标签'):pick('Copy Tag','复制标签'),()=>void tagCommand('copy'));
+      action(multi?pick('Copy Tags','复制多个标签'):block?.kind==='image'?'Copy Image':pick('Copy Tag','复制标签'),()=>void tagCommand('copy'));
       if(!multi){
         if(block?.record){
           const record=block.record;
@@ -5807,7 +5933,7 @@
     menu.append(caption);
     const transfer=row();
     const noun=multi?' Tags':' Tag';
-    action('Copy'+noun,()=>void tagCommand('copy'),transfer);
+    action(!multi&&block?.kind==='image'?'Copy Image':'Copy'+noun,()=>void tagCommand('copy'),transfer);
     action('Cut'+noun,()=>void tagCommand('cut'),transfer);
     action('Paste Here',()=>void tagCommand('paste',node),transfer).disabled=!currentState?.tagClipboard;
     if(menu===contextMenuEl)textAction();
@@ -5875,7 +6001,11 @@
           void copyText(values.map(row=>row.map(value=>/[\n\t"]/.test(value)?'"'+value.replace(/"/g,'""')+'"':value).join('\t')).join('\n'));
         });
       }
-      if(media?.alignmentBar)branch(action('Alignment',()=>{}),child=>media.alignmentBar!(child,true));
+      if(media?.cycleAlignment){
+        const align=action('Alignment',media.cycleAlignment);
+        TableEditing.showAlignment(align,block?.alignment??'center',true);
+        align.append(' '+align.title);
+      }
       if(media&&!media.locked()){
         if(media.fit)more.push(['AutoFit Contents',media.fit]);
         more.push(['Resize…',()=>{openProperties();el('size-width')?.focus()}]);
@@ -5920,7 +6050,29 @@
   type TextRedo={key:string;before:string;after:string;caret:number};
   const textRedos:TextRedo[]=[];
   // Chromium reports native undo availability across fields, including detached cells.
-  const untouchedInsertions=new WeakSet<Element>();
+  // The insertion boundary survives blur. Only commits from this exact draft may
+  // be rewound when Chromium returns the field to its original content.
+  type InsertBoundary={doc:string;tx:string;initial:string;atStart:boolean;edits:string[]};
+  const insertions=new WeakMap<Element,InsertBoundary>();
+  function activeInsertion(field:Element){
+    const mark=insertions.get(field);
+    if(mark&&mark.doc===currentState?.activeDocumentId&&
+        (mark.edits.at(-1)??mark.tx)===currentState.historyCursor?.undo)return mark;
+  }
+  const atInsertion=(field:Element)=>!!activeInsertion(field)?.atStart;
+  async function rewindDraft(mark:InsertBoundary){
+    let result:DesktopCommandResultLike|undefined;
+    let state=currentState!;
+    while(mark.edits.length&&state.activeDocumentId===mark.doc&&state.historyCursor?.undo===mark.edits.at(-1)){
+      const doc=state.documents.find(d=>d.id===mark.doc);
+      if(!doc)break;
+      result=await api.undo({documentId:mark.doc,revision:doc.revision});
+      if(!result.ok)return result;
+      mark.edits.pop();
+      state=result.state;
+    }
+    return result;
+  }
   const editedCells=new WeakSet<Element>();
   let replayingText=false;
   function redoTarget(step:TextRedo){
@@ -6069,8 +6221,8 @@
     if (statusBarEl) {
       const s = state.statusBar;
       const browsePill=state.layout.activeView==='document'&&browseMode?'<span class="browse-pill">'+esc(t('Browse Mode'))+'</span>':'';
-      statusBarEl.innerHTML='<span id="save-indicator" aria-live="polite"></span>'+browsePill+'<span class="export-status">'+esc(extraStatusNote.split(':')[0]??'')+'</span><span class="space"></span>'+
-        (state.layout.activeView==='home'?t('Project Home'):pick(s.sectionCount+' sections '+s.blockCount+' blocks',s.sectionCount+' 个章节 · '+s.blockCount+' 个块'));
+      statusBarEl.innerHTML='<span id="save-indicator" aria-live="polite"></span>'+browsePill+'<span class="export-status">'+esc(extraStatusNote.split(':')[0]??'')+'</span><span class="space"></span><span id="document-counts">'+
+        (state.layout.activeView==='home'?t('Project Home'):pick(s.sectionCount+' sections '+s.blockCount+' blocks',s.sectionCount+' 个章节 · '+s.blockCount+' 个块'))+'</span>';
       statusBarEl.title=extraStatusNote;
       paintSaveStatus(state);
     }
@@ -6165,7 +6317,7 @@
     selection={...host,start,end,source:field.value};
     normalTextSize=parseFloat(getComputedStyle(field).fontSize)||15;
     centerText.hidden=!field.closest('.adcn-block-item[data-kind="paragraph"]');
-    centerText.setAttribute('aria-pressed',String(field.style.textAlign==='center'));
+    if(!centerText.hidden)TableEditing.showAlignment(centerText,field.style.textAlign);
     showFormatting(formatsByField.get(field));
   }
   function showFormatting(runs?:FormatRuns){
@@ -6210,7 +6362,13 @@
   populateTextSizes();
   textSize.onchange=()=>void formatText('font-size',textSize.value==='Normal'?undefined:GridTools.fontPixels(textSize.value,normalTextSize));
   const centerText=el('center-text');
-  centerText.onclick=()=>void formatText('center');
+  centerText.onclick=()=>{
+    const owner=selection&&'block' in selection?selection.block:undefined;
+    if(!owner)return;
+    void enqueueDocument(async()=>{
+      if(selection&&'block' in selection&&selection.block===owner)await formatText('center');
+    }).catch(()=>tip('Could not change alignment.'));
+  };
   async function formatText(format:Format|'center',size?:number,chosen?:string|null){
     if(isBrowseMode())return;
     rememberSelection();
@@ -6220,30 +6378,34 @@
     const color=chosen===null||!(format==='color'||format==='background')?undefined:chosen??(active?undefined:paints[format]);
     if(!await draftsReady())return;
     const section=document.activeElement?.closest<HTMLElement>('.adcn-section-card')?.dataset.section;
+    const beforeFormat=editorPoint();
     const res=format==='center'
-      ?section&&'block' in range?await api.edit({action:'centerText',section,block:range.block}):null
+      ?section&&'block' in range?await api.edit({action:'alignText',section,block:range.block,alignment:TableEditing.nextAlignment(centerText.dataset.align)}):null
       :await api.edit({action:'format',...range,format,color,size});
     if(!res)return;
     if(!res.ok){tip(res.message||'Select text first.');return}
-    // A native size picker can own focus. Restore the source selection even then.
-    const key='heading' in range?'title:'+range.heading:'blk:'+range.block;
-    const selector='[data-draft-key="'+CSS.escape(key)+'"]';
-    const field=document.querySelector<DraftField>(selector);
-    const refresh=field&&refreshFormat.get(field);
-    if(!field||!refresh){renderState(res.state);return}
-    // Formatting only changes marks. Keep the live editor, scroll offsets and
-    // measured heights of nearby equations intact.
-    currentState=res.state;
-    textRedos.length=0;
-    const owner=field.closest<HTMLElement>('.adcn-block-item,.adcn-section-card');
-    if(owner){renderedBlocks.delete(owner);renderedHeadings.delete(owner)}
-    refresh(res.state);
-    updateChromeFromState(res.state);
-    if(!findPanel.hidden)scan(false);
-    if(field.value===range.source&&formatBar.contains(document.activeElement)&&selection){
-      field.focus({preventScroll:true});
-    }
-    if(document.activeElement===field)rememberSelection();
+    const point=beforeFormat?.mode==='Editing'?beforeFormat:undefined;
+    commitEdit(res,point,{format:true,after:point,patch:()=>{
+      // A native size picker can own focus. Restore the source selection even then.
+      const key='heading' in range?'title:'+range.heading:'blk:'+range.block;
+      const selector='[data-draft-key="'+CSS.escape(key)+'"]';
+      const field=document.querySelector<DraftField>(selector);
+      const refresh=field&&refreshFormat.get(field);
+      if(!field||!refresh){renderState(res.state);return}
+      // Formatting only changes marks. Keep the live editor, scroll offsets and
+      // measured heights of nearby equations intact.
+      currentState=res.state;
+      textRedos.length=0;
+      const owner=field.closest<HTMLElement>('.adcn-block-item,.adcn-section-card');
+      if(owner){renderedBlocks.delete(owner);renderedHeadings.delete(owner)}
+      refresh(res.state);
+      updateChromeFromState(res.state);
+      if(!findPanel.hidden)scan(false);
+      if(field.value===range.source&&formatBar.contains(document.activeElement)&&selection){
+        field.focus({preventScroll:true});
+      }
+      if(document.activeElement===field)rememberSelection();
+    }},beforeFormat?.doc);
   }
   formatButtons.forEach(b=>b.onclick=()=>void formatText(b.dataset.format as Format));
 
@@ -6303,11 +6465,7 @@
     if(event.key!=='Escape'||event.isComposing||event.defaultPrevented)return;
     if(document.querySelector('dialog[open]'))return;
     const notice=el('notice');
-    if(paintOptions.matches(':popover-open'))paintOptions.hidePopover();
-    else if(contextMenuEl&&!contextMenuEl.hidden){
-      const owner=menuOwner;
-      hideContextMenu();owner?.focus({preventScroll:true});
-    }else if(closeQuickTags)closeQuickTags();
+    if(closeQuickTags)closeQuickTags();
     else if(!findPanel.hidden)closeFind(true,true);
     else if(!homeView?.hidden&&selectedHomeDocs.size){selectedHomeDocs.clear();homeDocAnchorId=null;syncHomeDocSelection()}
     else{
@@ -6324,14 +6482,15 @@
     if(!findPanel.hidden)closeFind();
     el('notice').hidden=true;
   },true);
-  function expandPath(card:HTMLElement){
+  function expandPath(card:HTMLElement,keepFilter=false){
     let level=Number(card.dataset.level);
     for(let cur:Element|null=card;cur;cur=cur.previousElementSibling){
       if(cur instanceof HTMLElement&&Number(cur.dataset.level)<=level){
         folded.delete(cur.dataset.section!);level=Number(cur.dataset.level)-1;
       }
     }
-    tagFilter.clear();applyFold();
+    if(!keepFilter)tagFilter.clear();
+    applyFold();
   }
   function showMatch(scroll:boolean){
     CSS.highlights.delete('adc-active');
@@ -6551,7 +6710,8 @@
     const dirty=new Set(base.dirtyDocuments);
     if(result.statusBar.saveStatus==='saved')dirty.delete(documentId);
     else dirty.add(documentId);
-    return {ok:true,state:{...base,sections,documents,projects,historyCursor:result.historyCursor,dirtyDocuments:[...dirty],statusBar:result.statusBar,lastError:null,canRedo:false}};
+    // A partial draft response does not carry a fresh projection token.
+    return {ok:true,state:{...base,renderTokens:undefined,sections,documents,projects,historyCursor:result.historyCursor,dirtyDocuments:[...dirty],statusBar:result.statusBar,lastError:null,canRedo:false}};
   }
   function wireImeDraftInput(
     el: HTMLInputElement | HTMLTextAreaElement,
@@ -6559,7 +6719,7 @@
     initialValue: string,
     commitFn: (val: string) => Promise<DesktopCommandResultLike>,
     onSilentCommit?: (state: DesktopViewStateLike) => void,
-  ): void {
+  ){
     el.dataset.draftKey = draftKey;
     if(onSilentCommit&&el.matches('.adcn-textarea,.adcn-title-input'))refreshFormat.set(el,onSilentCommit);
     let previousText=initialValue,previousCaret=initialValue.length;
@@ -6578,6 +6738,8 @@
         }else if(type==='historyRedo'&&textRedos.at(-1)?.key===draftKey)textRedos.pop();
         else textRedos.length=0;
       }
+      const mark=activeInsertion(el);
+      if(mark)mark.atStart=(event as InputEvent).inputType==='historyUndo'&&el.value===mark.initial;
       previousText=el.value;
     });
     let isComposing = false;
@@ -6602,7 +6764,12 @@
       if(el.matches('.adcn-title-input,.adcn-textarea,.table-header-input,.adcn-table-cell-input'))normalizeFieldValue(el);
       if (el.value !== lastCommitted) {
         const sent = el.value;
-        const res = await commitFn(sent);
+        const mark=activeInsertion(el);
+        const prev=currentState?.historyCursor?.undo;
+        const rewound=mark?.atStart&&sent===mark.initial?await rewindDraft(mark):undefined;
+        const res=rewound??await commitFn(sent);
+        const tx=res.state.historyCursor?.undo;
+        if(mark&&!rewound&&res.ok&&tx&&tx!==prev)mark.edits.push(tx);
         currentState = res.state;
         if (res.ok) {
           el.removeAttribute('aria-invalid');
@@ -6677,6 +6844,12 @@
         void flush();
       }
     });
+    // A grid patch is already committed. Keep native input and its dirty baseline together.
+    return (value:string,newKey?:string)=>{
+      if(newKey)el.dataset.draftKey=draftKey=newKey;
+      el.value=initialValue=lastCommitted=previousText=value;
+      editedCells.delete(el);
+    };
   }
 
   const documentMode=document.createElement('span');
@@ -6685,10 +6858,33 @@
   documentMode.setAttribute('role','status');
   const extensionMode=documentMode.cloneNode() as HTMLElement;
   statusBarEl?.before(documentMode);
+  const tableDimensions=document.createElement('span');
+  tableDimensions.id='table-dimensions';
+  tableDimensions.hidden=true;
+  tableDimensions.style.flex='none';
+  statusBarEl?.after(tableDimensions);
+  function updateTableDimensions(){
+    const target=interaction.target;
+    const id=interaction.single;
+    const block=id?documentBlocks.get(id):undefined;
+    const table=target?.kind==='cell'?target.owner:
+      block?.classList.contains('table')?block.querySelector('table.adcn-table'):null;
+    // Count logical tracks, since merged cells can span both rows and columns.
+    const tracks=table?.firstElementChild;
+    const active=!documentMode.hidden&&table instanceof HTMLTableElement&&table.isConnected&&tracks?.tagName==='COLGROUP';
+    const counts=document.getElementById('document-counts');
+    if(counts&&counts.hidden!==active)counts.hidden=active;
+    if(tableDimensions.hidden===active)tableDimensions.hidden=!active;
+    if(!active)return;
+    const rows=table.rows.length,columns=tracks.childElementCount;
+    const label=pick('Rows '+rows+' · Columns '+columns,rows+' 行 · '+columns+' 列');
+    if(tableDimensions.textContent!==label)tableDimensions.textContent=label;
+  }
   const editorFocus=EditorFocus.create(panel,interaction,(mode,nested)=>{
     const badge=nested?extensionMode:documentMode;
     documentMode.hidden=currentState?.layout.activeView!=='document'||nested;
     extensionMode.hidden=!nested;
+    updateTableDimensions();
     if(!badge.hidden&&badge.dataset.mode!==mode){
       badge.dataset.mode=mode;
       badge.textContent=mode;
@@ -6713,7 +6909,7 @@
     }
     if(target?.kind==='draft'&&EditorFocus.textEditor(target.field)){
       const field=target.field;
-      if(field.dataset.draftKey)return {...base,mode:'Editing',key:field.dataset.draftKey,untouched:untouchedInsertions.has(field),
+      if(field.dataset.draftKey)return {...base,mode:'Editing',key:field.dataset.draftKey,untouched:atInsertion(field),
         start:field.selectionStart??0,end:field.selectionEnd??0,direction:field.selectionDirection??'none'};
     }
     if(interaction.ids.size)return {...base,mode:'Selected',...interaction.snapshot(),
@@ -6736,7 +6932,7 @@
       target.focus({preventScroll:true});
       if(active===target)editorFocus.focusIn(target);
       target.setSelectionRange(point.start,point.end,point.direction);
-      if(point.untouched&&!target.value&&!untouchedInsertions.has(target))trackInsertion(target);
+      if(point.untouched)trackInsertion(target);
       if(point.start!==point.end)rememberSelection();
     }else if(point.mode==='Selected'&&point.cells){
       const {id,keys}=point.cells;
@@ -6755,12 +6951,12 @@
     if(scroll){pane.scrollLeft=point.left;pane.scrollTop=point.top}
   }
   // Only UI metadata is cached. The transaction stack owns the document itself.
-  const viewHistory=new Map<string,{before:EditorPoint;after?:EditorPoint}>();
+  const viewHistory=new Map<string,{format?:boolean;before:EditorPoint;after?:EditorPoint;textRedo?:TextRedo[]}>();
   function historyKey(doc:string,tx:string){return doc+'|'+tx}
-  function rememberBefore(point:EditorPoint|undefined,state:DesktopViewStateLike){
+  function rememberBefore(point:EditorPoint|undefined,state:DesktopViewStateLike,format=false){
     const id=state.historyCursor?.undo;
     if(!point||!id||id===currentState?.historyCursor?.undo||point.doc!==state.activeDocumentId)return;
-    viewHistory.set(historyKey(point.doc,id),{before:point});
+    viewHistory.set(historyKey(point.doc,id),{before:point,format});
     if(viewHistory.size>128)viewHistory.delete(viewHistory.keys().next().value!);
     return true;
   }
@@ -6787,6 +6983,7 @@
     syncTagSelection(primary.closest<HTMLElement>('.adcn-section-card')!.dataset.section!,primary.dataset.block);
   }
   function syncOutlineSelection(){
+    syncFileSelection();
     document.querySelectorAll<HTMLElement>('.adcn-outline-item').forEach(n=>n.classList.toggle('picked',interaction.ids.has(n.dataset.section!)));
   }
   function paintSelection(){
@@ -6802,7 +6999,7 @@
       for(const node of document.querySelectorAll('#doc-view .picked,#doc-view .table-tag-picked,#outline-list .picked'))
         node.classList.remove('picked','table-tag-picked');
     }
-    interaction.escape();requestModeUpdate();
+    interaction.escape();syncFileSelection();requestModeUpdate();
   }
   function selectTag(event:MouseEvent,node:HTMLElement,section:string,block?:string){
     window.getSelection()?.removeAllRanges();
@@ -6852,13 +7049,18 @@
         command==='cancel'?{action:'cancelCut'}:{action:'collectTags',ids,cut:command==='cut'});
       if(!res.ok){tip(res.message??'Cannot transfer tags.');return}
       if(command==='paste'){
-        rememberBefore(point,res.state);
-        (document.activeElement as HTMLElement)?.blur();
-        renderState(res.state);
-        selectInserted(res.insertedTags);rememberAfter(res.state);
+        if(!commitEdit(res,point,{
+          prepare:()=>(document.activeElement as HTMLElement)?.blur(),
+          settle:()=>selectInserted(res.insertedTags)
+        },doc))return;
         tip('Tags pasted · Ctrl+Z to undo');
       }else{
         currentState=res.state;paintClipboard();
+        if(command==='copy'&&doc&&ids.length===1&&picked[0]?.classList.contains('image')){
+          const block=currentState.sections.find(s=>s.id===picked[0]!.closest<HTMLElement>('[data-section]')?.dataset.section)?.blocks.find(b=>b.id===ids[0]);
+          if(!block||!await copyImage(doc,block)){tip('Tag copied. Could not copy the image to Windows.');return}
+          tip('Image and Tag copied');return;
+        }
         if(command!=='cancel')tip(pick(
           ids.length+(ids.length===1?' tag':' tags')+(command==='cut'?' ready to move · Ctrl+V to paste · Esc to cancel':' copied · Ctrl+V to paste'),
           '已'+(command==='cut'?'剪切 ':'复制 ')+ids.length+' 个标签 · Ctrl+V 粘贴'+(command==='cut'?' · Esc 取消':''),
@@ -6939,7 +7141,7 @@
       interaction.setAnchor(tagId(first));
       const card=first.closest<HTMLElement>('.adcn-section-card')!;
       expandPath(card);interaction.block=first.dataset.block??null;selectCard(card.dataset.section!);
-      first.scrollIntoView({block:'nearest'});
+      ViewportController.reveal(first);
     }
   }
 
@@ -6949,26 +7151,25 @@
     const result=await api.edit({action:merge?'mergeText':'splitText',documentId,ids});
     if(currentState?.activeDocumentId!==documentId)return;
     if(!result.ok){tip(result.message??'Could not update Text tags.');return}
-    rememberBefore(point,result.state);
-    clearSelection();
-    interaction.block=ids[0]!;
-    renderState(result.state);
-    selectInserted([ids[0]!]);rememberAfter(result.state);
+    commitEdit(result,point,{
+      prepare:()=>{clearSelection();interaction.block=ids[0]!},
+      settle:()=>selectInserted([ids[0]!])
+    },documentId);
   }
 
   async function dropBlocks(ids:string[],section:string,before:string|null,copy:boolean){
     if(isBrowseMode())return;
     const doc=currentState?.activeDocumentId;
     if(!await draftsReady()||doc!==currentState?.activeDocumentId)return;
-    const blocks=currentState?.sections.find(s=>s.id===section)?.blocks;
+    const blocks=currentState?.sections.find(s=>s.id===section)?.blocks??
+      (section==='intro-'+doc?[]:undefined);
     if(!blocks)return;
     const index=EditorCommands.insertionIndex(blocks,before);
     if(index<0)return;
+    const point=editorPoint();
     const result=await api.edit({action:'dragBlocks',ids,section,index,copy});
     if(!result.ok){tip(result.message??'Cannot drop here.');return}
-    if(doc!==currentState?.activeDocumentId)return;
-    renderState(result.state);
-    selectInserted(result.insertedTags);
+    commitEdit(result,point,{settle:()=>selectInserted(result.insertedTags)},doc);
   }
 
   function pickTag(node:HTMLElement,section:string,block?:string){
@@ -6983,7 +7184,7 @@
     const label=block?pick('Select block','选择内容块'):pick('Select heading and its contents','选择标题及其内容');
     const bar=button(node,'',()=>{},'tag-bar',label+shortcutHints(pick(' · Ctrl+click to toggle · Shift+click for range · Delete to remove',' · Ctrl 点击多选 · Shift 连选 · Delete 删除')));
     bar.setAttribute('aria-label',label);
-    bar.onclick=event=>selectTag(event,node,section,block);
+    bar.onclick=event=>selectTag(event,node,node.closest<HTMLElement>('.adcn-section-card')?.dataset.section??section,block);
     bar.title+=pick(' · Drag to move · Ctrl+drag to copy',' · 拖动移动 · Ctrl+拖动复制');
     const gutter=document.createElement('span');
     gutter.className='tag-gutter';
@@ -6993,31 +7194,21 @@
     for(const target of [bar,gutter])wireSheetDrag(target,block?'block':'heading',block??section);
   }
 
-  function trackInsertion(targetEl:HTMLElement){
-    // An untouched, newly focused field has no native edit to undo yet.
-    const undoInsertion=(event:Event)=>{
-      const key=event as KeyboardEvent;
-      if(!key.metaKey&&!key.isComposing&&EditorInput.chord(key)==='Ctrl+Z'){
-        key.preventDefault();void replayDocument('undo');
-      }
-    };
-    targetEl.addEventListener('keydown',undoInsertion);
-    untouchedInsertions.add(targetEl);
-    const clearUndo=()=>{
-      untouchedInsertions.delete(targetEl);
-      targetEl.removeEventListener('keydown',undoInsertion);
-    };
-    targetEl.addEventListener('input',clearUndo,{once:true});
-    targetEl.addEventListener('blur',clearUndo,{once:true});
+  function trackInsertion(field:DraftField){
+    const doc=currentState?.activeDocumentId,tx=currentState?.historyCursor?.undo;
+    if(doc&&tx)insertions.set(field,{doc,tx,initial:field.value,atStart:true,edits:[]});
   }
-  function focusInserted(field:HTMLElement){
-    const pane=el('pane-center').getBoundingClientRect();
-    const row=field.closest('.adcn-block-item,.adcn-section-card')??field;
-    const top=row.getBoundingClientRect().top;
-    // Never jump to a distant insertion in a previously selected section.
-    if(top<pane.top-60||top>pane.bottom+90)return;
+  function focusInsertion({draftKey,caret}:InsertionFocus){
+    const field=docView?.querySelector<HTMLInputElement|HTMLTextAreaElement>(
+      '[data-draft-key="'+CSS.escape(draftKey)+'"]');
+    if(!field||field.closest('[hidden]'))return;
     field.focus({preventScroll:true});
-    field.scrollIntoView({block:'nearest',inline:'nearest'});
+    if(document.activeElement!==field)return;
+    if(caret==='select')field.select();
+    else field.setSelectionRange(caret,caret);
+    trackInsertion(field);
+    if(spread)layoutPages();
+    ViewportController.reveal(field);
   }
 
   // Keep every tag, ID and drop target in the document. Defer only the bulky
@@ -7086,14 +7277,109 @@
   const nearbyMath=new IntersectionObserver(entries=>{
     for(const entry of entries){
       const node=entry.target as HTMLElement;
-      if(!node.isConnected||spread)continue;
+      if(!node.isConnected||!formulaBlocks.has(node)||spread)continue;
       if(entry.isIntersecting)mountMath(node);else releaseMath(node);
     }
   },{root:el('pane-center'),rootMargin:'900px 0px'});
   type SectionView=DesktopViewStateLike['sections'][number];
   type HeadingView=Omit<SectionView,'blocks'>;
   const renderedHeadings=new WeakMap<HTMLElement,HeadingView>();
+  // Remove stale tracks first so deleting a row never detaches its surviving neighbours.
+  function syncTracks(parent:HTMLElement,nodes:HTMLElement[]){
+    const keep=new Set<Element>(nodes);
+    for(const node of Array.from(parent.children))if(!keep.has(node))node.remove();
+    let cursor=parent.firstElementChild;
+    for(const node of nodes){
+      if(node!==cursor)parent.insertBefore(node,cursor);
+      cursor=node.nextElementSibling;
+    }
+  }
+
+  // The unchanged axis provides a stable cell ID for each surviving track.
+  // Headers are strings and follow the corresponding column in the first body row.
+  function priorTracks(previous:ViewBlock,next:ViewBlock){
+    const rows=previous.rows!,cols=previous.headers!;
+    const vertical=rows.length!==next.rows!.length;
+    const horizontal=cols.length!==next.headers!.length;
+    if(vertical===horizontal)return;
+    const ids=(body:NonNullable<ViewBlock['rows']>)=>vertical
+      ?body.map(row=>row[0]!.id):body[0]?.map(cell=>cell.id)??[];
+    const before=ids(rows),after=ids(next.rows!);
+    const index=new Map(before.map((id,i)=>[id,i]));
+    if(index.size!==before.length||new Set(after).size!==after.length)return;
+    const tracks=after.map(id=>index.get(id));
+    return {
+      row:(i:number)=>vertical&&i>=0?tracks[i]:i,
+      col:(i:number)=>horizontal&&after.length?tracks[i]:i,
+    };
+  }
+
+  type TablePatch=false|'cells'|'tracks';
+  type CellDelta={block:string;keys:string[];checkResults:boolean};
+  const tablePatches=new WeakMap<HTMLElement,(next:ViewBlock,delta?:CellDelta)=>TablePatch>();
+  // Undo and redo touch the same addresses. Bound both transaction count and retained keys.
+  const cellHistory=new Map<string,CellDelta>();
+  function rememberCells(state:DesktopViewStateLike,delta:CellDelta){
+    const tx=state.historyCursor?.undo,doc=state.activeDocumentId;
+    if(!doc||!tx)return;
+    const id=historyKey(doc,tx);
+    if(delta.keys.length>2048||cellHistory.has(id)){
+      cellHistory.delete(id);
+      return;
+    }
+    cellHistory.set(id,delta);
+    if(cellHistory.size>128)cellHistory.delete(cellHistory.keys().next().value!);
+  }
   const renderedBlocks=new WeakMap<HTMLElement,ViewBlock>();
+  const renderTokens=new WeakMap<ViewBlock,number>();
+  const documentBlocks=new Map<string,HTMLElement>();
+  const documentCards=new Map<string,HTMLElement>();
+  const cardOrder=new WeakMap<HTMLElement,string[]>();
+  function sameSurvivors(card:HTMLElement,blocks:ViewBlock[]){
+    const before=cardOrder.get(card);
+    if(!before)return false;
+    let i=0;
+    for(const block of blocks){
+      if(!documentBlocks.has(block.id))continue;
+      while(i<before.length&&!documentBlocks.has(before[i]!))i++;
+      if(before[i++]!==block.id)return false;
+    }
+    return true;
+  }
+  let lastSelection=new Set<string>();
+  let lastFilter=false;
+  function forgetBlock(node:HTMLElement){
+    if(formulaBlocks.has(node)){
+      nearbyMath.unobserve(node);mathMeasure.unobserve(node);
+      mathSizes.delete(node.dataset.block!);
+    }
+    node.remove();
+  }
+  function reuseBlock(node:HTMLElement,block:ViewBlock,deferMath:boolean,delta?:CellDelta){
+    const prior=renderedBlocks.get(node);
+    if(block.kind==='math'&&formulaBlocks.has(node)!==deferMath){
+      if(!prior||!sameView({...prior,html:''},{...block,html:''}))return false;
+      node.classList.toggle('windowed-math',deferMath);
+      if(deferMath){
+        formulaBlocks.set(node,block);
+        nearbyMath.observe(node);mathMeasure.observe(node);
+      }else{
+        nearbyMath.unobserve(node);mathMeasure.unobserve(node);
+        formulaBlocks.set(node,block);mountMath(node);formulaBlocks.delete(node);
+        mathSizes.delete(block.id);
+      }
+      renderedBlocks.set(node,block);
+      return true;
+    }
+    const token=renderTokens.get(block);
+    if(prior&&token!==undefined&&renderTokens.get(prior)===token)return true;
+    if(delta?.block===block.id)return !!tablePatches.get(node)?.(block,delta);
+    if(sameView(prior,block)){
+      renderedBlocks.set(node,block);
+      return true;
+    }
+    return !!tablePatches.get(node)?.(block);
+  }
   // IPC returns fresh plain objects. Compare only what's needed, without serializing HTML.
   function sameView(a:unknown,b:unknown):boolean{
     if(a===b)return true;
@@ -7107,7 +7393,7 @@
   }
   docView!.addEventListener('input',event=>{
     const node=(event.target as Element).closest<HTMLElement>('.adcn-block-item,.adcn-section-card');
-    if(node){renderedHeadings.delete(node);renderedBlocks.delete(node)}
+    if(node){wordCounts.delete(node);renderedHeadings.delete(node);renderedBlocks.delete(node)}
   },true);
   function createSectionCard(sec:HeadingView){
     const card = document.createElement('section');
@@ -7176,7 +7462,8 @@
       if(!blocks)return;
       const before=ev.dataTransfer?.getData('application/x-adc-append')==='1'?null:
         ev.dataTransfer?.getData('application/x-adc-before')||
-        dropBefore(card,ev.clientX,ev.clientY)||null;
+        InsertionResolver.content(card,undefined,currentState!.sections,currentState!.activeDocumentId!,
+          pageAt(ev.clientX,ev.clientY),ev.clientY,spread)?.before||null;
       if(moved){
         const raw=ev.dataTransfer?.getData('application/x-adc-selection');
         let ids:string[]=[moved];
@@ -7251,7 +7538,7 @@
         }
       },
     );
-    draftFocus(titleInput,sec.id,null);
+    draftFocus(titleInput,()=>sec.id,null);
     titlePreview.onclick=e=>{
       if((e.target as Element).closest('button,a'))return;
       if(e.detail>1){e.stopPropagation();return}
@@ -7286,6 +7573,8 @@
       const blkEl = document.createElement('div');
       blkEl.className = `adcn-block-item ${blk.kind}${blk.id === interaction.block ? ' selected' : ''}`;
       blkEl.dataset.block=blk.id;
+      // A surviving block can move to a new section without being re-mounted.
+      const owner=()=>blkEl.closest<HTMLElement>('.adcn-section-card')?.dataset.section??sectionId;
       blkEl.dataset.kind=tagType(blk);
       if(blk.link){
         const link=blk.link;
@@ -7304,7 +7593,7 @@
           else if(blk.html&&['paragraph','conclusion','table'].includes(link.kind))preview.innerHTML=blk.html;
           else preview.textContent=blk.text;
         }
-      }else if(blk.record)recordView(blkEl,sectionId,blk,documentId);
+      }else if(blk.record)recordView(blkEl,owner,blk,documentId);
       else if (blk.kind === 'paragraph' || blk.kind === 'conclusion') {
         const field = blk.kind === 'paragraph' ? 'body' : 'conclusion';
 
@@ -7315,7 +7604,7 @@
         const ta = document.createElement('textarea');
         ta.className = 'adcn-textarea';
         ta.value = blk.text;
-        const align=(block:ViewBlock)=>{ta.style.textAlign=preview.style.textAlign=block.alignment==='center'?'center':''};
+        const align=(block:ViewBlock)=>{ta.style.textAlign=preview.style.textAlign=block.alignment??''};
         align(blk);
         ta.placeholder = blk.kind === 'conclusion' ? 'Enter a conclusion...' : 'Enter text, e.g. Gain $A_0$...';
         if(blk.formatRuns)formatsByField.set(ta,blk.formatRuns);
@@ -7323,20 +7612,23 @@
           ta,
           `blk:${blk.id}`,
           blk.text,
-          (val) => commitDraft(documentId,sectionId,blk.id,field,val),
+          (val) => commitDraft(documentId,owner(),blk.id,field,val),
           (nextState) => {
-            const nextSec = nextState.sections.find((s) => s.id === sectionId);
+            const nextSec = nextState.sections.find((s) => s.id === owner());
             const nextBlk = nextSec?.blocks.find((b) => b.id === blk.id);
             if (nextBlk) {
               align(nextBlk);
               formatsByField.set(ta,nextBlk.formatRuns??[]);
               renderBody(preview,nextBlk.html);
+              if(ta.value===nextBlk.text){
+                blk=nextBlk;renderedBlocks.set(blkEl,nextBlk);
+              }
             }
           },
         );
-        draftFocus(ta,sectionId,blk.id);
-        if(blk.kind==='paragraph')wireParagraph(ta,sectionId,blk.id);
-        else wireSlash(ta,sectionId,blk.id);
+        draftFocus(ta,owner,blk.id);
+        if(blk.kind==='paragraph')wireParagraph(ta,owner,blk.id);
+        else wireSlash(ta,owner,blk.id);
         wireOrderedList(ta);
         preview.oncontextmenu=ev=>{if(!isBrowseMode())positionCaret(ta,preview,ev.clientX,ev.clientY)};
         preview.onclick=e=>{
@@ -7344,7 +7636,7 @@
           if(link){followEquation(e,link);return}
           const selected=window.getSelection();
           if(e.detail>1){e.stopPropagation();return}
-          if(!selected||selected.isCollapsed){selectTag(e,blkEl,sectionId,blk.id);return}
+          if(!selected||selected.isCollapsed){selectTag(e,blkEl,owner(),blk.id);return}
           if(isBrowseMode())return;
           if(selected?.rangeCount&&!selected.isCollapsed){
             const span=selected.getRangeAt(0);
@@ -7370,14 +7662,17 @@
           area.style.height=Math.min(480,Math.max(86,area.value.split('\n').length*21+28))+'px';
           pre.scrollTop=area.scrollTop;pre.scrollLeft=area.scrollLeft;
         };
-        wireImeDraftInput(area,'code:'+blk.id,blk.text,code=>api.edit({action:'code',section:sectionId,block:blk.id,code,language:lang.value as Language}));
-        lang.onchange=()=>{if(!isBrowseMode())void runAction(()=>api.edit({action:'code',section:sectionId,block:blk.id,code:area.value,language:lang.value as Language}))};
+        wireImeDraftInput(area,'code:'+blk.id,blk.text,code=>api.edit({action:'code',section:owner(),block:blk.id,code,language:lang.value as Language}));
+        lang.onchange=()=>{if(!isBrowseMode())void runAction(()=>api.edit({action:'code',section:owner(),block:blk.id,code:area.value,language:lang.value as Language}))};
         area.oninput=paint;area.onscroll=()=>{pre.scrollTop=area.scrollTop;pre.scrollLeft=area.scrollLeft};
-        EditorFocus.selectBeforeEdit(area,()=>selectCanvasTag(blkEl));
-        area.onfocus=()=>{clearSelection();interaction.block=blk.id;selectCard(sectionId);interaction.host=null};
+        // Commit selection on click, after a possible group drag has been ruled out.
+        EditorFocus.selectBeforeEdit(area);
+        area.onfocus=()=>{clearSelection();interaction.block=blk.id;selectCard(owner());interaction.host=null};
         area.onclick=e=>{
           e.stopPropagation();
-          if(isBrowseMode()&&window.getSelection()?.isCollapsed)selectCanvasTag(blkEl);
+          if(document.activeElement===area&&!area.readOnly)return;
+          if(isBrowseMode()&&area.selectionStart!==area.selectionEnd)return;
+          selectTag(e,blkEl,owner(),blk.id);
         };
         area.onpaste=e=>{e.stopPropagation();if(isBrowseMode())e.preventDefault()};
         area.onkeydown=e=>{
@@ -7385,7 +7680,7 @@
           if(e.key==='Tab'&&!e.shiftKey){e.preventDefault();document.execCommand('insertText',false,'    ')}
           if(e.key==='Enter'&&!e.isComposing&&area.selectionStart===area.value.length&&/(^|\n)\x60{3}$/.test(area.value)){
             e.preventDefault();area.value=area.value.slice(0,-3);area.dispatchEvent(new Event('input'));
-            addTag('tag-paragraph',sectionId,null,Array.from(blkEl.parentElement!.querySelectorAll('.adcn-block-item')).indexOf(blkEl)+1);
+            void insertTextTag(blk.id);
           }
         };
         const language=document.createElement('span');
@@ -7397,44 +7692,28 @@
         table.className = 'adcn-table';
         const thead = document.createElement('thead');
         const trH = document.createElement('tr');
-        const covered=new Set<string>();
-        let crossHeader=false;
-        for(const [key,span] of Object.entries(blk.spans??{})){
-          const [r,c]=key.split(':').map(Number) as [number,number];
-          if(r===-1&&span.rows>1)crossHeader=true;
-          for(let y=r;y<Math.min(blk.rows.length,r+span.rows);y++)
-            for(let x=c;x<Math.min(blk.headers.length,c+span.cols);x++)
-              if(y!==r||x!==c)covered.add(y+':'+x);
-        }
+        const tbody=document.createElement('tbody');
         const computed=new Map<string,(b:ViewBlock)=>void>();
-        function cellEditor(tr:HTMLTableRowElement,text:string,row:number,col:number){
-          const key=row+':'+col;
-          if(covered.has(key))return;
+        let bindings=new Map<string,ReturnType<typeof cellEditor>>();
+        let bodyRows:HTMLTableRowElement[]=[];
+        function cellEditor(initial:ViewBlock,row:number,col:number){
+          let key=row+':'+col;
+          const text=row<0?initial.headers![col]!:initial.rows![row]![col]!.text;
           const parent=document.createElement(row===-1?'th':'td');
-          tr.append(parent);
           parent.dataset.address=key;parent.dataset.row=String(row);parent.dataset.col=String(col);
-          const span=blk.spans?.[key];
+          const span=initial.spans?.[key];
           if(span){parent.rowSpan=span.rows;parent.colSpan=span.cols}
-          const style=blk.cellStyles?.[key];
-          if(style){
-            if(style.borders!==undefined){
-              parent.style.borderStyle=[1,2,4,8].map(bit=>style.borders!&bit?'solid':'none').join(' ');
-            }
-            if(style.fill)parent.style.backgroundColor=style.fill;
-            if(style.color)parent.style.color=style.color;
-            if(style.align)parent.style.textAlign=style.align;
-            if(style.size)parent.style.fontSize=style.size+'px';
-            TableEditing.paintMarks(parent,style);
-          }
+          const style=initial.cellStyles?.[key];
+          if(style)TableEditing.paintStyle(parent,style);
           const input=document.createElement('textarea');
           input.rows=1;
           input.className=row<0?'table-header-input':'adcn-table-cell-input';
           input.value=text;
-          input.setAttribute('aria-label',row<0?'Header '+(col+1):'Row '+(row+1)+', column '+(col+1));
-          parent.append(input);
+          const label=()=>input.setAttribute('aria-label',row<0?'Header '+(col+1):'Row '+(row+1)+', column '+(col+1));
+          label();parent.append(input);
           const preview=(b:ViewBlock)=>{
             const html=b.cellMath?.[key],result=b.computed?.display[key];
-            parent.style.backgroundColor=b.computed?.fills[key]??style?.fill??'';
+            parent.style.backgroundColor=b.computed?.fills[key]??b.cellStyles?.[key]?.fill??'';
             parent.querySelector('.cell-preview')?.remove();
             if(!html&&!result&&row>=0)return;
             const display=document.createElement('div');
@@ -7445,137 +7724,249 @@
             display.title=input.value;
             input.after(display);
           };
-          preview(blk);
-          if(text.startsWith('=')||style?.rule)computed.set(key,preview);
-          wireImeDraftInput(input,'cell:'+blk.id+':'+key,text,
+          preview(initial);
+          const watch=(b:ViewBlock)=>{
+            if(input.value.startsWith('=')||b.cellStyles?.[key]?.rule)computed.set(key,preview);
+            else computed.delete(key);
+          };
+          watch(initial);
+          const resetText=wireImeDraftInput(input,'cell:'+blk.id+':'+key,text,
             val=>api.updateTableCellText(blk.id,row,col,val),
             next=>{
-              const updated=next.sections.find(s=>s.id===sectionId)?.blocks.find(b=>b.id===blk.id);
-              if(!updated?.computed)return;
-              preview(updated);
-              if(input.value.startsWith('=')||style?.rule)computed.set(key,preview);else computed.delete(key);
-              computed.forEach((paint,k)=>{if(k!==key)paint(updated)});
-              TableEditing.update(table,updated.computed);
+              const updated=next.sections.find(s=>s.id===owner())?.blocks.find(b=>b.id===blk.id);
+              if(!updated?.computed||!input.isConnected)return;
+              preview(updated);watch(updated);
+              refreshResults(updated,new Set([key]));
+              rememberCells(next,{block:blk.id,keys:[key],checkResults:true});
+              TableEditing.update(table,updated.computed,updated.cellStyles);
+              blk=updated;
+              renderedBlocks.set(blkEl,updated);
             });
+          return {parent,patch(next:ViewBlock,y?:number,x?:number){
+            const previous=key;
+            if(y!==undefined&&x!==undefined&&(y!==row||x!==col)){
+              row=y;col=x;key=y+':'+x;
+              parent.dataset.address=key;parent.dataset.row=String(y);parent.dataset.col=String(x);
+              label();
+            }
+            if(y!==undefined){
+              const span=next.spans?.[key];
+              if(parent.rowSpan!==(span?.rows??1))parent.rowSpan=span?.rows??1;
+              if(parent.colSpan!==(span?.cols??1))parent.colSpan=span?.cols??1;
+            }
+            const value=row<0?next.headers![col]!:next.rows![row]![col]!.text;
+            const changed=value!==input.value;
+            const old=blk.cellStyles?.[previous],style=next.cellStyles?.[key];
+            if(!sameView(old,style))TableEditing.paintStyle(parent,style);
+            if(previous!==key)resetText(value,'cell:'+next.id+':'+key);
+            else if(changed)resetText(value);
+            if(y!==undefined||changed||old?.rule!==style?.rule)watch(next);
+            if(changed||blk.cellMath?.[previous]!==next.cellMath?.[key]||
+               blk.computed?.display[previous]!==next.computed?.display[key])preview(next);
+            else if(old?.fill!==style?.fill||blk.computed?.fills[previous]!==next.computed?.fills[key])
+              parent.style.backgroundColor=next.computed?.fills[key]??style?.fill??'';
+          }};
         }
-        blk.headers.forEach((title,c)=>cellEditor(trH,title,-1,c));
-        const tbody = document.createElement('tbody');
-        if(crossHeader)tbody.append(trH);
-        else{thead.append(trH);table.append(thead)}
-        blk.rows.forEach((row,i)=>{
-          const tr=document.createElement('tr');
-          row.forEach((cell,j)=>cellEditor(tr,cell.text,i,j));
-          tbody.append(tr);
-        });
+        function reconcile(next:ViewBlock,tracks?:ReturnType<typeof priorTracks>){
+          const covered=new Set<string>();
+          let crossHeader=false;
+          for(const [key,span] of Object.entries(next.spans??{})){
+            const [r,c]=key.split(':').map(Number) as [number,number];
+            if(r===-1&&span.rows>1)crossHeader=true;
+            for(let y=r;y<Math.min(next.rows!.length,r+span.rows);y++)
+              for(let x=c;x<Math.min(next.headers!.length,c+span.cols);x++)
+                if(y!==r||x!==c)covered.add(y+':'+x);
+          }
+          const cells=new Map<string,ReturnType<typeof cellEditor>>();
+          const rows:HTMLTableRowElement[]=[];
+          for(let y=-1;y<next.rows!.length;y++){
+            const oldRow=tracks?.row(y);
+            const tr=y<0?trH:(oldRow!==undefined&&bodyRows[oldRow])||document.createElement('tr');
+            if(y>=0)rows.push(tr);
+            const nodes:HTMLTableCellElement[]=[];
+            for(let x=0;x<next.headers!.length;x++){
+              const key=y+':'+x;
+              if(covered.has(key))continue;
+              const oldCol=tracks?.col(x);
+              const prior=oldRow===undefined||oldCol===undefined?undefined:bindings.get(oldRow+':'+oldCol);
+              prior?.patch(next,y,x);
+              const cell=prior??cellEditor(next,y,x);
+              cells.set(key,cell);nodes.push(cell.parent);
+            }
+            syncTracks(tr,nodes);
+          }
+
+          bindings=cells;bodyRows=rows;
+          if(crossHeader)thead.remove();
+          else if(trH.parentNode!==thead){thead.append(trH);table.insertBefore(thead,tbody)}
+          syncTracks(tbody,crossHeader?[trH,...rows]:rows);
+        }
         table.append(tbody);
-        wireMedia(blkEl,sectionId,blk,table,documentId);
+        reconcile(blk);
+        const refreshTracks=wireMedia(blkEl,owner,blk,table,documentId);
+        // Direct commands and history both enter here. Rebuild only for incompatible layouts.
+        function refreshResults(next:ViewBlock,dirty:Set<string>){
+          for(const [key,paint] of computed){
+            if(!dirty.has(key)&&(blk.computed?.display[key]!==next.computed?.display[key]||
+               blk.computed?.fills[key]!==next.computed?.fills[key]))paint(next);
+          }
+        }
+        function patchTable(next:ViewBlock,delta?:CellDelta):TablePatch{
+          if(!next.computed||!next.rows||!next.headers||next.kind!=='table'||next.link||
+             !sameView(blk.tags,next.tags)||blk.tablePrefix!==next.tablePrefix||
+             !renderedBlocks.has(blkEl))return false;
+          const resized=next.headers.length!==blk.headers?.length||next.rows.length!==blk.rows?.length;
+          if(resized){
+            const tracks=priorTracks(blk,next);
+            if(!tracks)return false;
+            TableEditing.beforeReindex(table);
+            computed.clear();
+            reconcile(next,tracks);
+            refreshTracks(next);
+          }else{
+            if(!sameView(blk.spans,next.spans)||!sameView(blk.size,next.size))return false;
+            if(delta?.block===next.id){
+              for(const key of delta.keys)bindings.get(key)?.patch(next);
+              if(delta.checkResults&&computed.size)refreshResults(next,new Set(delta.keys));
+            }else{
+              // External snapshots and evicted history entries have no reliable write set.
+              for(const cell of bindings.values())cell.patch(next);
+            }
+          }
+          blk=next;
+          renderedBlocks.set(blkEl,next);wordCounts.delete(blkEl);
+          TableEditing.update(table,next.computed,next.cellStyles,resized?{spans:next.spans}:undefined);
+          return resized?'tracks':'cells';
+        }
+        tablePatches.set(blkEl,patchTable);
         TableEditing.mount(table,{
+          enqueue:enqueueDocument,
           memoryKey:JSON.stringify([documentId,blk.id]),
+          pinSelection:key=>pinTable(table,key),
           axes:!!blk.tags.showCoordinates,readOnly:()=>isDocReadOnly(),data:blk.computed!,tip,show:showPanel,
           spans:blk.spans,styles:blk.cellStyles,paints,palette,popup,branch,place:placeMenu,history:menuHistory,get fit(){const media=mediaControls.get(blkEl);return media&&!media.locked()?media.fit:undefined},
           commit:async(keys,change)=>{
             if(!await draftsReady()||!blkEl.isConnected)return;
-            const res=await api.edit({action:'cells',block:blk.id,section:sectionId,keys,change});
+            const beforeInsert=change.op==='insert'?editorPoint():undefined;
+            const base=blk;
+            const res=await api.edit({action:'cells',block:blk.id,section:owner(),keys,change});
             if(!res.ok){tip(res.message||'Could not update cells.');return}
             if(!blkEl.isConnected||currentState?.activeDocumentId!==documentId)return;
-            const section=res.state.sections.find(s=>s.id===sectionId);
+            const section=res.state.sections.find(s=>s.id===owner());
             const next=section?.blocks.find(b=>b.id===blk.id);
             if(!section||!next){renderState(res.state);return}
             // Keep the surrounding document and measured math heights intact.
-            const props=el('pane-right'),propsTop=props.scrollTop;
             let originalSelection=TableEditing.selection();
             if(originalSelection?.id!==blk.id)originalSelection=undefined;
-            const start=change.op==='fill'?table.querySelector('.cell-fill')?.closest<HTMLElement>('[data-address]')?.dataset.address
+            const insertRow=change.op==='insert'&&(change.side==='above'||change.side==='below');
+            const start=insertRow&&originalSelection?.focus?originalSelection.focus
+              :change.op==='fill'?table.querySelector('.cell-fill')?.closest<HTMLElement>('[data-address]')?.dataset.address
               :change.op==='merge'?table.querySelector<HTMLElement>('.cell-picked')?.dataset.address
               :originalSelection?.anchor??keys[0];
-            const restoreView=pinTable(table,start);
-            currentState=res.state;textRedos.length=0;
-            // Keep the live textarea, native undo history and caret through formatting.
-            if(change.op==='style'&&Object.keys(change.style).every(k=>['bold','italic','underline','strike'].includes(k))){
-              TableEditing.updateMarks(table,keys,next.cellStyles);
-              updateChromeFromState(res.state);
-              restoreView();
-              return;
-            }
-            // Reflow above the source can move the selection even at a fixed scrollTop.
-            const deleting=change.op==='deleteRows'||change.op==='deleteCols';
-            let destination=start;
-            const updated=createBlock(section,next,documentId,new Map(),false);
-            TableEditing.clear();
-            blkEl.replaceWith(updated);
-            const grid=updated.querySelector<HTMLTableElement>('.adcn-table')!;
-            let selection=keys;
-            if(deleting&&next.rows&&next.headers){
-              // Keep the same grid position, clamped to the new bottom/right edge.
-              const lastRow=next.rows.length-1,lastCol=next.headers.length-1;
-              const clamp=(key:string)=>{
-                const [r,c]=key.split(':').map(Number) as [number,number];
-                return Math.min(r,lastRow)+':'+Math.min(c,lastCol);
-              };
-              selection=keys.map(clamp);
-              destination=start&&clamp(start);
-              if(originalSelection)originalSelection={...originalSelection,keys:selection,anchor:destination,
-                focus:originalSelection.focus&&clamp(originalSelection.focus)};
-              if(destination&&!updated.querySelector('[data-address="'+destination+'"]')){
-                const [y,x]=destination.split(':').map(Number) as [number,number];
-                for(const [key,span] of Object.entries(next.spans??{})){
+
+            const rangeEnd=change.op==='fill'&&change.axis==='row'&&start
+              ?change.end+':'+start.split(':')[1]
+              :keys[0]===start?keys.at(-1):keys[0];
+            const finish=beginTableRefresh(table,start,{keys:originalSelection?.keys??keys,end:rangeEnd,insertRow});
+            const point=beforeInsert?.mode==='Selected'&&beforeInsert.cells?.id===blk.id?beforeInsert:undefined;
+            commitEdit(res,point,{patch:()=>{
+              currentState=res.state;textRedos.length=0;
+              const priorSpans=blk.spans;
+              const delta=res.dirtyCells&&base===blk?{
+                block:blk.id,keys:res.dirtyCells,
+                checkResults:change.op==='erase'||change.op==='paste'||change.op==='fill'||
+                  (change.op==='style'&&change.style.engineering!==undefined)
+              }:undefined;
+              const patched=change.op!=='transpose'&&patchTable(next,delta);
+              if(delta&&patched==='cells')rememberCells(res.state,delta);
+              const keepSelection=patched==='cells'&&change.op!=='fill';
+              // Reflow above the source can move the selection even at a fixed scrollTop.
+              const deleting=change.op==='deleteRows'||change.op==='deleteCols';
+              let remap:((key:string)=>string)|undefined;
+              const updated=patched?blkEl:createBlock(section,next,documentId,new Map(),false);
+              if(!patched){
+                TableEditing.clear();
+                blkEl.replaceWith(updated);
+                documentBlocks.set(next.id,updated);
+              }
+              const grid=updated.querySelector<HTMLTableElement>('.adcn-table')!;
+              let selection=keys;
+              if(deleting&&next.rows&&next.headers){
+                // Keep the same grid position, clamped to the new bottom/right edge.
+                const lastRow=next.rows.length-1,lastCol=next.headers.length-1;
+                const clamp=(key:string)=>{
                   const [r,c]=key.split(':').map(Number) as [number,number];
-                  if(y>=r&&y<r+span.rows&&x>=c&&x<c+span.cols){
-                    destination=key;selection.push(key);break;
+                  return Math.min(r,lastRow)+':'+Math.min(c,lastCol);
+                };
+                selection=keys.map(clamp);
+                remap=clamp;
+                const destination=start&&clamp(start);
+                if(originalSelection)originalSelection={...originalSelection,keys:selection,anchor:destination,
+                  focus:originalSelection.focus&&clamp(originalSelection.focus)};
+                if(destination&&!updated.querySelector('[data-address="'+destination+'"]')){
+                  const [y,x]=destination.split(':').map(Number) as [number,number];
+                  for(const [key,span] of Object.entries(next.spans??{})){
+                    const [r,c]=key.split(':').map(Number) as [number,number];
+                    if(y>=r&&y<r+span.rows&&x>=c&&x<c+span.cols){
+                      selection.push(key);break;
+                    }
                   }
                 }
               }
-            }
-            if(change.op==='fill'){
-              const vertical=change.axis==='row';
-              const all=new Set(keys);
-              for(const k of keys){
-                const [r,c]=k.split(':').map(Number) as [number,number];
-                const start=vertical?r:c,step=change.end>start?1:-1;
-                for(let i=start+step;!all.has(vertical?i+':'+c:r+':'+i);i+=step){
-                  all.add(vertical?i+':'+c:r+':'+i);
-                  if(i===change.end)break;
+              if(change.op==='fill'){
+                const vertical=change.axis==='row';
+                const all=new Set(keys);
+                for(const k of keys){
+                  const [r,c]=k.split(':').map(Number) as [number,number];
+                  const start=vertical?r:c,step=change.end>start?1:-1;
+                  for(let i=start+step;!all.has(vertical?i+':'+c:r+':'+i);i+=step){
+                    all.add(vertical?i+':'+c:r+':'+i);
+                    if(i===change.end)break;
+                  }
                 }
+                selection=[...all];
               }
-              selection=[...all];
-            }
-            if(change.op==='insert'){
-              const anchor=keys[0]!;
-              const [r,c]=anchor.split(':').map(Number) as [number,number];
-              const span=blk.spans?.[anchor];
-              const y=change.side==='below'?r+(span?.rows??1):r;
-              const x=change.side==='right'?c+(span?.cols??1):c;
-              selection=[y+':'+x];
-              interaction.block=blk.id;
-            }
-            if(change.op==='transpose'){
-              const swap=(key:string)=>{
-                const [r,c]=key.split(':').map(Number) as [number,number];
-                return (c-1)+':'+(r+1);
-              };
-              selection=keys.map(swap);
-              destination=start&&swap(start);
-              originalSelection=undefined;
-            }
-            if(change.op==='insert')originalSelection=undefined;
-            TableEditing.restore(grid,selection,originalSelection);
-            if(interaction.block===blk.id)selectCard(section.id);
-            updateChromeFromState(res.state);
-            if(change.op!=='style'&&change.op!=='borders'&&change.op!=='resetColor'&&change.op!=='rule')updateCount();
-            if(!findPanel.hidden)scan(false);
-            props.scrollTop=propsTop;
-            restoreView(grid,destination);
+              if(change.op==='insert'){
+                const anchor=keys[0]!;
+                const [r,c]=anchor.split(':').map(Number) as [number,number];
+                const span=priorSpans?.[anchor];
+                const y=change.side==='below'?r+(span?.rows??1):r;
+                const x=change.side==='right'?c+(span?.cols??1):c;
+                selection=[y+':'+x];
+                interaction.block=blk.id;
+              }
+              if(change.op==='transpose'){
+                const swap=(key:string)=>{
+                  const [r,c]=key.split(':').map(Number) as [number,number];
+                  return (c-1)+':'+(r+1);
+                };
+                selection=keys.map(swap);
+                remap=swap;
+                originalSelection=undefined;
+              }
+              if(change.op==='insert')originalSelection=undefined;
+              finish(grid,{
+                keys:selection,point:originalSelection,remap,keepSelection,
+                layout:spread,
+                afterSelection:()=>{
+                  if(!keepSelection&&interaction.block===blk.id)selectCard(section.id);
+                  updateChromeFromState(res.state);
+                  if(change.op!=='style'&&change.op!=='borders'&&change.op!=='resetColor'&&change.op!=='rule')updateCount();
+                  if(!findPanel.hidden)scan(false);
+                }
+              });
+            }},documentId);
           }
         });
       } else {
         if (blk.kind === 'image') {
           const existing=loadedImages.get(blk.id);
-          if(existing)wireMedia(blkEl,sectionId,blk,existing,documentId);
+          if(existing)wireMedia(blkEl,owner,blk,existing,documentId);
           else {
             const message=document.createElement('span');message.className='image-loading';message.textContent=t('Loading image…');blkEl.append(message);
             void loadImage(blkEl,documentId,blk.id,img=>{
-              message.remove();wireMedia(blkEl,sectionId,blk,img,documentId);
-              if(interaction.block===blk.id)selectCard(sectionId);
+              message.remove();wireMedia(blkEl,owner,blk,img,documentId);
+              if(interaction.block===blk.id)selectCard(owner());
             });
           }
         } else if(blk.kind==='math'&&deferMath){
@@ -7595,7 +7986,7 @@
             number.className='eq-number';number.textContent='('+blk.equationNumber+')';
             blkEl.append(number);
           }
-          blkEl.ondblclick=e=>{if(!isBrowseMode()&&!(e.target as Element).closest('button'))editEquation(sectionId,blk)};
+          blkEl.ondblclick=e=>{if(!isBrowseMode()&&!(e.target as Element).closest('button'))editEquation(owner(),blk)};
         }
       }
       if(['image','table','code'].includes(blk.kind))syncCaption(blkEl,blk);
@@ -7604,7 +7995,22 @@
       return blkEl;
   }
   const openedThisSession=new Set<string>();
-  function renderState(state: DesktopViewStateLike): void {
+  function renderState(state: DesktopViewStateLike,delta?:CellDelta,insertionFocus?:InsertionFocus): void {
+    // Only a verified single-table history transaction may skip document layout.
+    if(delta&&state.activeDocumentId===currentState?.activeDocumentId&&TableEditing.selection()?.id===delta.block){
+      const node=docView?.querySelector<HTMLElement>('[data-block="'+CSS.escape(delta.block)+'"]');
+      const section=node?.closest<HTMLElement>('.adcn-section-card')?.dataset.section;
+      const next=state.sections.find(s=>s.id===section)?.blocks.find(b=>b.id===delta.block);
+      if(node&&next&&tablePatches.get(node)?.(next,delta)==='cells'){
+        hideContextMenu();
+        currentState=state;textRedos.length=0;
+        updateChromeFromState(state);
+        if(delta.checkResults)updateCount();
+        if(!findPanel.hidden)scan(false);
+        if(spread)layoutPages();
+        return;
+      }
+    }
     if(wheelPreview&&state.activeDocumentId!==currentState?.activeDocumentId)clearWheelPreview();
     TableEditing.clear();hideContextMenu();
     if(document.getElementById('undo-delete')){el('notice').hidden=true;el('notice').replaceChildren()}
@@ -7615,15 +8021,18 @@
     const revision=(s:DesktopViewStateLike)=>s.documents.find(doc=>doc.id===s.activeDocumentId)?.revision;
     cancelJump();clearTimeout(countTimer);
     if(!sameDoc||!currentState||revision(state)!==revision(currentState))textRedos.length=0;
-    nearbyMath.disconnect();mathMeasure.disconnect();
+    if(!sameDoc){
+      nearbyMath.disconnect();mathMeasure.disconnect();
+      documentCards.clear();documentBlocks.clear();
+    }
     let returning:TabView|undefined;
     if(!sameDoc){
       const old=currentState;
       if(old?.activeDocumentId&&old.layout.activeView==='document'&&
          projectOpenTabs(old.activeProjectId).has(old.activeDocumentId)){
         tabViews.set(tabKey(old.activeProjectId,old.activeDocumentId),{
-          anchor:viewAnchor(pane),outline:el('pane-left').scrollTop,
-          point:findReturn??(tabOrigin?.doc===old.activeDocumentId?tabOrigin:editorPoint()),browsing:browseReturn,top:pane.scrollTop,left:pane.scrollLeft,
+          ...ViewportController.capture(pane,spread),outline:sidebarScroll.scrollTop,
+          point:findReturn??(tabOrigin?.doc===old.activeDocumentId?tabOrigin:editorPoint()),browsing:browseReturn,
           folds:[...(searchLayout?.folded??folded)],filters:[...(searchLayout?.filters??tagFilter)]
         });
       }
@@ -7639,6 +8048,7 @@
     }
     const deferMath=state.windowed;
     clearFormat();
+    const zoomChanged=viewZoom!==state.layout.zoomPercent;
     const scrollTop=sameDoc?pane.scrollTop:0;
     const scrollLeft=sameDoc?pane.scrollLeft:0;
     const propertiesTop=sameDoc?el('pane-right').scrollTop:0;
@@ -7647,7 +8057,7 @@
     if(sameDoc)for(const view of pane.querySelectorAll<HTMLElement>('.table > .size-viewport')){
       if(view.scrollLeft)tableOffsets.set(view.parentElement!.dataset.block!,view.scrollLeft);
     }
-    const outlineTop=sameDoc?el('pane-left').scrollTop:0;
+    const outlineTop=sameDoc?sidebarScroll.scrollTop:0;
     // Retain loaded images while rebuilding, so their height is available before scrolling.
     const loadedImages=new Map<string,HTMLImageElement>();
     if(sameDoc)for(const img of Array.from(pane.querySelectorAll<HTMLImageElement>('.adcn-block-item.image img'))){
@@ -7686,6 +8096,8 @@
       offlineStatus.innerHTML = icon('FlaskConical')+t(state.readOnly ? 'Offline · Read only' : 'Local library · Offline');
     }
     const retain=!!(sameDoc&&docView?.querySelector('.doc-heading'));
+    if(!retain){documentCards.clear();documentBlocks.clear()}
+    const mounted:HTMLElement[]=[];
     if(retain&&!findPanel.hidden)restoreCells();
     renderNavigation(state,home,retain);
     docView?.classList.toggle('large-doc',deferMath&&!home);
@@ -7706,35 +8118,62 @@
             if(currentState?.tagClipboard)items.push([t('Paste tags here'),()=>void tagCommand('paste')]);
             popup(event.clientX,event.clientY,items);
           };
-          docView.appendChild(tip);
+          docView.insertBefore(tip,docView.querySelector(':scope > .end'));
         }
 
-        const cards=new Map<string,HTMLElement>();
-        if(retain)for(const node of docView.querySelectorAll<HTMLElement>('.adcn-section-card'))cards.set(node.dataset.section!,node);
-        const liveTags=interaction.ids.size||interaction.block?new Set<string>():null;
+        // Remove only IDs absent from the entire snapshot. A section split may
+        // move an arbitrarily large table into a card that does not exist yet.
+        const liveTags=new Set<string>(),sections=new Set<string>();
+        for(const section of state.sections){
+          sections.add(section.id);
+          if(section.number)liveTags.add(section.id);
+          for(const block of section.blocks)liveTags.add(block.id);
+        }
+        for(const [id,node] of documentBlocks)if(!liveTags.has(id)){
+          forgetBlock(node);documentBlocks.delete(id);
+        }
+        let structureChanged=!retain||documentCards.size!==sections.size;
+        for(const [id,card] of documentCards)if(!sections.has(id)){
+          card.remove();documentCards.delete(id);
+        }
+        const selection=new Set(interaction.ids);
+        if(interaction.block)selection.add(interaction.block);
+        for(const n of docView.querySelectorAll<HTMLElement>('.adcn-block-item.picked,.adcn-block-item.selected,.table-tag-picked')){
+          if(n.dataset.block)lastSelection.add(n.dataset.block);
+        }
         let cursor=docView.querySelector<HTMLElement>('.doc-heading')!;
         for(const {blocks,...heading} of state.sections){
-          const old=cards.get(heading.id);
+          const old=documentCards.get(heading.id);
           const card=old&&sameView(renderedHeadings.get(old),heading)?old:createSectionCard(heading);
-          card.classList.toggle('selected',heading.id===interaction.section);
-          if(heading.number)liveTags?.add(heading.id);
-          card.classList.toggle('picked',interaction.ids.has(heading.id));
-          const children=new Map<string,HTMLElement>();
-          if(old)for(const child of old.querySelectorAll<HTMLElement>(':scope > .adcn-block-item')){
-            children.set(child.dataset.block!,child);
+          if(old!==card){
+            structureChanged=true;
+            old?.remove();documentCards.set(heading.id,card);mounted.push(card.firstElementChild as HTMLElement);
           }
+          if(card!==cursor.nextElementSibling){structureChanged=true;cursor.after(card)}
+          cursor=card;
+          card.classList.toggle('selected',heading.id===interaction.section);
+          card.classList.toggle('picked',interaction.ids.has(heading.id));
+          const ordered=sameSurvivors(card,blocks);
+          cardOrder.set(card,blocks.map(b=>b.id));
           let last:HTMLElement|null=null;
           for(const block of blocks){
-            const prior=children.get(block.id);
-            const reusable=prior&&(block.kind!=='math'||formulaBlocks.has(prior)===deferMath)&&
-              sameView(renderedBlocks.get(prior),block);
-            const node=prior&&reusable?prior:createBlock(heading,block,state.activeDocumentId!,loadedImages,deferMath);
-            node.classList.toggle('selected',block.id===interaction.block);
-            liveTags?.add(block.id);
-            node.classList.toggle('picked',interaction.ids.has(block.id));
-            if(block.kind==='table')node.classList.toggle('table-tag-picked',interaction.ids.has(block.id));
-            if(prior&&prior!==node)prior.remove();
-            children.delete(block.id);
+            const token=state.renderTokens?.[block.id];
+            if(typeof token==='number')renderTokens.set(block,token);
+            const prior=documentBlocks.get(block.id);
+            let node=prior;
+            if(!node||!reuseBlock(node,block,deferMath,delta)){
+              if(prior)forgetBlock(prior);
+              node=createBlock(heading,block,state.activeDocumentId!,loadedImages,deferMath);
+              documentBlocks.set(block.id,node);
+              mounted.push(node);
+              if(formulaBlocks.has(node)){nearbyMath.observe(node);mathMeasure.observe(node)}
+            }
+            if(node!==prior||lastSelection.has(block.id)||selection.has(block.id)){
+              node.classList.toggle('selected',block.id===interaction.block);
+              node.classList.toggle('picked',interaction.ids.has(block.id));
+              if(block.kind==='table')node.classList.toggle('table-tag-picked',interaction.ids.has(block.id));
+            }
+            if(ordered&&prior===node){last=node;continue}
             if(last){if(last.nextElementSibling!==node)last.after(node)}
             else if(node.parentElement!==card||node.previousElementSibling?.classList.contains('adcn-block-item')){
               const first=card.querySelector(':scope > .adcn-block-item');
@@ -7742,27 +8181,16 @@
             }
             last=node;
           }
-          for(const removed of children.values())removed.remove();
-          if(card!==cursor.nextElementSibling)cursor.after(card);
-          cursor=card;
-          if(old&&old!==card)old.remove();
-          cards.delete(heading.id);
         }
-        for(const removed of cards.values())removed.remove();
-        if(liveTags)interaction.retain(liveTags);
+        lastSelection=selection;
+        if(interaction.ids.size||interaction.block)interaction.retain(liveTags);
         if(interaction.host&&!interaction.host.isConnected)interaction.host=null;
         syncOutlineSelection();
         loadedImages.clear();
-        if(deferMath){
-          const live=new Set<string>();
-          for(const node of docView.querySelectorAll<HTMLElement>('.adcn-block-item.math')){
-            live.add(node.dataset.block!);
-            nearbyMath.observe(node);mathMeasure.observe(node);
-          }
-          for(const id of mathSizes.keys())if(!live.has(id))mathSizes.delete(id);
-        }
-        button(docView,icon('Plus')+t('Add content'),appendText,'dim end');
-        applyFold();updateCount();layoutPages();
+        if(!docView.querySelector(':scope > .end'))button(docView,icon('Plus')+t('Add content'),appendText,'dim end');
+        if(structureChanged||lastFilter||folded.size||tagFilter.size)applyFold();
+        updateCount(true);
+        if(!retain||spread||viewZoom<100||layoutFrame||zoomChanged)layoutPages();
         if(state.activeDocumentId&&!openedThisSession.has(state.activeDocumentId)){
           openedThisSession.add(state.activeDocumentId);
           if(!state.readOnly&&state.sections.some(s=>s.blocks.some(b=>b.kind==='math')))
@@ -7773,12 +8201,12 @@
         else el('properties').textContent=t('Select a section or block.');
     }
     paintClipboard();
-    syncBrowseMode();
+    syncBrowseMode(retain?mounted:undefined);
     updateChromeFromState(state);
     if(sameDoc){
       pane.scrollTop=scrollTop;
       pane.scrollLeft=scrollLeft;
-      el('pane-left').scrollTop=outlineTop;
+      sidebarScroll.scrollTop=outlineTop;
       el('pane-right').scrollTop=propertiesTop;
       for(const [id,x] of tableOffsets){
         const view=pane.querySelector<HTMLElement>('[data-block="'+CSS.escape(id)+'"] > .size-viewport');
@@ -7787,25 +8215,8 @@
     }
 
     if(!sameDoc&&!returning){pane.scrollTop=0;pane.scrollLeft=0}
-    if (nextFocusTarget) {
-      if (isBrowseMode()) {
-        nextFocusTarget = null;
-      } else {
-      const targetEl = document.querySelector(
-        `[data-draft-key="${nextFocusTarget.draftKey}"]`,
-      ) as HTMLInputElement | HTMLTextAreaElement | null;
-      if (targetEl) {
-        if(nextFocusTarget.reveal){
-          targetEl.focus({preventScroll:true});
-          if(spread)layoutPages();
-          targetEl.scrollIntoView({block:'nearest',inline:'nearest'});
-        }else focusInserted(targetEl);
-        const pos = Math.min(nextFocusTarget.caretOffset, targetEl.value.length);
-        targetEl.setSelectionRange(pos, pos);
-        trackInsertion(targetEl);
-      }
-      nextFocusTarget = null;
-      }
+    if(insertionFocus&&!isBrowseMode()){
+      focusInsertion(insertionFocus);
     } else if(returning){
       if(isBrowseMode())browseReturn??=returning.point;
       else restorePoint(returning.point,false);
@@ -7853,30 +8264,45 @@
       if(item.level<level){folded.delete(item.id);level=item.level}
     }
   }
-  function insertFromPanel(section:string,index:number|undefined,action:()=>Promise<DesktopCommandResultLike>){
-    return runAction(action,section,true,{index,origin:panelReturn});
+  function insertFromPanel(section:string,index:number|undefined,action:()=>Promise<ActionResult>){
+    return runAction(action,section,true,{panel:{index},origin:panelReturn});
   }
-  async function runAction(actionFn: () => Promise<DesktopCommandResultLike>,insertSection?:string,record=true,
-      insertion?:{index?:number;origin?:EditorPoint}): Promise<void> {
+  const commitEdit=EditorTransaction.create<ActionResult,DesktopViewStateLike,EditorPoint>({
+    current:()=>currentState?.activeDocumentId,
+    record:rememberBefore,
+    render:res=>renderState(res.state,res.cellDelta,res.insertionFocus),
+    finish:rememberAfter
+  });
+  async function runAction(actionFn:()=>Promise<ActionResult>,insertSection?:string,record=true,
+      insertion?:InsertOrigin):Promise<void>{
     const prev=currentState?.activeDocumentId;
     if(!await draftsReady()||prev!==currentState?.activeDocumentId)return;
     extraStatusNote='';
     const point=record?(insertion?.origin??editorPoint()):undefined;
     const res = await actionFn();
+    if(prev!==currentState?.activeDocumentId)return;
     if(!res.ok){
-      nextFocusTarget=null;updateChromeFromState(res.state);
+      updateChromeFromState(res.state);
       if(res.message&&!res.state.lastError)tip(res.message);
       return;
     }
-    const recorded=record&&rememberBefore(point,res.state);
-    if(insertSection)revealInsertion(res.state,insertSection);
-    renderState(res.state);
-    if(insertion&&insertion.origin===panelReturn){
-      const blocks=res.state.sections.find(s=>s.id===insertSection)?.blocks;
-      const id=blocks?.at(insertion.index??-1)?.id;
-      if(id)resumePanel(tagPoint(res.state,id),false);
-    }
-    if(recorded)rememberAfter(res.state);
+    commitAction(res,insertSection,point,insertion);
+  }
+  function commitAction(res:ActionResult,insertSection?:string,point?:EditorPoint,insertion?:InsertOrigin){
+    commitEdit(res,point,{
+      prepare:()=>{if(insertSection)revealInsertion(res.state,insertSection)},
+      settle:()=>{
+        if(res.selectInserted&&!isBrowseMode()){
+          const node=documentBlocks.get(res.selectInserted);
+          if(node)selectCanvasTag(node);
+        }
+        if(insertion?.panel&&!res.insertionFocus&&insertion.origin===panelReturn){
+          const blocks=res.state.sections.find(s=>s.id===insertSection)?.blocks;
+          const id=blocks?.at(insertion.panel.index??-1)?.id;
+          if(id)resumePanel(tagPoint(res.state,id),false);
+        }
+      }
+    });
   }
 
   const savingEquations=new Set<string>();
@@ -7884,7 +8310,8 @@
   const browseButton=el('btn-browse') as HTMLButtonElement;
   let browseReturn:EditorPoint|undefined;
   browseButton.addEventListener('mousedown',e=>{if(e.button===0)e.preventDefault()});
-  function syncBrowseMode(){
+  function syncBrowseMode(mounted?:HTMLElement[]){
+    const prior=el('adcn').hasAttribute('data-browse');
     const locked=isBrowseMode();
     el('adcn').toggleAttribute('data-browse',locked);
     browseButton.setAttribute('aria-pressed',String(browseMode));
@@ -7904,16 +8331,16 @@
       btn.disabled=locked||(!!tag&&!WIRED_TAG_IDS.has(tag));
       if(tag)btn.draggable=!btn.disabled;
     }
-    if(docView){
-      for(const field of docView.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>(
+    for(const root of mounted&&prior===locked?mounted:docView?[docView]:[]){
+      for(const field of root.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>(
         '.adcn-title-input,textarea.adcn-textarea,.adcn-table-cell-input,.table-header-input')){
         field.readOnly=locked;
         field.tabIndex=locked?-1:0;
       }
-      for(const area of docView.querySelectorAll<HTMLTextAreaElement>('.source textarea')){
+      for(const area of root.querySelectorAll<HTMLTextAreaElement>('.source textarea')){
         area.readOnly=locked;
       }
-      for(const sel of docView.querySelectorAll<HTMLSelectElement>('.code select')){
+      for(const sel of root.querySelectorAll<HTMLSelectElement>('.code select')){
         sel.disabled=locked;
       }
     }
@@ -8140,14 +8567,15 @@
         if(!await draftsReady()||currentState?.activeDocumentId!==doc)return;
         const result=await api.edit({action:'deleteTags',documentId:doc,ids:[...ids],headingOnly});
         if(!result.ok){tip(result.message??'Could not delete selection.');return}
-        rememberBefore(point,result.state);
-        interaction.reset();
-        renderState(result.state);
-        if(previous){
-          const node=tagNodes().find(n=>tagId(n)===previous&&!n.closest('[hidden]'));
-          if(node)selectCanvasTag(node);
-        }else if(point?.mode==='Selected')clearCanvasSelection();
-        rememberAfter(result.state);
+        if(!commitEdit(result,point,{
+          prepare:()=>interaction.reset(),
+          settle:()=>{
+            if(previous){
+              const node=tagNodes().find(n=>tagId(n)===previous&&!n.closest('[hidden]'));
+              if(node)selectCanvasTag(node);
+            }else if(point?.mode==='Selected')clearCanvasSelection();
+          }
+        },doc))return;
         const deleted=result.state.documents.find(d=>d.id===doc)!;
         tip(pick('Deleted '+summary+'.','已删除 '+summary+'。'));
         const notice=el('notice');
@@ -8199,12 +8627,21 @@
     void removeTags(picked);
   });
 
-  // Native clipboard TSV paste into active section
+  // Native image and TSV paste into the active section
   document.addEventListener('paste', (ev) => {
     const activeTag = document.activeElement?.tagName;
     if(isBrowseMode()||document.querySelector('dialog[open]')||currentState?.layout.activeView!=='document')return;
     if ((activeTag === 'INPUT'||activeTag==='TEXTAREA')&&!document.activeElement?.matches('.adcn-textarea'))return;
     const text = ev.clipboardData?.getData('text/plain') ?? '';
+    if(!ev.defaultPrevented&&!text.trim()&&!text.includes('\t')&&ev.clipboardData?.files.length&&
+       Array.from(ev.clipboardData.files).some(file=>file.type.startsWith('image/'))){
+      const gap=selectionInsertionPoint();
+      if(!gap||!currentState.activeDocumentId)return;
+      ev.preventDefault();
+      const section=gap.section?.id??'intro-'+currentState.activeDocumentId;
+      void runAction(()=>api.pasteImage(section,gap.index),section);
+      return;
+    }
     const fromTable=TableEditing.clipboardTable(text,ev.clipboardData?.getData('text/html')??'');
     if(!ev.defaultPrevented&&(text.includes('\t')||(fromTable&&text.trim()))){
       const gap=selectionInsertionPoint();
@@ -8251,6 +8688,24 @@
   });
   // Keep the editor nodes in place so zoom never replaces an IME draft, selection or undo stack.
   const pagePane=el('pane-center'),sheet=el('doc-view');
+  sheet.addEventListener('pointerdown',e=>{
+    if(e.button!==0||drag||interaction.mode!=='Selected'||isDocReadOnly()||isBrowseMode())return;
+    const target=e.target as Element;
+    const block=target.closest<HTMLElement>('.adcn-block-item:is(.paragraph,.conclusion,.math,.image,.code)');
+    if(!block||!interaction.ids.has(tagId(block))||
+       target.closest('button,a,input,select,.eq-ref,.tag-gutter,.size-handle,[contenteditable]'))return;
+    // Native scrollbars belong to the formula/preview/code viewport.
+    if(target instanceof HTMLElement&&target.matches('.equation-content,.katex-display,textarea,.size-viewport')&&
+       (e.offsetX>=target.clientWidth||e.offsetY>=target.clientHeight))return;
+    const gutter=block.querySelector<HTMLElement>(':scope > .tag-gutter');
+    if(gutter)beginSheetDrag(e,gutter,'block',tagId(block),true);
+  });
+  sheet.addEventListener('mousedown',e=>{
+    if(!drag?.fromContent||e.button!==0)return;
+    if(e.detail>1){finishDrag();return}
+    e.preventDefault();
+  },true);
+  sheet.addEventListener('dragstart',e=>{if(drag?.fromContent)e.preventDefault()});
   // A shorter last row can clamp scrollTop before the caret or selection is restored.
   // Reserve only the missing space, releasing it as the reader scrolls back up.
   const tableSpace=document.createElement('div');
@@ -8266,37 +8721,29 @@
   }
   // Pin a cell in screen coordinates across both local reflow and table replacement.
   // Resolve by address again after layout. Never keep a detached cell for later scrolls.
-  function pinTable(table:HTMLTableElement,preferred?:string){
-    const viewport=table.closest<HTMLElement>('.size-viewport')!;
-    const paneBox=pagePane.getBoundingClientRect(),box=viewport.getBoundingClientRect();
-    const top=pagePane.scrollTop,left=pagePane.scrollLeft,x=viewport.scrollLeft;
-    const lookup=(grid:HTMLTableElement,key:string)=>grid.querySelector<HTMLElement>('[data-address="'+key+'"]');
-    let cell=preferred?lookup(table,preferred):table.querySelector<HTMLElement>('.cell-picked');
-    const bounds=cell?.getBoundingClientRect();
-    // Whole-table sizing has no active cell. Keep the same part of the
-    // visible row under the viewport center even when that row changes height.
-    let fraction=0;
-    if(!preferred&&(!bounds||bounds.bottom<paneBox.top||bounds.top>paneBox.bottom)){
-      const y=(paneBox.top+paneBox.bottom)/2;
-      const hit=document.elementFromPoint(box.left+box.width/2,y)?.closest<HTMLElement>('[data-address]');
-      if(hit&&table.contains(hit)){
-        cell=hit;
-        const row=hit.getBoundingClientRect();
-        fraction=(y-row.top)/row.height;
-      }else cell=null;
-    }
-    const key=cell?.dataset.address,rect=cell?.getBoundingClientRect();
-    return (grid=table,destination=key)=>{
-      if(!grid.isConnected||pagePane.hidden)return;
-      const view=grid.closest<HTMLElement>('.size-viewport')!;
-      pagePane.scrollLeft=left;
-      view.scrollLeft=x;
-      const now=destination&&lookup(grid,destination)?.getBoundingClientRect();
-      const target=rect&&now?pagePane.scrollTop+now.top-rect.top+fraction*(now.height-rect.height):top;
-      reserveTableSpace(target);
-      pagePane.scrollTop=target;
-      if(rect&&now&&view.scrollWidth>view.clientWidth)view.scrollLeft+=(now.left-rect.left)*100/viewZoom;
+  type TableRange=ViewportController.TableRange;
+  // Capture before touching the DOM. Selection, toolbar and layout must settle
+  // before the one final viewport correction, including during history replay.
+  function beginTableRefresh(table:HTMLTableElement,start?:string,range?:TableRange){
+    const restore=pinTable(table,start,range);
+    const props=el('pane-right'),propsTop=props.scrollTop,top=pagePane.scrollTop;
+    return (grid:HTMLTableElement,plan:{
+      keys:string[];point?:TableEditing.CellSelection;keepSelection?:boolean;
+      remap?:(key:string)=>string;layout?:boolean;afterSelection?:()=>void;
+      history?:{from:number;to:number}
+    })=>{
+      if(!grid.isConnected||grid.closest('[hidden]'))return;
+      if(plan.layout)layoutPages();
+      if(!plan.keepSelection||plan.point&&!grid.contains(document.activeElement))
+        TableEditing.restore(grid,plan.keys,plan.point);
+      plan.afterSelection?.();
+      props.scrollTop=propsTop;
+      const h=plan.history;
+      restore(grid,plan.remap,h&&Math.abs(h.from-top)<2?h.to:undefined);
     };
+  }
+  function pinTable(table:HTMLTableElement,preferred?:string,range?:TableRange){
+    return ViewportController.pinTable(pagePane,()=>viewZoom,reserveTableSpace,table,preferred,range);
   }
   function trimTableSpace(){
     if(tableSpace.isConnected&&!pagePane.hidden)reserveTableSpace(pagePane.scrollTop);
@@ -8471,8 +8918,12 @@
     const selection=TableEditing.selection();
     const doc=currentState?.activeDocumentId;
     const grid=selection&&docView?.querySelector<HTMLTableElement>('[data-block="'+CSS.escape(selection.id)+'"] .adcn-table');
-    const restoreView=grid?pinTable(grid,selection?.anchor):undefined;
+    const finish=grid?beginTableRefresh(grid,selection?.anchor,selection):undefined;
+    let previous:EditorPoint|undefined;
     let resume:EditorPoint|undefined;
+    let restoreText:TextRedo[]|undefined;
+    const pane=el('pane-center');
+    let viewport:{anchor?:ViewAnchor;top:number;left:number}|undefined;
     await runAction(async()=>{
       const point=editorPoint();
       const result=direction==='undo'?await api.undo(expected):await api.redo();
@@ -8481,26 +8932,70 @@
       if(result.ok&&tx&&doc&&doc===result.state.activeDocumentId){
         const entry=viewHistory.get(historyKey(doc,tx));
         if(entry){
+          previous=direction==='undo'?entry.after:entry.before;
           if(direction==='undo'){
             entry.after??=point;
+            if(point?.mode==='Editing'&&point.untouched&&textRedos.at(-1)?.key===point.key)
+              entry.textRedo=textRedos.slice();
             resume=entry.before;
-          }else resume=entry.after;
+          }else {
+            resume=entry.after;
+            restoreText=entry.textRedo;
+            delete entry.textRedo;
+          }
         }
       }
-      return result;
+      // Capture immediately before render. Rows added above the viewport
+      // can move the visible content even when scrollTop is unchanged.
+      if(resume&&!selection&&doc===currentState?.activeDocumentId)
+        viewport=ViewportController.capture(pane,spread);
+      const cellDelta=result.ok&&tx&&doc&&doc===result.state.activeDocumentId&&
+        currentState?.historyCursor?.[direction]===tx?cellHistory.get(historyKey(doc,tx)):undefined;
+      return cellDelta?{...result,cellDelta}:result;
     },undefined,false);
-    if(resume&&!selection){restorePoint(resume);return}
+    if(resume&&!selection){
+      // History owns the selection and caret, never a later user scroll.
+      restorePoint(resume,false);
+      if(viewport&&doc===currentState?.activeDocumentId){
+        ViewportController.preserve(pane,ViewportController.historyView(viewport,previous,resume));
+      }
+      if(restoreText?.length&&redoTarget(restoreText.at(-1)!)){
+        textRedos.push(...restoreText);updateRedo();
+      }
+      return;
+    }
     if(!selection||doc!==currentState?.activeDocumentId||isBrowseMode())return;
     const table=docView?.querySelector<HTMLTableElement>('[data-block="'+CSS.escape(selection.id)+'"] .adcn-table');
     if(!table||table.closest('[hidden]'))return;
-    if(!table.contains(document.activeElement))TableEditing.restore(table,selection.keys,selection);
-    restoreView?.(table);
+    // Re-selecting the same content after inserting above changes its row
+    // address. Replay the transaction's selection, not the shifted live keys.
+    const from=previous?.mode==='Selected'?previous.cells:undefined;
+    const to=resume?.mode==='Selected'?resume.cells:undefined;
+    if(!finish)return;
+    if(from?.id===selection.id&&to?.id===selection.id&&previous&&resume){
+      const last=table.rows.length-2;
+      finish(table,{keys:to.keys,point:to,history:{from:previous.top,to:resume.top},
+        remap:key=>{
+          const [row,col]=key.split(':');
+          return Math.min(Number(row),last)+':'+col;
+        }
+      });
+    }else finish(table,{keys:selection.keys,point:selection,keepSelection:!!TableEditing.selection()});
+  }
+  // Formatting changes marks in document history without changing textarea
+  // contents. New native typing takes priority until its draft has committed.
+  function formatOwnsUndo(field:Element){
+    const key=(field as HTMLElement).dataset.draftKey;
+    const doc=currentState?.activeDocumentId,tx=currentState?.historyCursor?.undo;
+    if(!key||!doc||!tx||pendingDraftFlushes.has(key))return false;
+    const entry=viewHistory.get(historyKey(doc,tx));
+    return entry?.format&&entry.before.mode==='Editing'&&entry.before.key===key;
   }
   function undoDocument(){
     if(isBrowseMode())return;
     const field=document.activeElement;
     const native=!field?.matches('.table-header-input,.adcn-table-cell-input')||editedCells.has(field);
-    if(native&&!(field&&untouchedInsertions.has(field))&&isDocumentField()&&document.queryCommandEnabled('undo')&&document.execCommand('undo'))return;
+    if(native&&!(field&&(atInsertion(field)||formatOwnsUndo(field)))&&isDocumentField()&&document.queryCommandEnabled('undo')&&document.execCommand('undo'))return;
     void replayDocument('undo');
   }
   // Browse Mode locks editing, not manual commits of existing drafts.

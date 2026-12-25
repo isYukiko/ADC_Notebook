@@ -87,7 +87,9 @@ const notebookBridge = {
   updateConclusion: (blockId: string, text: string) =>
     ipcRenderer.invoke('adc:updateConclusion', blockId, text),
   saveImageAs: (doc:string,block?:string)=>ipcRenderer.invoke('adc:saveImageAs',doc,block),
+  copyImage: (doc:string,id:string,preview?:Uint8Array,cropped?:boolean)=>ipcRenderer.invoke('adc:copyImage',doc,id,preview,cropped),
   readImage: (doc: string, block?: string) => ipcRenderer.invoke('adc:readImage', doc, block),
+  extensionImage: (data:Uint8Array) => ipcRenderer.invoke('adc:extensionImage',data),
   pasteImage: (section:string, index:number, data?:Uint8Array) =>
     ipcRenderer.invoke('adc:pasteImage',section,index,data),
   insertImage: (section: string, index?: number) => ipcRenderer.invoke('adc:insertImage', section, index),

@@ -129,7 +129,7 @@ SOFTWARE.
       </div>
       <div id="format-bar" class="format-strip" role="toolbar" aria-label="Text formatting" hidden>
         <select id="text-size" aria-label="Font Size" title="Font Size"></select>
-        <button id="center-text" title="Center Text" aria-label="Center Text" aria-pressed="false" hidden><svg class="lucide" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M7 10h10M3 15h18M7 20h10"/></svg></button>
+        <button id="center-text" title="Text Alignment" aria-label="Text Alignment" hidden></button>
         <button data-format="bold" title="Bold (Ctrl+B)"><strong>B</strong></button>
         <button data-format="italic" title="Italic (Ctrl+I)"><em>I</em></button>
         <button data-format="strike" title="Strikethrough (Alt, H, 4)"><s>ab</s></button>
@@ -175,7 +175,7 @@ SOFTWARE.
       <div id="home-view" class="home"></div>
       <aside id="pane-left" class="left force" hidden>
         <div class="tit"><button id="outline-tab" class="sel">Outline</button><button id="files-tab">Files</button><button id="tag-filter" title="Filter by Tag" aria-label="Filter by Tag"><svg class="lucide" aria-hidden="true"><use href="#ic-ListFilter"/></svg><span hidden></span></button></div>
-        <div id="outline-list"></div><div id="files-list" hidden></div>
+        <div id="sidebar-scroll"><div id="outline-list"></div><div id="files-list" hidden></div></div>
       </aside>
       <div id="outline-resizer" role="separator" aria-orientation="vertical" aria-label="Resize Outline and Files" title="Drag to resize. Double-click to reset."></div>
       <main id="pane-center" class="pane" hidden><div id="doc-view" class="sheet"></div></main>
@@ -212,6 +212,9 @@ SOFTWARE.
 <script src="./table-editor.js"></script>
 <script src="./spread-layout.js"></script>
 <script src="./editor-commands.js"></script>
+<script src="./editor-transaction.js"></script>
+<script src="./insertion-resolver.js"></script>
+<script src="./viewport-controller.js"></script>
 <script src="./editor-focus.js"></script>
 <script src="./editor-input.js"></script>
 <script src="./shortcut-settings.js"></script>

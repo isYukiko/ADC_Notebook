@@ -24,7 +24,7 @@
 
 1. **构建期复制与校验**：`npm run build` 执行 `tsc` 后运行 `dist/src/shell/copy-assets.js`，将 `node_modules/katex/dist/{katex.min.css,katex.min.js,fonts/*}` 与 `src/shell/renderer/{index.html,styles.css}` 复制到 `dist/`，并调用 `assertNoCdnReferences` 扫描外部 URL（`http://`、`https://`、`unpkg.com`、`jsdelivr.net`、`fonts.googleapis.com` 等），发现即中断构建。
 2. **运行期断网拦截**：`src/shell/main.ts` 在 `session.defaultSession.webRequest.onBeforeRequest` 拦截并取消所有非本地协议请求（仅放行 `file:`、`data:`、`blob:`、`about:`），同时注入严格 CSP（`connect-src 'none'`、`default-src 'self' file:`）并禁用新窗口与外部导航。
-3. **应用挂载点**：渲染进程入口 `src/shell/renderer/index.html` 提供 `#adcn-app-root` 挂载点，按顺序加载本地经典脚本：`katex.min.js` → `math/punctuation.js` → `math/wrap.js` → `i18n.js` → `grid-tools.js` → `table-editor.js` → `spread-layout.js` → `editor-commands.js` → `editor-focus.js` → `editor-input.js` → `shortcut-settings.js` → `extension-draft.js` → `renderer.js`。`preload.ts` 暴露环境桥 `window.adcShell` 和编辑桥 `window.adcNotebook`。后者通过受限 IPC 调用 `main.ts` 注册的处理器。文档操作由 `desktop-session.ts` 处理。
+3. **应用挂载点**：渲染进程入口 `src/shell/renderer/index.html` 提供 `#adcn-app-root` 挂载点，按顺序加载本地经典脚本：`katex.min.js` → `math/punctuation.js` → `math/wrap.js` → `i18n.js` → `grid-tools.js` → `table-editor.js` → `spread-layout.js` → `editor-commands.js` → `editor-transaction.js` → `insertion-resolver.js` → `viewport-controller.js` → `editor-focus.js` → `editor-input.js` → `shortcut-settings.js` → `extension-draft.js` → `renderer.js`。`preload.ts` 暴露环境桥 `window.adcShell` 和编辑桥 `window.adcNotebook`。后者通过受限 IPC 调用 `main.ts` 注册的处理器。文档操作由 `desktop-session.ts` 处理。
 
 ## 4. 开发、构建与验证命令
 
@@ -57,6 +57,9 @@ npm start
 ### 编辑命令与回归
 
 - `editor-commands.ts` 维护三态选区、可逆操作记录和保存互斥。正文用 ID 标识选区，Extension 用当前弹窗内的元素标识选区。读取选区使用只读集合，修改通过状态机方法完成。
+- `editor-transaction.ts` 协调编辑提交。先记录选区，再执行渲染或局部更新，最后恢复焦点并登记重做状态。跨异步操作传入原文档 ID，避免过期响应覆盖当前文档。表格和正文格式更新保留原有节点。
+- `insertion-resolver.ts` 解析选区和拖放落点。保留插入点两侧的 ID，松手使用预览结果。直接投在折叠标题上插入正文开头，投在下方间隙则追加到整个子树之后。
+- `viewport-controller.ts` 管理阅读锚点、最小滚动和主动导航。撤销时若仍停留在自动跳转的落点，则返回原位置。用户随后滚动过时优先保留视野。表格按可见单元格和合并行校正偏移。
 - `editor-focus.ts` 管理焦点归属、编辑状态判定和弹窗生命周期。状态指示器读取当前编辑器的状态，单元格编辑仍由 `table-editor.ts` 处理。
 - `editor-input.ts` 处理按键重复、双 Enter、快捷键映射和导航。正文与 Extension 使用同一映射入口，优先处理最上层确认框和弹出菜单。新增绑定时不要在子编辑器再次解析原始快捷键。
 - `shortcut-settings.ts` 管理 Help 中的快捷键分组、查找、录入及冲突检查。正文插入和表格换行使用不同的按键作用范围。浏览模式可以选中、复制标签，剪切和粘贴需要退出浏览模式。

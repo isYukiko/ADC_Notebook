@@ -54,7 +54,7 @@ export function rebase(b:TableBlock,map:MapPoint,flip=false):TableBlock{
       const text=formula(cell.text,map,flip);return text===cell.text?cell:{...cell,text};
     }))};
 }
-export function editGrid(b:TableBlock,keys:Set<string>,action:GridAction,covered:Set<string>,paste?:string[][]):TableBlock{
+export function editGrid(b:TableBlock,keys:Set<string>,action:GridAction,covered:Set<string>,paste?:string[][],dirty?:Set<string>):TableBlock{
   let top=Infinity,left=Infinity,bottom=-1,right=-1;
   const rs=new Set<number>(),cs=new Set<number>();
   const styles={...b.cellStyles},spans={...b.spans};
@@ -91,6 +91,7 @@ export function editGrid(b:TableBlock,keys:Set<string>,action:GridAction,covered
         if(covered.has(key)||spans[key])throw Error('Fill cannot overwrite merged cells.');
         const map=move(r-y,c-x);
         const text=next?.(i-first)??formula(values[offset]!,map);
+        dirty?.add(key);
         if(r===-1)headers[c]=text;
         else{
           let row=changed.get(r);
@@ -115,6 +116,7 @@ export function editGrid(b:TableBlock,keys:Set<string>,action:GridAction,covered
     if(rule&&(!validRule(rule)||!extreme&&(!valid(rule.a)||(['between','outside'].includes(rule.op)&&!valid(rule.b)))))
       throw Error('Enter a number, quantity or cell reference.');
     for(const k of keys){
+      dirty?.add(k);
       const [r,c]=point(k),s={...styles[k]};
       if(rule){
         const map=move(r-top,c-left);
@@ -132,6 +134,7 @@ export function editGrid(b:TableBlock,keys:Set<string>,action:GridAction,covered
     const write=(r:number,c:number,text:string)=>{
       const k=r+':'+c,cell=cells[r+1]![c]!;
 
+      dirty?.add(k);
       if(spans[k]&&text!==cell.text)spans[k]={...spans[k]!,lengths:undefined};
       cells[r+1]![c]={...cell,text};
     };

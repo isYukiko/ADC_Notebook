@@ -1,5 +1,23 @@
 // Loaded as a local classic script, like the rest of the isolated renderer.
 namespace TableEditing {
+  export function nextAlignment(current:string|undefined){
+    if(current==='mixed')return 'left' as const;
+    return current==='center'?'right' as const:current==='right'?'left' as const:'center' as const;
+  }
+  export function showAlignment(button:HTMLElement,value:string,image=false){
+    const current=value==='center'||value==='right'||value==='mixed'?value:'left';
+    const t=UiI18n.t;
+    const label=t(image?'Alignment':'Text Alignment')+' · '+t(current==='mixed'?'Mixed':current==='right'?'Right':current==='center'?'Center':'Left');
+    button.title=label;button.setAttribute('aria-label',label);
+    if(button.dataset.align===current)return;
+    button.dataset.align=current;
+    if(current==='mixed'){
+      button.innerHTML='<svg class="lucide" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4.5h18 M3 9.5h10 M7 14.5h10 M11 19.5h10"/></svg>';
+      return;
+    }
+    const x=current==='right'?11:current==='center'?7:3;
+    button.innerHTML='<svg class="lucide" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4.5h18 M'+x+' 9.5h10 M3 14.5h18 M'+x+' 19.5h10"/></svg>';
+  }
   type Style=import('../../contracts').CellStyle;
   type Action=import('../../tables').CellAction;
   type Cell=HTMLTableCellElement;
@@ -60,6 +78,7 @@ namespace TableEditing {
     memoryKey:string;
     data:Data;
     axes:boolean;
+    pinSelection?:(key:string)=>()=>void;
     readOnly?:()=>boolean;
     tip:(message:string)=>void;
     show:(title:string,html:string)=>void;
@@ -70,7 +89,8 @@ namespace TableEditing {
     palette:(tool:HTMLElement,kind:'color'|'background',apply:(value:string|null)=>void)=>void;
     place:(menu:HTMLElement,x:number,y:number)=>void;
     history:(menu:HTMLElement)=>void;
-    commit:(keys:string[],change:Action)=>void;
+    commit:(keys:string[],change:Action)=>Promise<void>;
+    enqueue:(task:()=>Promise<void>)=>Promise<void>;
     popup:(x:number,y:number,items:[string,()=>void][],menu?:HTMLElement)=>void;
     branch:(trigger:HTMLButtonElement,build:(menu:HTMLElement)=>void)=>void;
   };
@@ -94,16 +114,21 @@ namespace TableEditing {
     if(table)document.dispatchEvent(new CustomEvent('adc-cell-clear',{detail:table}));
     GridTools.stats();active?.reset();active=undefined;bar.hidden=true;bar.replaceChildren();
   }
-  export function update(table:HTMLTableElement,data:Data){
-    grids.get(table)?.update(data);
+  export function beforeReindex(table:HTMLTableElement){
+    if(active?.table===table)clear();
   }
-  export function paintMarks(cell:HTMLElement,style?:Style){
-    cell.style.fontWeight=style?.bold===undefined?'':style.bold?'700':'400';
-    cell.style.fontStyle=style?.italic?'italic':'';
-    cell.style.textDecoration=[style?.underline?'underline':'',style?.strike?'line-through':''].join(' ').trim();
+  export function update(table:HTMLTableElement,data:Data,styles:Options['styles'],structure?:Pick<Options,'spans'>){
+    grids.get(table)?.update(data,styles,structure);
   }
-  export function updateMarks(table:HTMLTableElement,keys:string[],styles:Options['styles']){
-    grids.get(table)?.updateMarks(keys,styles);
+  export function paintStyle(cell:HTMLElement,style?:Style){
+    const s=cell.style;
+    s.borderStyle=style?.borders===undefined?'':[1,2,4,8].map(bit=>style.borders!&bit?'solid':'none').join(' ');
+    s.color=style?.color??'';
+    s.textAlign=style?.align??'';
+    s.fontSize=style?.size?style.size+'px':'';
+    s.fontWeight=style?.bold===undefined?'':style.bold?'700':'400';
+    s.fontStyle=style?.italic?'italic':'';
+    s.textDecoration=[style?.underline?'underline':'',style?.strike?'line-through':''].join(' ').trim();
   }
   export function selection(){
     return active?.selection();
@@ -141,26 +166,34 @@ namespace TableEditing {
     if(!text||event.target instanceof HTMLTextAreaElement&&!text.includes('\t'))return;
     event.stopImmediatePropagation();event.preventDefault();active.paste(text,event.clipboardData?.getData('text/html'));
   },true);
+  const formatKeys=new Map([
+    ['Ctrl+B','bold'],['Ctrl+I','italic'],['Ctrl+U','underline'],
+    ['Ctrl+Shift+X','strike'],['Ctrl+Shift+C','color'],['Ctrl+Shift+H','fill'],
+  ]);
   document.addEventListener('keydown',event=>{
     if(!active||event.isComposing||document.querySelector('dialog[open],#adcn-context-menu:not([hidden])'))return;
 
     if(active.key(event)){event.stopImmediatePropagation();event.preventDefault();return}
     if(event.key==='Escape'){clear();return}
     if(active.isReadOnly())return;
-    if(!event.ctrlKey||event.altKey||event.shiftKey)return;
-    const key=event.key.toLowerCase();
-    const mark=key==='b'?'bold':key==='i'?'italic':key==='u'?'underline':undefined;
-    if(mark){
-      event.preventDefault();event.stopImmediatePropagation();
-      active.toggle(mark);
-    }
+    if(!event.ctrlKey||event.metaKey||event.altKey||bar.hidden)return;
+    const tool=formatKeys.get(EditorInput.chord(event));
+    if(!tool)return;
+    event.preventDefault();event.stopImmediatePropagation();
+    if(!event.repeat)bar.querySelector<HTMLButtonElement>('[data-tool="'+tool+'"]')?.click();
   },true);
 
   export function mount(table:HTMLTableElement,options:Options){
     grids.set(table,new Grid(table,options));
   }
   class Grid {
-    private cells:Cell[];
+    private cells:Cell[]=[];
+    private removeAxes?:()=>void;
+    private indexCells(){
+      this.cells=Array.from(this.table.querySelectorAll<Cell>('[data-address]'));
+      this.removeAxes?.();
+      if(this.opts.axes)this.removeAxes=GridTools.coordinates(this.table,(axis,i,e)=>this.axis(axis,i,e));
+    }
     private selected=new Set<Cell>();
     private fillHandle?:HTMLSpanElement;
     private cancelFill?:()=>void;
@@ -168,8 +201,7 @@ namespace TableEditing {
     private start?:Cell;
     private end?:Cell;
     constructor(readonly table:HTMLTableElement,private opts:Options){
-      this.cells=Array.from(table.querySelectorAll<Cell>('[data-address]'));
-      if(this.opts.axes)GridTools.coordinates(table,(axis,i,e)=>this.axis(axis,i,e));
+      this.indexCells();
       table.addEventListener('focusin',e=>{
         const cell=(e.target as Element).closest<Cell>('[data-address]');
         if(cell&&!this.selected.has(cell))this.select([cell],cell);
@@ -276,6 +308,8 @@ namespace TableEditing {
       this.select(this.cells.filter(c=>row(c)<bottom&&row(c)+c.rowSpan>top&&col(c)<right&&col(c)+c.colSpan>left),a);
     }
     private select(cells:Cell[],anchor:Cell,revealProperties=true){
+      // Opening the toolbar can change the workspace origin on the first selection.
+      const restore=revealProperties&&active!==this?this.opts.pinSelection?.(address(anchor)):undefined;
       // Range selection and keyboard navigation can run without a bubbling click.
       if(active!==this){clear();active=this}
       this.anchor=anchor;
@@ -293,6 +327,7 @@ namespace TableEditing {
       GridTools.stats(this.selected,this.opts.data);
       this.toolbar();
       this.showFill();
+      restore?.();
     }
     private showFill(){
       this.fillHandle?.remove();
@@ -416,21 +451,17 @@ namespace TableEditing {
     private focus(c:Cell){
       c.tabIndex=-1;c.focus({preventScroll:true});
     }
-    updateMarks(keys:string[],styles:Options['styles']){
-      this.opts.styles=styles;
-      const changed=new Set(keys);
-      for(const cell of this.cells){
-        const key=address(cell);
-        if(changed.has(key))paintMarks(cell,styles?.[key]);
+    update(data:Data,styles:Options['styles'],structure?:Pick<Options,'spans'>){
+      if(structure){
+        this.opts.spans=structure.spans;
+        this.axisStart=undefined;this.partialAxis=false;
+        this.indexCells();
       }
-      if(active===this&&this.anchor)this.toolbar();
-    }
-    update(data:Data){
       this.opts.data=data;
+      this.opts.styles=styles;
       if(active===this){
         GridTools.stats(this.selected,data);
-        const fill=bar.querySelector<HTMLElement>('[data-tool=fill]');
-        if(fill)this.reflectPaint(fill,'fill');
+        if(this.anchor)this.toolbar();
       }
     }
     key(e:KeyboardEvent){
@@ -712,10 +743,12 @@ namespace TableEditing {
     }
     private style(s:Style){this.apply({op:'style',style:s})}
     private reflectPaint(button:HTMLElement,id:'color'|'fill'){
-      paintState(button,id==='color',[...this.selected].map(cell=>{
-        const k=address(cell);
-        return (id==='fill'?this.opts.data.fills[k]:undefined)??this.opts.styles?.[k]?.[id];
-      }));
+      // The fill control edits only the manual layer. A rule may mask it.
+      const keys=[...this.selected].map(cell=>address(cell));
+      paintState(button,id==='color',keys.map(k=>this.opts.styles?.[k]?.[id]));
+      if(id==='fill'&&keys.some(k=>this.opts.data.fills[k])){
+        button.title+=' · Conditional formatting overrides manual fill';
+      }
     }
     private markState(key:'bold'|'italic'|'underline'|'strike'){
       let value:boolean|undefined;
@@ -745,7 +778,6 @@ namespace TableEditing {
         split:'M12 3v18M9 12H2m3-3-3 3 3 3M15 12h7m-3-3 3 3-3 3',
       };
       const t=UiI18n.t;
-      const first=this.opts.styles?.[address(this.anchor!)]??{};
       const size=document.createElement('select');
       size.title=t('Font Size')+' (pt)';
       size.setAttribute('aria-label',t('Font Size'));
@@ -762,17 +794,19 @@ namespace TableEditing {
       }
       size.onchange=()=>this.style({size:Number(size.value)*4/3});
       bar.append(size);
-      const alignments=['left','center','right'] as const;
-      const names={left:t('Left'),center:t('Center'),right:t('Right')};
-      const current=first.align??'left';
+      const keys=[...this.selected].map(cell=>address(cell));
+      const alignment=()=>{
+        const values=new Set(keys.map(key=>this.opts.styles?.[key]?.align??'left'));
+        return values.size===1?values.values().next().value!:'mixed';
+      };
       const align=tool('align','',t('Text Alignment'),()=>{
-        const r=align.getBoundingClientRect();
-        this.opts.popup(r.left,r.bottom+4,alignments.map(value=>[names[value],()=>this.style({align:value})]));
+        // Capture the cells now but resolve the next value after prior edits.
+        void this.opts.enqueue(async()=>{
+          if(this.isReadOnly()||!this.table.isConnected)return;
+          await this.opts.commit(keys,{op:'style',style:{align:nextAlignment(alignment())}});
+        }).catch(()=>this.opts.tip('Could not change alignment.'));
       });
-      align.title+=' · '+names[current];
-      align.setAttribute('aria-haspopup','menu');
-      const start=current==='right'?10:current==='center'?7:4;
-      align.innerHTML='<svg class="lucide" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4.5h16 M'+start+' 9.5h10 M4 14.5h16 M'+start+' 19.5h10"/></svg>';
+      showAlignment(align,alignment());
       bar.append(align);
       // Reuse the exact text controls, including SVGs and semantic marks.
       for(const id of ['bold','italic','strike','underline','color','fill'] as const){
@@ -787,7 +821,7 @@ namespace TableEditing {
           b.setAttribute('aria-label',label);
           b.title=label+UiI18n.pick(' · Right-click to choose',' · 右键选色');
           this.reflectPaint(b,id);
-          const active=!!first[id]&&[...this.selected].every(c=>this.opts.styles?.[address(c)]?.[id]===first[id]);
+          const active=b.getAttribute('aria-pressed')==='true';
           b.onclick=e=>{
             e.stopPropagation();
             if(active)this.apply({op:'resetColor',key:id});

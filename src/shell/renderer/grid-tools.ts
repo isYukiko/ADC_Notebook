@@ -74,6 +74,7 @@ namespace GridTools {
       rows.forEach(({b},i)=>{b.style.top=(24+sizes[i]![0])+'px';b.style.height=sizes[i]![1]+'px'});
     });
     observer.observe(table);rows.forEach(({el})=>observer.observe(el));cols.forEach(({el})=>observer.observe(el));
+    return ()=>{observer.disconnect();axes.remove()};
   }
   export function rulePanel(current:Rule|undefined,show:(title:string,html:string)=>void,apply:(rule?:Rule)=>void){
     const t=UiI18n.t;

@@ -334,12 +334,12 @@ function insertTracks(block:TableBlock,key:string,side:InsertSide,count=1):Table
   return {...next,cellStyles:styles};
 }
 
-export function changeCells(block:TableBlock,keys:string[],action:CellAction):TableBlock{
+export function changeCells(block:TableBlock,keys:string[],action:CellAction,dirty?:Set<string>):TableBlock{
   const selected=new Set(keys);
   if(!selected.size)throw Error('Select cells first.');
   const covered=coveredCells(block);
   if(action.op==='fill'||action.op==='erase'||action.op==='deleteRows'||action.op==='deleteCols'||action.op==='transpose'||action.op==='rule'||action.op==='paste')
-    return editGrid(block,selected,action,covered,action.op==='paste'?parseExcelClipboardTsv(action.text):undefined);
+    return editGrid(block,selected,action,covered,action.op==='paste'?parseExcelClipboardTsv(action.text):undefined,dirty);
   if(action.op==='insert'){
     if(selected.size!==1||covered.has(keys[0]!))throw Error('Choose one visible insertion point.');
     return insertTracks(block,keys[0]!,action.side,action.count);
@@ -361,6 +361,7 @@ export function changeCells(block:TableBlock,keys:string[],action:CellAction):Ta
     if(r< -1||r>=block.rows.length||c<0||c>=block.headers.length)return;
     const position=r+':'+c,key=owners.get(position)??position;
     if(selected.has(key))return;
+    dirty?.add(key);
     styles[key]={...styles[key],borders:(styles[key]?.borders??15)&~bit};
   }
   const patch=action.op==='style'?cleanCellStyle(action.style):{};
@@ -398,6 +399,7 @@ export function changeCells(block:TableBlock,keys:string[],action:CellAction):Ta
       const h=span?.rows??1,w=span?.cols??1;
       for(let y=r;y<r+h;y++)for(let x=c;x<c+w;x++){
         const address=y+':'+x;
+        dirty?.add(address);
         styles[address]={...styles[address],borders:action.mode==='all'?15:0};
       }
       if(action.mode==='none'){
@@ -407,6 +409,7 @@ export function changeCells(block:TableBlock,keys:string[],action:CellAction):Ta
     }else if(action.op==='style'||action.op==='resetColor'){
       for(let row=r;row<r+(span?.rows??1);row++)for(let col=c;col<c+(span?.cols??1);col++){
         const address=row+':'+col;
+        dirty?.add(address);
         if(action.op==='resetColor'){
           const style={...styles[address]};
           delete style[action.key];

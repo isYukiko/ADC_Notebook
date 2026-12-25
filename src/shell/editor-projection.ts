@@ -1,3 +1,4 @@
+import {paragraphAlignment} from '../contracts/model';
 import type {Block,Document,Project,TableBlock,MathBlock} from '../contracts';
 import type {DesktopBlockView,DesktopSectionView} from './desktop-session';
 import {readRecord} from './ic-records';
@@ -34,7 +35,8 @@ function usesCaptions(block:Block){
   return 'nodes' in block&&block.nodes.some(n=>n.kind==='text'&&n.text.includes('[[eq:'));
 }
 export class EditorProjection {
-  private readonly stable=new WeakMap<Block,DesktopBlockView>();
+  private nextViewToken=0;
+  private readonly stable=new WeakMap<Block,{view:DesktopBlockView;token:number}>();
   private readonly numbering=new WeakMap<Document,ReturnType<typeof computeDocumentCaptions>>();
   private readonly outlines=new WeakMap<Document,ReturnType<typeof buildOutlineItems>>();
   private captions(doc:Document){
@@ -82,28 +84,35 @@ export class EditorProjection {
     const numbered=usesCaptions(block);
     return this.view(block,project,numbered?this.captions(doc):emptyCaptions,false);
   }
-  sections(doc:Document,project:Project,windowed:boolean):DesktopSectionView[]{
+  sections(doc:Document,project:Project,windowed:boolean,tokens?:Record<string,number>):DesktopSectionView[]{
     const captions=this.captions(doc);
     return this.outline(doc).map(item=>{
       const sec=doc.sections[item.sectionId]!;
       const blocks:DesktopBlockView[]=[];
       for(const id of sec.blockIds){
         const block=doc.blocks[id];
-        if(block)blocks.push(this.view(block,project,captions,windowed));
+        if(block)blocks.push(this.view(block,project,captions,windowed,tokens));
       }
       return {tags:sec.tags,id:sec.id,level:item.level,number:item.number,titleText:item.titleText,
         titleHtml:item.titleHtml,formatRuns:formatRuns(sec.title),collapsed:item.collapsed,blocks};
     });
   }
-  private view(b:Block,project:Project,captions:ReturnType<typeof computeDocumentCaptions>,windowed:boolean){
+  private view(b:Block,project:Project,captions:ReturnType<typeof computeDocumentCaptions>,windowed:boolean,
+    tokens?:Record<string,number>){
     const cached=this.stable.get(b);
-    if(cached&&(b.kind!=='table'||cached.tablePrefix===captions.get(b.id)?.tablePrefix))return cached;
+    if(cached&&(b.kind!=='table'||cached.view.tablePrefix===captions.get(b.id)?.tablePrefix)){
+      if(tokens)tokens[b.id]=cached.token;
+      return cached.view;
+    }
     const reusable=b.kind==='table'||b.kind==='code'||((b.kind==='paragraph'||b.kind==='conclusion')&&
       !usesCaptions(b));
     if(!reusable)return this.block(b,project,captions,windowed);
-    const data=cached?{...cached,tablePrefix:captions.get(b.id)?.tablePrefix}:this.block(b,project,captions,windowed);
-    this.stable.set(b,data);
-    return data;
+    const view=cached?{...cached.view,tablePrefix:captions.get(b.id)?.tablePrefix}:this.block(b,project,captions,windowed);
+    // Cache identities can change on undo even when the projected content is identical.
+    const token=++this.nextViewToken;
+    this.stable.set(b,{view,token});
+    if(tokens)tokens[b.id]=token;
+    return view;
   }
   private block(b:Block,activeProj:Project,captions:ReturnType<typeof computeDocumentCaptions>,windowed:boolean):DesktopBlockView{
     if(b.kind==='reference'){
@@ -126,7 +135,7 @@ export class EditorProjection {
       return {
         id: b.id, tags:b.tags,
         kind: b.kind,
-        alignment:b.kind==='paragraph'&&b.centered?'center' as const:undefined,
+        alignment:b.kind==='paragraph'?paragraphAlignment(b):undefined,
         text: serializeNodes(b.nodes),formatRuns:formatRuns(b.nodes),
         html: this.blockHtml(b,captions),
       };

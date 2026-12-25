@@ -19,7 +19,10 @@ export async function wordParts(file:string){
   if(!/\.docx$/i.test(file))throw new WordError('Save the Word file as .docx first.');
   const stat=await fs.promises.stat(file);
   if(!stat.isFile()||stat.size>64*MB)throw new WordError('Choose a Word document up to 64 MB.');
-  const bytes=await fs.promises.readFile(file);
+  return readOfficeParts(await fs.promises.readFile(file),/^word\/(?:(?:document|styles|numbering)\.xml|_rels\/document\.xml\.rels|media\/[^/]+\.(?:png|jpe?g|jfif|gif|bmp|tiff?|emf|wmf|emz|wmz|dib))$/i);
+}
+
+export function readOfficeParts(bytes:Buffer,allowed:RegExp){
   return new Promise<Map<string,Buffer>>((resolve,reject)=>{
     zip.fromBuffer(bytes,{lazyEntries:true},(err,archive)=>{
       if(err)return reject(err);
@@ -31,7 +34,7 @@ export async function wordParts(file:string){
       archive.on('end',()=>resolve(parts));
       archive.on('entry',(entry:Entry)=>{
         const key=entry.fileName;
-        if(!/^word\/(?:(?:document|styles|numbering)\.xml|_rels\/document\.xml\.rels|media\/[^/]+\.(?:png|jpe?g|jfif|gif|bmp|tiff?|emf|wmf|emz|wmz|dib))$/i.test(key))
+        if(!allowed.test(key))
           return archive.readEntry();
         if(parts.has(key)||entry.uncompressedSize>32*MB||(total+=entry.uncompressedSize)>128*MB)return limit();
         archive.openReadStream(entry,(error,stream)=>{

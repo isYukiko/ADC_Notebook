@@ -1,3 +1,4 @@
+import {paragraphAlignment} from '../contracts/model';
 import {imageHtml} from './image-crop';
 import { exportRecord } from '../shell/ic-records';
 import * as fs from 'node:fs';
@@ -196,7 +197,7 @@ function renderBlockForPrint(
       blk.kind === 'conclusion' && blk.status
         ? `<span class="adcn-badge">[${escapeAndSanitize(blk.status)}]</span> `
         : '';
-    return `<div class="${cls}" style="font-size:${style.bodyPt}pt;text-indent:${blk.kind==='paragraph'&&blk.centered?'0;text-align:center':style.bodyFirstLineIndentCh+'ch'}">${badge}${body.html}</div>`;
+    return `<div class="${cls}" style="font-size:${style.bodyPt}pt;text-indent:${blk.kind==='paragraph'&&paragraphAlignment(blk)?'0;text-align:'+paragraphAlignment(blk):style.bodyFirstLineIndentCh+'ch'}">${badge}${body.html}</div>`;
   }
 
   if (blk.kind === 'math') {

@@ -206,7 +206,7 @@ export async function readWord(file:string){
       if(!nodes.length)return;
       if(level){section(level,nodes);level=0}
       else if(nodes.length===1&&nodes[0]?.kind==='math'&&nodes[0].display)add({...base(),kind:'math',tex:nodes[0].tex});
-      else add({...base(),kind:'paragraph',nodes,centered:align==='center'});
+      else add({...base(),kind:'paragraph',nodes,alignment:align==='center'||align==='right'?align:undefined});
       nodes=[];
     }
     function visit(n:Xml,style:InlineTextMark[]=[]){

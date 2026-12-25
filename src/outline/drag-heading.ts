@@ -21,6 +21,16 @@ export function withoutHeadings(doc:Document,ids:ReadonlySet<SectionId>,newId:()
   return rebuild(doc,tags,intro,newId);
 }
 
+// Split at the source paragraph, before any following body or nested heading.
+// The caller replaces the source with its prefix and puts the suffix in the new section.
+export function splitAtParagraph(doc:Document,source:BlockId,heading:Section,newId:()=>SectionId){
+  const {tags,intro}=flatten(doc);
+  const at=tags.findIndex(token=>'block' in token&&token.block===source);
+  if(at<0)throw new Error('Unknown paragraph');
+  tags.splice(at+1,0,{heading});
+  return rebuild(doc,tags,intro,newId);
+}
+
 // The drop boundary is the next tag, or null at the end of the document.
 // Flatten first so a heading can split the block list of any other section.
 export function dragHeading(doc:Document,source:SectionId,before:string|null,folded:boolean,newId:()=>SectionId, normalize=false){
