@@ -364,7 +364,6 @@ namespace UiI18n {
     'Transpose Table': '转置表格',
     'Fill…': '填充…',
     'Automatic Text Color': '自动文字颜色',
-    'No Fill': '无填充',
     'Select Table': '全选表格',
     'Highlight Cells If': '当单元格满足以下条件时高亮',
     'Value or Reference': '数值或引用',

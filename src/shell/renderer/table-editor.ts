@@ -86,7 +86,7 @@ namespace TableEditing {
     styles?:Readonly<Record<string,Style>>;
     fit?:(()=>void)|undefined;
     paints:Record<'color'|'background',string>;
-    palette:(tool:HTMLElement,kind:'color'|'background',apply:(value:string|null)=>void)=>void;
+    palette:(tool:HTMLElement,kind:'color'|'background',apply:(value:string)=>void)=>void;
     place:(menu:HTMLElement,x:number,y:number)=>void;
     history:(menu:HTMLElement)=>void;
     commit:(keys:string[],change:Action)=>Promise<void>;
@@ -691,7 +691,7 @@ namespace TableEditing {
       if(this.opts.fit)actions.push([t('AutoFit Contents'),this.opts.fit]);
       sub(moreLabel,[...actions,
         [t('Fill…'),()=>this.palette('fill')],
-        [t('Automatic Text Color'),()=>commit({op:'resetColor',key:'color'})],[t('No Fill'),()=>commit({op:'resetColor',key:'fill'})]]);
+        [t('Automatic Text Color'),()=>commit({op:'resetColor',key:'color'})]]);
       this.opts.popup(x,y,main);
       const menu=document.getElementById('adcn-context-menu')!;
       const edit=document.createElement('div');edit.className='menu-row';
@@ -762,7 +762,7 @@ namespace TableEditing {
     toggle(key:'bold'|'italic'|'underline'|'strike'){this.style({[key]:this.markState(key)!=='true'})}
     private palette(kind:'fill'|'color'){
       const trigger=bar.querySelector<HTMLElement>('[data-tool="'+kind+'"]')!;
-      this.opts.palette(trigger,kind==='fill'?'background':'color',value=>value===null?this.apply({op:'resetColor',key:kind}):this.style({[kind]:value}));
+      this.opts.palette(trigger,kind==='fill'?'background':'color',value=>this.style({[kind]:value}));
     }
     private toolbar(){
       if(this.isReadOnly()){bar.hidden=true;bar.replaceChildren();return}
@@ -821,7 +821,8 @@ namespace TableEditing {
           b.setAttribute('aria-label',label);
           b.title=label+UiI18n.pick(' · Right-click to choose',' · 右键选色');
           this.reflectPaint(b,id);
-          const active=b.getAttribute('aria-pressed')==='true';
+          const pressed=b.getAttribute('aria-pressed');
+          const active=pressed==='true'||(id==='fill'&&pressed==='mixed');
           b.onclick=e=>{
             e.stopPropagation();
             if(active)this.apply({op:'resetColor',key:id});

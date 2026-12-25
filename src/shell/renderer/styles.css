@@ -509,10 +509,6 @@ body.sheet-dragging #adcn *{user-select:none}
 #adcn #paint-options:popover-open{display:grid;grid-template-columns:repeat(11,27px);gap:7px}
 #adcn #paint-options button{width:27px;height:27px;padding:0;border-radius:6px;background:var(--paint);box-shadow:inset 0 0 0 1px #122c5026}
 #adcn #paint-options button:is(:hover,:focus-visible,[aria-pressed=true]){outline:2px solid #2164d7;outline-offset:1px}
-#adcn #paint-options .no-fill{grid-column:1/-1;width:100%;height:30px;justify-content:flex-start;padding:0 9px;gap:9px;color:var(--fg);background:transparent;box-shadow:none}
-#adcn #paint-options .no-fill::before{content:"";width:15px;height:15px;border-radius:3px;box-sizing:border-box;border:1px solid var(--line);background:linear-gradient(135deg,transparent 44%,#d84040 45% 55%,transparent 56%)}
-#adcn #paint-options .no-fill:is(:hover,:focus-visible,[aria-pressed=true]){background:var(--wash);outline:none}
-#adcn #paint-options .no-fill[aria-pressed=true]::after{margin-left:auto;color:var(--blue);text-shadow:none}
 #adcn #paint-options button[aria-pressed=true]::after{content:"✓";font-weight:700;color:white;text-shadow:0 1px 3px #122c50,0 0 2px #122c50}
 #adcn .format-strip button,#adcn #find-panel button{padding:6px 8px;color:#204c92}
 #adcn .format-strip button:hover,#adcn #find-panel button:hover{background:#e9f2ff}

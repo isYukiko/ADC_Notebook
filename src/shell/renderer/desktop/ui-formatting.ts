@@ -46,24 +46,17 @@ export function initPaint(kind:Paint){
   };
 }
 
-export function palette(tool:HTMLElement,kind:Paint,apply:(value:string|null)=>void){
+export function palette(tool:HTMLElement,kind:Paint,apply:(value:string)=>void){
   const current=tool.getAttribute('aria-pressed')==='true'?tool.style.getPropertyValue('--paint'):'';
   showPaintOptions(tool,current,value=>{
-    if(value){setPaint(kind,value);persist('paint-'+kind,value)}
+    setPaint(kind,value);persist('paint-'+kind,value);
     apply(value);
-  },tool.dataset.tool==='fill');
+  });
 }
 
-export function showPaintOptions(tool:HTMLElement,current:string,apply:(value:string|null)=>void,fill=false){
+export function showPaintOptions(tool:HTMLElement,current:string,apply:(value:string)=>void){
     paintOptions.replaceChildren();
     paintOptions.setAttribute('aria-label',(tool.getAttribute('aria-label')||tool.textContent)+' options');
-    if(fill){
-      const reset=button(paintOptions,t('No Fill'),()=>{
-        paintOptions.hidePopover();
-        apply(null);
-      },'no-fill');
-      reset.setAttribute('aria-pressed',String(tool.getAttribute('aria-pressed')==='false'));
-    }
     for(const [name,value] of standardColors){
       const label=t(name);
       const option=button(paintOptions,'',()=>{
