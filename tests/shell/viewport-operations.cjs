@@ -14,7 +14,7 @@ module.exports = async function operations({p, click, tick, fixture, run, record
     await p.mouse.move(x,y); await p.mouse.down();
     try { await p.mouse.move(x+dx,y+dy,{steps:9}); } finally { await p.mouse.up(); }
   };
-  const drifts=[];
+  const drifts=[],rebuilds=[];
   async function check(label, anchor, action, grid=false) {
     record(label);
     if(grid) await p.evaluate(()=>{
@@ -41,6 +41,15 @@ module.exports = async function operations({p, click, tick, fixture, run, record
     console.log('OP',JSON.stringify({label,peak,dy:report.last.y,cellX:report.last.cellX,scroll:report.peaks.scrollY.delta,
       samples:report.count,missing:report.missing,reuse}));
     if(drift.length)drifts.push({label,drift});
+    if(reuse){
+      // These cases change at most one axis. Every surviving node must be retained,
+      // including on the first edit after a resize, not just during the drag.
+      if(!reuse.table)rebuilds.push({label,kind:'table'});
+      for(const kind of ['rows','cells','inputs','math']){
+        const [before,kept,added]=reuse[kind];
+        if(kept!==Math.min(before,kept+added))rebuilds.push({label,kind,before,kept,added});
+      }
+    }
   }
   async function seed(kind,phase) {
     await fixture(phase+' '+kind,false);
@@ -118,9 +127,37 @@ module.exports = async function operations({p, click, tick, fixture, run, record
       const input=p.locator('#size-width');const value=Number(await input.inputValue());
       await input.fill(String(value+22));await input.press('Enter');
     },grid);
-    assert.ok(Math.abs(await width()-resized)>3);
+    const changed=await width();
+    assert.ok(Math.abs(changed-resized)>3);
     await check(kind+' undo width',anchor,key('Control+z'),grid);
     assert.ok(Math.abs(await width()-resized)<3,'width not restored');
+    if(grid){
+      await check('table redo width',anchor,key('Control+y'),true);
+      assert.ok(Math.abs(await width()-changed)<3,'width redo failed');
+      await check('table reset',anchor,()=>p.locator('.size-controls').getByText('Reset Size',{exact:true}).click(),true);
+      assert.ok(Math.abs(await width()-before)<3,'reset did not restore automatic size');
+      await check('undo table reset',anchor,key('Control+z'),true);
+      assert.ok(Math.abs(await width()-changed)<3);
+      const fit=p.locator('.size-actions button').first();
+      await check('fit widths',anchor,async()=>{
+        await fit.click();
+        await p.getByText('Fit Widths',{exact:true}).filter({visible:true}).first().click();
+      },true);
+      assert.equal(await fit.getAttribute('aria-label'),'Fit Widths');
+      await check('undo fit widths',anchor,key('Control+z'),true);
+      assert.ok(Math.abs(await width()-changed)<3);
+      assert.equal(await fit.getAttribute('aria-label'),'AutoFit');
+      await check('queued widths',anchor,()=>p.locator('#size-width').evaluate(input=>{
+        const original=Number(input.value);
+        for(const offset of [10,20,30]){
+          input.value=String(original+offset);
+          input.dispatchEvent(new Event('change',{bubbles:true}));
+        }
+      }),true);
+      assert.ok(Math.abs(await width()-changed-30)<3);
+      await check('undo latest width',anchor,key('Control+z'),true);
+      assert.ok(Math.abs(await width()-changed-20)<3);
+    }
   });
   await run('grid identities',async()=>{
     await fixture('Track identities',false);
@@ -175,8 +212,15 @@ module.exports = async function operations({p, click, tick, fixture, run, record
       }else{
         await go('insert after resize',()=>command('Insert','Row Below'));await dims(101,9);
         await go('undo after resize',key('Control+z'));await dims(100,9);
+        assert.ok(await focus.evaluate(e=>e===document.activeElement&&e.classList.contains('cell-picked')));
+        const height=(await focus.boundingBox()).height;
+        await go('undo row resize',key('Control+z'));
+        assert.ok(Math.abs((await focus.boundingBox()).height-b.height)<2);
+        await go('redo row resize',key('Control+y'));
+        assert.ok(Math.abs((await focus.boundingBox()).height-height)<2);
       }
     }
   });
   if(drifts.length)await run('stationary anchors',async()=>assert.deepEqual(drifts,[]));
+  if(rebuilds.length)await run('grid node reuse',async()=>assert.deepEqual(rebuilds,[]));
 };

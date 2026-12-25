@@ -7,7 +7,7 @@ import {scrollContent} from './extensions-groups.js';
 import {editorPoint, requestModeUpdate} from './interaction-focus.js';
 import {selectCanvasTag} from './interaction-navigation.js';
 import {clearSelection, paintSelection, tagId} from './interaction-selection.js';
-import {pinTable} from './render-layout.js';
+import {pagePane, pinTable} from './render-layout.js';
 import {equationHtml, formulaBlocks, mathSizes} from './render-math.js';
 import {documentBlocks, renderedBlocks} from './render-reuse.js';
 import {layoutPages, spread, viewZoom} from './render-zoom.js';
@@ -123,8 +123,10 @@ export function startImageCrop(node:HTMLElement){
   frame.focus({preventScroll:true});
 }
 
-export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,content:HTMLImageElement|HTMLTableElement,documentId:string){
-  const lockKey=JSON.stringify([sessionState.currentState?.activeProjectId,documentId,block.id]);
+export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,content:HTMLImageElement|HTMLTableElement,
+  documentId:string,onTableSize?:(size:ViewBlock['size'])=>void){
+  const projectId=sessionState.currentState?.activeProjectId;
+  const lockKey=JSON.stringify([projectId,documentId,block.id]);
   const locked=()=>!unlockedMedia.has(lockKey);
   const table=content instanceof HTMLTableElement?content:null;
   const image=content instanceof HTMLImageElement?content:null;
@@ -203,27 +205,49 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
   paint(saved);
   const key='size:'+block.id;
   let queue=Promise.resolve();
-  function save(size:MediaSize|null,restoreView=table?pinTable(table):undefined){
+  function pinSize(){
+    if(!table)return;
+    // Resizing a fully visible block changes its midpoint, not its reading position.
+    // For a clipped table or an active cell, keep the usual viewport anchor.
+    const top=table.getBoundingClientRect().top,pane=pagePane.getBoundingClientRect();
+    const useHeader=top>=pane.top&&top<pane.bottom&&!table.querySelector('.cell-picked');
+    return pinTable(table,useHeader?'-1:0':undefined);
+  }
+  function save(size:MediaSize|null,restoreView=pinSize()){
     if(isDocReadOnly())return;
     paint(size);
     restoreView?.();
     if(JSON.stringify(saved)===JSON.stringify(size))return;
     saved=size;
-    if(image)refresh(measure());
     if(table)updateFitLabel();
     refresh(measure());
     persist({action:'resize',section:owner(),block:block.id,size});
   }
   function persist(command:Extract<Command,{action:'resize'|'alignMedia'}>){
-    renderedBlocks.delete(node);
+    // The grid remains valid while its optimistic size is being committed.
+    if(!table)renderedBlocks.delete(node);
     textRedos.length=0;
+    const current=()=>node.isConnected&&sessionState.currentState?.activeDocumentId===documentId&&
+      sessionState.currentState.activeProjectId===projectId&&documentBlocks.get(block.id)===node;
+    const latest=()=>pendingDraftFlushes.get(key)===flush;
     const commit=async()=>{
+      if(table&&!current())return;
       const result=await api.edit(command);
-      if(!result.ok){
-        const previous=result.state.sections.find(s=>s.id===command.section)?.blocks.find(b=>b.id===block.id);
-        if(command.action==='resize'){saved=previous?.size??null;paint(saved);updateFitLabel();refresh(measure())}
-        else{alignment=previous?.alignment;paintAlignment()}
-        tip(result.message??'Could not update layout.');
+      if(table||!result.ok){
+        const next=result.state.sections.find(s=>s.id===command.section)?.blocks.find(b=>b.id===block.id);
+        if(table){
+          if(!current()||result.state.activeDocumentId!==documentId||
+             result.state.activeProjectId!==projectId||next?.kind!=='table')return;
+          // Keep intermediate acknowledgements for rollback, never paint them over a newer drag.
+          block=next;
+          if(!latest())return;
+          onTableSize?.(next.size);
+        }
+        if(!result.ok){
+          if(command.action==='resize')restoreSize(next?.size);
+          else{alignment=next?.alignment;paintAlignment()}
+          tip(result.message??'Could not update layout.');
+        }
       }
       if(node.isConnected){sessionState.currentState=result.state;updateChromeFromState(result.state)}
     };
@@ -231,10 +255,13 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
     const flush=()=>queue;
     pendingDraftFlushes.set(key,flush);
     void queue.then(()=>{
-      if(pendingDraftFlushes.get(key)===flush)pendingDraftFlushes.delete(key);
+      if(latest())pendingDraftFlushes.delete(key);
       if(sessionState.currentState)updateChromeFromState(sessionState.currentState);
     }).catch(()=>{
-      if(pendingDraftFlushes.get(key)===flush)pendingDraftFlushes.delete(key);
+      if(latest()){
+        pendingDraftFlushes.delete(key);
+        if(table&&current()){onTableSize?.(block.size);restoreSize(block.size)}
+      }
       tip('Could not save layout.');
     });
   }
@@ -271,7 +298,7 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
     const widths=[...base.columnWidthsPx],heights=[...base.rowHeightsPx];
     const next={...base,fitMode:axis,columnWidthsPx:widths,rowHeightsPx:heights};
     const available=viewport.clientWidth-(block.tags.showCoordinates?39:1);
-    const restoreView=pinTable(table);
+    const restoreView=pinSize();
     frame.classList.add('fit-preview');
     try{
       if(axis!=='row'){
@@ -612,6 +639,11 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
     }
   }
   mediaControls.set(node,{locked,properties,reset:resetSize,...(table?{fit:()=>fit()}:{cycleAlignment})});
+  function restoreSize(size:ViewBlock['size']){
+    saved=size??null;
+    paint(saved);updateFitLabel();
+    if(image||fitProperty?.isConnected)refresh(measure());
+  }
   return (next:ViewBlock)=>{
     if(!table||!next.headers)return;
     block=next;
@@ -621,8 +653,7 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
     while(columns.childElementCount>count)columns.lastElementChild!.remove();
     row=Math.max(0,Math.min(row,rows.length-1));
     col=Math.max(0,Math.min(col,count-1));
-    saved=next.size??null;
-    paint(saved);updateFitLabel();
+    restoreSize(next.size);
   };
 }
 

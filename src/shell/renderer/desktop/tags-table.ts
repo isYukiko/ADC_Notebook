@@ -144,7 +144,13 @@ export function mountTable(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docu
   }
   table.append(tbody);
   reconcile(blk);
-  const refreshTracks=wireMedia(blkEl,owner,blk,table,documentId);
+  const refreshTracks=wireMedia(blkEl,owner,blk,table,documentId,size=>{
+    // A cell draft invalidates its own cache entry. A resize must not revive it.
+    const cached=renderedBlocks.get(blkEl);
+    const updated={...blk,size};
+    if(cached)renderedBlocks.set(blkEl,cached===blk?updated:{...cached,size});
+    blk=updated;
+  });
   // Direct commands and history both enter here. Rebuild only for incompatible layouts.
   function refreshResults(next:ViewBlock,dirty:Set<string>){
     for(const [key,paint] of computed){
@@ -165,7 +171,9 @@ export function mountTable(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docu
       reconcile(next,tracks);
       refreshTracks(next);
     }else{
-      if(!sameView(blk.spans,next.spans)||!sameView(blk.size,next.size))return false;
+      if(!sameView(blk.spans,next.spans))return false;
+      // Undo, redo and reset can change track sizes without changing any cells.
+      if(!sameView(blk.size,next.size))refreshTracks(next);
       if(delta?.block===next.id){
         for(const key of delta.keys)bindings.get(key)?.patch(next);
         if(delta.checkResults&&computed.size)refreshResults(next,new Set(delta.keys));
