@@ -1,70 +1,15 @@
-import {DesktopCommandResultLike, DesktopViewStateLike} from './contracts.js';
 import {runAction, updateWorkspace} from './core-commands.js';
-import {EditorPoint, editorPoint, restorePoint} from './interaction-focus.js';
+import {type TextRedo, editedCells, enqueueDocument, historyKey, textRedos, viewHistory} from './core-history-log.js';
+import {type EditorPoint, atInsertion, editorPoint} from './interaction-point.js';
+import {restorePoint} from './interaction-restore.js';
 import {beginTableRefresh} from './render-layout.js';
 import {cellHistory} from './render-reuse.js';
 import {spread} from './render-zoom.js';
 import {api, docView, el, isBrowseMode, pendingDraftFlushes, sessionState} from './runtime.js';
 import {tip} from './ui-dialogs.js';
-import {ViewAnchor} from './ui-navigation.js';
-
-export const redoButton=el('btn-redo') as HTMLButtonElement;
-
-export const isTextField=()=>document.activeElement?.matches('textarea,input:not([type=checkbox]),[contenteditable]');
-
-export const isDocumentField=()=>isTextField()&&!!document.activeElement?.closest('#doc-view');
-
-// A text undo belongs to its editor even after focus leaves it. Save and
-// layout changes can replace the DOM node, so retain the draft key and text.
-export type DraftField=HTMLTextAreaElement|HTMLInputElement;
-
-type TextRedo={key:string;before:string;after:string;caret:number};
-
-export const textRedos:TextRedo[]=[];
-
-// Chromium reports native undo availability across fields, including detached cells.
-// The insertion boundary survives blur. Only commits from this exact draft may
-// be rewound when Chromium returns the field to its original content.
-type InsertBoundary={doc:string;tx:string;initial:string;atStart:boolean;edits:string[]};
-
-export const insertions=new WeakMap<Element,InsertBoundary>();
-
-export function activeInsertion(field:Element){
-  const mark=insertions.get(field);
-  if(mark&&mark.doc===sessionState.currentState?.activeDocumentId&&
-      (mark.edits.at(-1)??mark.tx)===sessionState.currentState.historyCursor?.undo)return mark;
-}
-
-export const atInsertion=(field:Element)=>!!activeInsertion(field)?.atStart;
-
-export async function rewindDraft(mark:InsertBoundary){
-  let result:DesktopCommandResultLike|undefined;
-  let state=sessionState.currentState!;
-  while(mark.edits.length&&state.activeDocumentId===mark.doc&&state.historyCursor?.undo===mark.edits.at(-1)){
-    const doc=state.documents.find(d=>d.id===mark.doc);
-    if(!doc)break;
-    result=await api.undo({documentId:mark.doc,revision:doc.revision});
-    if(!result.ok)return result;
-    mark.edits.pop();
-    state=result.state;
-  }
-  return result;
-}
-
-export const editedCells=new WeakSet<Element>();
+import {isDocumentField, redoButton, redoTarget, updateRedo} from './ui-history-controls.js';
 
 export let replayingText=false;
-
-function redoTarget(step:TextRedo){
-  const field=document.querySelector<DraftField>('#doc-view [data-draft-key="'+CSS.escape(step.key)+'"]');
-  return field&&!field.readOnly&&field.value===step.before?field:null;
-}
-
-export function updateRedo(){
-  if(isBrowseMode()){redoButton.disabled=true;return}
-  const step=textRedos.at(-1);
-  redoButton.disabled=!(step&&redoTarget(step))&&(!sessionState.currentState?.canRedo||pendingDraftFlushes.size>0);
-}
 
 export function redo(){
   if(isBrowseMode())return;
@@ -102,27 +47,6 @@ export function bindCoreHistory(){
     document.addEventListener(event,()=>queueMicrotask(updateRedo));
 }
 
-// Only UI metadata is cached. The transaction stack owns the document itself.
-const viewHistory=new Map<string,{format?:boolean;before:EditorPoint;after?:EditorPoint;textRedo?:TextRedo[]}>();
-
-export function historyKey(doc:string,tx:string){return doc+'|'+tx}
-
-export function rememberBefore(point:EditorPoint|undefined,state:DesktopViewStateLike,format=false){
-  const id=state.historyCursor?.undo;
-  if(!point||!id||id===sessionState.currentState?.historyCursor?.undo||point.doc!==state.activeDocumentId)return;
-  viewHistory.set(historyKey(point.doc,id),{before:point,format});
-  if(viewHistory.size>128)viewHistory.delete(viewHistory.keys().next().value!);
-  return true;
-}
-
-export function rememberAfter(state:DesktopViewStateLike,point?:EditorPoint){
-  const id=state.historyCursor?.undo,doc=state.activeDocumentId;
-  const entry=id&&doc?viewHistory.get(historyKey(doc,id)):undefined;
-  if(entry&&sessionState.currentState?.activeDocumentId===doc)entry.after=point??editorPoint();
-}
-
-export const enqueueDocument=EditorCommands.documentQueue(()=>sessionState.currentState?.activeDocumentId);
-
 function replayDocument(direction:EditorCommands.Direction){
   return enqueueDocument(()=>applyHistory(direction)).catch(()=>tip('Could not apply document history.'));
 }
@@ -136,14 +60,14 @@ export async function applyHistory(direction:EditorCommands.Direction,expected?:
   let resume:EditorPoint|undefined;
   let restoreText:TextRedo[]|undefined;
   const pane=el('pane-center');
-  let viewport:{anchor?:ViewAnchor;top:number;left:number}|undefined;
-  await runAction(async()=>{
+  let viewport:ReturnType<typeof ViewportController.capture>|undefined;
+  const applied=await runAction(async()=>{
     const point=editorPoint();
     const result=direction==='undo'?await api.undo(expected):await api.redo();
     const cursor=result.state.historyCursor;
     const tx=direction==='undo'?cursor?.redo:cursor?.undo;
     if(result.ok&&tx&&doc&&doc===result.state.activeDocumentId){
-      const entry=viewHistory.get(historyKey(doc,tx));
+      const entry=viewHistory.get(historyKey(result.state,tx));
       if(entry){
         previous=direction==='undo'?entry.after:entry.before;
         if(direction==='undo'){
@@ -163,9 +87,10 @@ export async function applyHistory(direction:EditorCommands.Direction,expected?:
     if(resume&&!selection&&doc===sessionState.currentState?.activeDocumentId)
       viewport=ViewportController.capture(pane,spread);
     const cellDelta=result.ok&&tx&&doc&&doc===result.state.activeDocumentId&&
-      sessionState.currentState?.historyCursor?.[direction]===tx?cellHistory.get(historyKey(doc,tx)):undefined;
+      sessionState.currentState?.historyCursor?.[direction]===tx?cellHistory.get(historyKey(result.state,tx)):undefined;
     return cellDelta?{...result,cellDelta}:result;
   },undefined,false);
+  if(!applied)return;
   if(resume&&!selection){
     // History owns the selection and caret, never a later user scroll.
     restorePoint(resume,false);
@@ -200,9 +125,9 @@ export async function applyHistory(direction:EditorCommands.Direction,expected?:
 // contents. New native typing takes priority until its draft has committed.
 export function formatOwnsUndo(field:Element){
   const key=(field as HTMLElement).dataset.draftKey;
-  const doc=sessionState.currentState?.activeDocumentId,tx=sessionState.currentState?.historyCursor?.undo;
-  if(!key||!doc||!tx||pendingDraftFlushes.has(key))return false;
-  const entry=viewHistory.get(historyKey(doc,tx));
+  const state=sessionState.currentState,tx=state?.historyCursor?.undo;
+  if(!key||!state?.activeDocumentId||!tx||pendingDraftFlushes.has(key))return false;
+  const entry=viewHistory.get(historyKey(state,tx));
   return entry?.format&&entry.before.mode==='Editing'&&entry.before.key===key;
 }
 

@@ -1,4 +1,4 @@
-import {FormatRuns} from './core-formats.js';
+export type FormatRuns=[number,number,readonly string[]][];
 
 export type Command = import('../../desktop-session').EditCommand;
 

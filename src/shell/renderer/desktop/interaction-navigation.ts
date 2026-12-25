@@ -1,9 +1,7 @@
-import {syncTagSelection, tagId, tagNodes} from './interaction-selection.js';
+import {selectCard, syncTagSelection, tagId, tagNodes} from './interaction-selection.js';
 import {spread} from './render-zoom.js';
 import {docView, el, interaction, sessionState} from './runtime.js';
-import {cancelJump} from './ui-outline.js';
-import {selectCard} from './ui-properties.js';
-import {expandPath} from './ui-search.js';
+import {expandPath} from './ui-folding.js';
 
 export function jumpTo(target:HTMLElement,block:'start'|'center'){
   ViewportController.navigate(target,block,!!docView?.classList.contains('large-doc')&&!spread);
@@ -74,3 +72,7 @@ export function stepTag(down:boolean){
   const next=id&&nodes.find(n=>tagId(n)===id);
   if(next)selectCanvasTag(next);
 }
+
+// A long smooth scroll crosses hundreds of unmeasured rows. Jump directly
+// and anchor the destination while nearby equations and text acquire size.
+export const {anchorJump,cancelJump}=ViewportController;

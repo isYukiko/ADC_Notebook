@@ -1,8 +1,6 @@
-import {ViewBlock} from './contracts.js';
-import {spread} from './render-zoom.js';
-import {el} from './runtime.js';
+import type {ViewBlock} from './contracts.js';
+import {docView, el} from './runtime.js';
 import {esc} from './ui-icons.js';
-import {autoWrap} from './ui-settings.js';
 
 // Keep every tag, ID and drop target in the document. Defer only the bulky
 // KaTeX subtree, which has no editable fields or searchable body text.
@@ -80,7 +78,14 @@ export const mathMeasure=new ResizeObserver(entries=>{
 export const nearbyMath=new IntersectionObserver(entries=>{
   for(const entry of entries){
     const node=entry.target as HTMLElement;
-    if(!node.isConnected||!formulaBlocks.has(node)||spread)continue;
+    if(!node.isConnected||!formulaBlocks.has(node)||docView?.classList.contains('spread'))continue;
     if(entry.isIntersecting)mountMath(node);else releaseMath(node);
   }
 },{root:el('pane-center'),rootMargin:'900px 0px'});
+
+export let autoWrap=localStorage.getItem('adc:wrap-equations')!=='off';
+
+export function flipWrap(){
+  autoWrap=!autoWrap;
+  localStorage.setItem('adc:wrap-equations',autoWrap?'on':'off');
+}

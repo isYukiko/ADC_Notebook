@@ -1,7 +1,7 @@
-import {runAction} from './core-commands.js';
-import {draftsReady} from './core-drafts.js';
+import {runTransition} from './core-commands.js';
+import {draftsReady} from './core-draft-queue.js';
 import {tagFilter} from './core-view-state.js';
-import {renderState} from './render-document.js';
+import {renderState} from './editor-store.js';
 import {api, el, inputNewProject, interaction, pick, sessionState, t} from './runtime.js';
 import {button, details, panel, panelActions, showPanel, tip} from './ui-dialogs.js';
 import {esc} from './ui-icons.js';
@@ -17,7 +17,7 @@ export function projectDialog(p:{id:string;name:string},action:'rename'|'archive
   const apply=button(panelActions(),title,()=>{
     if(input&&!input.value.trim()){input.focus();return}
     panel.close();
-    void runAction(()=>api.edit({action,id:p.id,name:input?.value}));
+    void runTransition(()=>api.edit({action,id:p.id,name:input?.value}));
   },action==='archive'?'solid danger':'solid');
   input?.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();apply.click()}});
 }
@@ -33,7 +33,7 @@ export function bindUiProjects(){
           ?pick('<p>Restore a project or send all deleted projects to the Windows Recycle Bin.</p>','<p>可恢复项目，或将所有已删除项目移至 Windows 回收站。</p>')
           :pick('<p>The Recycle Bin is empty.</p>','<p>回收站为空。</p>'));
       for(const doc of docs)button(details,esc(doc.name)+'<span class="space"></span>'+t('Restore'),()=>{
-        panel.close();void runAction(()=>api.edit({action:'documentAction',id:doc.id,operation:'restore'}));
+        panel.close();void runTransition(()=>api.edit({action:'documentAction',id:doc.id,operation:'restore'}));
       },'file restore-document');
       if(items.length&&docs.length)details.insertAdjacentHTML('beforeend',pick('<p>Deleted projects</p>','<p>已删除的项目</p>'));
       for(const p of items)button(details,esc(p.name)+'<span class="space"></span>'+t('Restore'),()=>{
@@ -41,7 +41,7 @@ export function bindUiProjects(){
       },'file');
       if(items.length)button(panelActions(false),t(docs.length?'Empty deleted projects':'Empty Recycle Bin'),()=>{
         panel.close();
-        void runAction(async()=>{const result=await api.edit({action:'empty'});
+        void runTransition(async()=>{const result=await api.edit({action:'empty'});
           if(result.ok)tip('Moved to the Windows Recycle Bin.');return result});
       },'solid danger');
     }catch{tip('Unable to read the Recycle Bin.')}
@@ -65,21 +65,18 @@ export function updateLocation(){
 
 export async function changeLocation(id:string){
   if(!await draftsReady())return;
+  const request=sessionState.begin();
   const res=await api.changeLocation(id);
-  if(!res)return;
+  if(!res||!sessionState.accept(request,res.state,'transition'))return;
   if(!res.ok){updateChromeFromState(res.state);tip(res.message??'Could not change storage.');return}
   renderState(res.state);tip('Project saved in the new location.');
 }
 
-export async function showFolder(id:string){
-  const error=await api.showFolder(id);
-  if(error)tip(error);
-}
-
 export async function openProject(reconnect?:string){
   if(!await draftsReady())return;
+  const request=sessionState.begin();
   const res=await api.openProject(reconnect);
-  if(!res)return;
+  if(!res||!sessionState.accept(request,res.state,'transition'))return;
   if(!res.ok){tip(res.message??'Cannot open this project.');return}
   renderState(res.state);
   if(res.message)tip(res.message);
@@ -92,12 +89,13 @@ export async function importDocument(kind:'word'|'markdown',file?:File){
   importing=true;
   try{
     if(!await draftsReady())return;
+    const request=sessionState.begin();
     const result=await (kind==='word'?api.importWord(file):api.importMarkdown(file));
-    if(!result)return;
+    if(!result||!sessionState.accept(request,result.state,'transition'))return;
     const dialog=el('create-doc') as HTMLDialogElement;
     if(dialog.open)dialog.close();
     if(result.ok||result.state.activeDocumentId!==sessionState.currentState?.activeDocumentId){
-      interaction.section=null;interaction.block=null;interaction.host=null;tagFilter.clear();sessionState.extraStatusNote='';
+      interaction.section=null;interaction.block=null;interaction.host=null;tagFilter.clear();sessionState.setStatusNote('');
       renderState(result.state);
       el('pane-center').scrollTop=0;
     }

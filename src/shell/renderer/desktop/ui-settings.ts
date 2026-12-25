@@ -1,16 +1,18 @@
-import {ArchiveAction} from './contracts.js';
-import {draftsReady} from './core-drafts.js';
+import type {ArchiveAction} from './contracts.js';
+import {draftsReady} from './core-draft-queue.js';
 import {saveDocument} from './core-history.js';
-import {renderState} from './render-document.js';
+import {binding} from './core-shortcuts.js';
+import {renderState} from './editor-store.js';
+import {autoWrap, flipWrap} from './render-math.js';
 import {refreshEquationViews} from './render-refresh.js';
 import {api, el, homeView, isBrowseMode, pick, sessionState, t} from './runtime.js';
-import {MATH_PRESET_GROUPS} from './tags-equation.js';
-import {branch, panel, placeMenu, popup, showPanel, tip} from './ui-dialogs.js';
-import {populateTextSizes} from './ui-formatting.js';
+import {MATH_PRESET_GROUPS} from './tags-math-input.js';
+import {type MenuChoices, branch, panel, placeMenu, popup, showPanel, tip} from './ui-dialogs.js';
+import {populateTextSizes} from './ui-format-selection.js';
 import {esc} from './ui-icons.js';
-import {MenuChoices, bindMenu} from './ui-menus.js';
+import {bindMenu} from './ui-menus.js';
 import {importDocument, updateLocation} from './ui-projects.js';
-import {binding, customizeShortcuts} from './ui-shortcuts.js';
+import {customizeShortcuts} from './ui-shortcuts.js';
 import {saveTemplate} from './ui-templates.js';
 import {renderTools} from './ui-tools.js';
 import {newDocumentMenu, restoreWorkspace} from './ui-workspace.js';
@@ -187,11 +189,8 @@ const openMathReference=()=>{
   renderList();
 };
 
-export let autoWrap=localStorage.getItem('adc:wrap-equations')!=='off';
-
 function toggleEquationWrap(){
-  autoWrap=!autoWrap;
-  localStorage.setItem('adc:wrap-equations',autoWrap?'on':'off');
+  flipWrap();
   if(sessionState.currentState)refreshEquationViews(sessionState.currentState);
 }
 

@@ -1,17 +1,16 @@
-import {focusResult, insertFromPanel, insertedField, revealInsertion, runAction} from './core-commands.js';
+import {focusHeading, insertFromPanel, insertedField, runAction} from './core-commands.js';
 import {stored} from './core-preferences.js';
-import {Group, starter} from './extensions-groups.js';
+import {type Group, starter} from './extensions-groups.js';
 import {extensionNames} from './extensions-library.js';
 import {recordForm} from './extensions-records.js';
+import {returnToCanvas} from './interaction-focus.js';
 import {selectedTags, tagId} from './interaction-selection.js';
 import {api, el, interaction, isBrowseMode, isDocReadOnly, pick, sessionState, t} from './runtime.js';
-import {Language, languageOptions} from './tags-code.js';
 import {formula} from './tags-equation.js';
 import {showImageSlot} from './tags-images.js';
+import {type Language, languageOptions} from './tags-language.js';
 import {button, details, panel, panelActions, showPanel, tip} from './ui-dialogs.js';
-import {tags} from './ui-tools.js';
-
-export const headingLevel=(tag:string)=>/^sec-h[1-4]$/.test(tag)?Number(tag.at(-1)) as 1|2|3|4:undefined;
+import {headingLevel, tags} from './ui-tool-schema.js';
 
 // Resolve the insertion gap from document order, never from the last focused field.
 export function insertionPoint(anchor?:string,above=false){
@@ -30,11 +29,6 @@ export function selectionInsertionPoint(fallback?:HTMLElement){
   const last=selectedTags().at(-1)??fallback;
   if(last)return insertionPoint(tagId(last));
   return interaction.mode==='Selected'?undefined:insertionPoint();
-}
-
-export function returnToCanvas(){
-  const active=document.activeElement;
-  if(active instanceof HTMLElement&&active.closest('#tools-tab,#properties-tab,#toolbox-list'))active.blur();
 }
 
 export function insertTool(id:string){
@@ -80,8 +74,7 @@ export function insertHeading(level:1|2|3|4,before:string|null){
     const result=await api.ic({action:'insertHeading',level,documentId,before});
     const id=result.insertedTags?.[0];
     if(!result.ok||!id)return result;
-    revealInsertion(result.state,id);
-    return focusResult(result,'title:'+id,'select');
+    return focusHeading(result,id,'select');
   });
 }
 

@@ -1,17 +1,16 @@
-import {runAction} from './core-commands.js';
-import {draftsReady} from './core-drafts.js';
+import {runAction, runTransition} from './core-commands.js';
+import {draftsReady} from './core-draft-queue.js';
 import {folded, tagFilter} from './core-view-state.js';
-import {EditorPoint, editorPoint, restorePoint} from './interaction-focus.js';
-import {reveal} from './interaction-navigation.js';
+import {anchorJump, cancelJump, reveal} from './interaction-navigation.js';
+import {type EditorPoint, editorPoint} from './interaction-point.js';
+import {restorePoint} from './interaction-restore.js';
 import {layoutPages, spread, viewZoom} from './render-zoom.js';
 import {api, el, homeView, isBrowseMode, pick, sessionState, t} from './runtime.js';
-import {closeQuickTags} from './tags-text.js';
 import {button, closePanel, panel, panelActions, showPanel} from './ui-dialogs.js';
-import {applyFold} from './ui-folding.js';
-import {clearFormat} from './ui-formatting.js';
+import {applyFold, expandPath} from './ui-folding.js';
+import {clearFormat} from './ui-format-selection.js';
 import {esc, icon} from './ui-icons.js';
-import {navigationState, selectedHomeDocs, syncHomeDocSelection} from './ui-navigation.js';
-import {anchorJump, cancelJump} from './ui-outline.js';
+import {navigationState, selectedHomeDocs, syncHomeDocSelection} from './ui-project-list.js';
 
 export const findPanel=el('find-panel');
 
@@ -73,17 +72,6 @@ export function closeFind(restore=true,resume=false){
   if(resume)restorePoint(origin);
 }
 
-export function expandPath(card:HTMLElement,keepFilter=false){
-  let level=Number(card.dataset.level);
-  for(let cur:Element|null=card;cur;cur=cur.previousElementSibling){
-    if(cur instanceof HTMLElement&&Number(cur.dataset.level)<=level){
-      folded.delete(cur.dataset.section!);level=Number(cur.dataset.level)-1;
-    }
-  }
-  if(!keepFilter)tagFilter.clear();
-  applyFold();
-}
-
 function showMatch(scroll:boolean){
   CSS.highlights.delete('adc-active');
   const count=matches.length;
@@ -128,8 +116,8 @@ async function projectResults(){
     results.textContent=rows.length?'':t('No matches');
     for(const row of rows)button(results,icon('FileText')+esc(row.label),()=>{
       closeFind();
-      void runAction(()=>api.openDocument(row.id)).then(()=>{
-        if(row.section&&sessionState.currentState?.activeDocumentId===row.id)reveal(row.section);
+      void runTransition(()=>api.openDocument(row.id)).then(applied=>{
+        if(applied&&row.section&&sessionState.currentState?.activeDocumentId===row.id)reveal(row.section);
       });
     },'file');
   }catch{if(version===searchVersion)results.textContent=t('Search failed. Try again.')}
@@ -227,7 +215,7 @@ async function replaceMatches(all:boolean){
   const hits=targets.map(m=>m.hit);
   const apply=async()=>{
     if(doc!==sessionState.currentState?.activeDocumentId||isBrowseMode())return;
-    await runAction(()=>api.edit({action:'replace',replacement,hits}));
+    if(!await runAction(()=>api.edit({action:'replace',replacement,hits})))return;
     if(!all&&replacement.toLowerCase().includes(query.value.toLowerCase()))activeMatch++;
     scan();
   };
@@ -243,20 +231,21 @@ async function replaceMatches(all:boolean){
   await apply();
 }
 
-export function bindUiSearch(){
+export function bindUiSearch(dismissQuickTags:()=>boolean){
   // Leave modal cancellation to the native dialog (including select menus).
   // Consume Escape before editor shortcuts can also cancel an underlying layer.
   window.addEventListener('keydown',event=>{
     if(event.key!=='Escape'||event.isComposing||event.defaultPrevented)return;
     if(document.querySelector('dialog[open]'))return;
     const notice=el('notice');
-    if(closeQuickTags)closeQuickTags();
-    else if(!findPanel.hidden)closeFind(true,true);
-    else if(!homeView?.hidden&&selectedHomeDocs.size){selectedHomeDocs.clear();navigationState.homeDocAnchorId=null;syncHomeDocSelection()}
-    else{
-      // Passive notices must not take Escape away from an editor or a pending cut.
-      notice.hidden=true;
-      return;
+    if(!dismissQuickTags()){
+      if(!findPanel.hidden)closeFind(true,true);
+      else if(!homeView?.hidden&&selectedHomeDocs.size){selectedHomeDocs.clear();navigationState.homeDocAnchorId=null;syncHomeDocSelection()}
+      else{
+        // Passive notices must not take Escape away from an editor or a pending cut.
+        notice.hidden=true;
+        return;
+      }
     }
     event.preventDefault();event.stopImmediatePropagation();
   },true);

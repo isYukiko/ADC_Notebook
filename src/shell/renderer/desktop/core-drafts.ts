@@ -1,41 +1,13 @@
-import {DesktopCommandResultLike, DesktopViewStateLike} from './contracts.js';
+import type {DesktopCommandResultLike, DesktopViewStateLike} from './contracts.js';
 import {refreshFormat} from './core-formats.js';
-import {activeInsertion, editedCells, replayingText, rewindDraft, textRedos, updateRedo} from './core-history.js';
-import {activeIdleTimers, api, pendingDraftFlushes, sessionState, win} from './runtime.js';
-import {normalizeFieldValue} from './tags-equation.js';
-import {tip} from './ui-dialogs.js';
+import {replayingText} from './core-history.js';
+import {editedCells, rewindDraft, textRedos} from './core-history-log.js';
+import {activeInsertion} from './interaction-point.js';
+import {activeIdleTimers, api, pendingDraftFlushes, sessionState} from './runtime.js';
+import {normalizeFieldValue} from './tags-math-input.js';
+import {updateRedo} from './ui-history-controls.js';
 import {findPanel, scan} from './ui-search.js';
 import {errorBanner, paintSaveStatus, updateChromeFromState} from './ui-status.js';
-
-async function flushAllPendingDrafts(): Promise<void> {
-  if (pendingDraftFlushes.size === 0) {
-    return;
-  }
-  const flushes = Array.from(pendingDraftFlushes.values());
-  for (const fn of flushes) {
-    await fn();
-  }
-}
-
-export async function draftsReady(): Promise<boolean> {
-  try {
-    await flushAllPendingDrafts();
-    if (pendingDraftFlushes.size === 0) return true;
-  } catch {
-    tip('Save failed. Your draft is still in the editor.');
-    return false;
-  }
-  const key = pendingDraftFlushes.keys().next().value;
-  const field = Array.from(document.querySelectorAll<HTMLElement>('[data-draft-key]'))
-    .find(node => node.dataset.draftKey === key);
-  field?.focus();
-  tip('Check unsaved changes first.');
-  return false;
-}
-
-export function bindCoreDrafts(){
-  win.__adcnFlushDrafts = draftsReady;
-}
 
 export async function commitDraft(documentId:string,section:string,id:string,field:'body'|'conclusion',value:string):Promise<DesktopCommandResultLike>{
   const base=sessionState.currentState;
@@ -110,11 +82,20 @@ export function wireImeDraftInput(
       const sent = el.value;
       const mark=activeInsertion(el);
       const prev=sessionState.currentState?.historyCursor?.undo;
+      const request=sessionState.begin();
       const rewound=mark?.atStart&&sent===mark.initial?await rewindDraft(mark):undefined;
       const res=rewound??await commitFn(sent);
+      if(!sessionState.accept(request,res.state)){
+        // A later acknowledgement can already include this edit. Retire only our own draft.
+        if(res.ok&&pendingDraftFlushes.get(draftKey)===flush){
+          lastCommitted=sent;
+          if(el.value===sent)pendingDraftFlushes.delete(draftKey);
+        }
+        return;
+      }
       const tx=res.state.historyCursor?.undo;
       if(mark&&!rewound&&res.ok&&tx&&tx!==prev)mark.edits.push(tx);
-      sessionState.currentState = res.state;
+      sessionState.patch(res.state);
       if (res.ok) {
         el.removeAttribute('aria-invalid');
         lastCommitted = sent;
@@ -147,9 +128,10 @@ export function wireImeDraftInput(
       void (async () => {
         await flush();
         if(pendingDraftFlushes.size)return;
+        const request=sessionState.begin();
         const failed=await api.idleSave();
-        if(failed&&failed.state.activeDocumentId===sessionState.currentState?.activeDocumentId){
-          sessionState.currentState=failed.state;
+        if(failed&&sessionState.accept(request,failed.state)){
+          sessionState.patch(failed.state);
           updateChromeFromState(failed.state);
         }else if(sessionState.currentState)paintSaveStatus(sessionState.currentState);
       })();

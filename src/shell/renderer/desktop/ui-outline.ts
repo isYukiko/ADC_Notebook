@@ -1,17 +1,16 @@
-import {DesktopViewStateLike} from './contracts.js';
-import {tagFilter} from './core-view-state.js';
-import {tagTone} from './extensions-library.js';
-import {wireHeading} from './interaction-drag.js';
+import type {DesktopViewStateLike} from './contracts.js';
+import {pickTag, selectTag} from './interaction-block-actions.js';
+import {wireHeading} from './interaction-drag-source.js';
 import {jumpTo, jumpToSection} from './interaction-navigation.js';
-import {pickTag, selectTag, syncOutlineSelection, tagNodes} from './interaction-selection.js';
+import {syncOutlineSelection, tagNodes} from './interaction-selection.js';
 import {documentBlocks} from './render-reuse.js';
-import {el, interaction, outlineCaptions, outlineList, pick, t} from './runtime.js';
+import {el, interaction, outlineCaptions, outlineList, t} from './runtime.js';
 import {showContextMenu} from './ui-context-menu.js';
 import {button} from './ui-dialogs.js';
-import {toggleFold} from './ui-folding.js';
+import {fileRows, filterFiles} from './ui-file-list.js';
+import {expandPath, toggleFold} from './ui-folding.js';
 import {tones} from './ui-icons.js';
-import {expandPath} from './ui-search.js';
-import {tags} from './ui-tools.js';
+import {tagTone, tags} from './ui-tool-schema.js';
 
 export const outlineRows=new Map<string,{row:HTMLElement;key:string}>();
 
@@ -71,8 +70,6 @@ export function renderDocumentOutline(s:DesktopViewStateLike){
   if(!el('files-list').hidden)renderFiles(s);
 }
 
-const fileRows=new Map<string,HTMLButtonElement>();
-
 export function renderFiles(s:DesktopViewStateLike){
   const list=el('files-list');
   const live=new Set<string>();
@@ -98,22 +95,6 @@ export function renderFiles(s:DesktopViewStateLike){
   filterFiles();
 }
 
-export function filterFiles(){
-  const list=el('files-list');
-  if(list.hidden)return;
-  let visible=false;
-  for(const row of fileRows.values()){
-    const hide=tagFilter.size>0&&!tagFilter.has(row.dataset.kind!);
-    if(row.hidden!==hide)row.hidden=hide;
-    if(!hide)visible=true;
-  }
-  let empty=list.querySelector<HTMLElement>('.files-empty');
-  if(visible){empty?.remove();return}
-  if(!empty){empty=document.createElement('div');empty.className='files-empty';list.append(empty)}
-  const message=fileRows.size?pick('No matching files','没有匹配的文件'):t('No files linked');
-  if(empty.textContent!==message)empty.textContent=message;
-}
-
 function jumpToFile(id:string){
   const node=documentBlocks.get(id);
   const card=node?.closest<HTMLElement>('.adcn-section-card');
@@ -124,16 +105,3 @@ function jumpToFile(id:string){
   pickTag(node,card.dataset.section!,id);
   jumpTo(node,'center');
 }
-
-export function syncFileSelection(){
-  if(el('files-list').hidden)return;
-  for(const [id,row] of fileRows){
-    const selected=interaction.ids.has(id);
-    if(row.classList.contains('sel')!==selected)row.classList.toggle('sel',selected);
-    if(row.getAttribute('aria-pressed')!==String(selected))row.setAttribute('aria-pressed',String(selected));
-  }
-}
-
-// A long smooth scroll crosses hundreds of unmeasured rows. Jump directly
-// and anchor the destination while nearby equations and text acquire size.
-export const {anchorJump,cancelJump}=ViewportController;

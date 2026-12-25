@@ -1,4 +1,4 @@
-import {ViewBlock} from './contracts.js';
+import type {ViewBlock} from './contracts.js';
 
 // Remove stale tracks first so deleting a row never detaches its surviving neighbours.
 export function syncTracks(parent:HTMLElement,nodes:HTMLElement[]){

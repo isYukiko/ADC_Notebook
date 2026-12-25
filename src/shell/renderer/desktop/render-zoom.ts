@@ -1,7 +1,5 @@
-import {drag} from './interaction-drag.js';
-import {pagePane, sheet} from './render-layout.js';
 import {formulaBlocks, mountMath, nearbyMath} from './render-math.js';
-import {api, btnZoom, el, sessionState} from './runtime.js';
+import {api, btnZoom, el, pagePane, sessionState, sheet} from './runtime.js';
 import {panel, tip} from './ui-dialogs.js';
 
 export let viewZoom=100,spread=false,layoutFrame=0;
@@ -84,7 +82,7 @@ export function changeZoom(percent:number,x?:number,y?:number){
   const anchor=under&&sheet.contains(under)?under:focused&&sheet.contains(focused)?focused:sheet;
   const before=anchor.getBoundingClientRect(),ratio=next/viewZoom;
   showZoom(next);
-  if(sessionState.currentState)sessionState.currentState.layout.zoomPercent=next;
+  sessionState.setZoom(next);
   layoutPages();
   const after=anchor.getBoundingClientRect();
   if(pagePane.scrollTop>0||ratio>1)pagePane.scrollTop+=after.top+(cy-before.top)*ratio-cy;
@@ -138,7 +136,7 @@ function previewWheelZoom(){
 
 let wheelTotal=0,wheelTime=0;
 
-export function bindRenderZoom(){
+export function bindRenderZoom(dragActive:()=>boolean){
   pageLayer.className='page-layer';
   pageLayer.setAttribute('aria-hidden','true');
   new ResizeObserver(([entry])=>{
@@ -154,7 +152,7 @@ export function bindRenderZoom(){
   window.addEventListener('keydown',finishWheelZoom,true);
   window.addEventListener('wheel',event=>{
     if(!event.ctrlKey){finishWheelZoom();return}
-    if(pagePane.hidden||panel.open||drag?.active||!event.deltaY)return;
+    if(pagePane.hidden||panel.open||dragActive()||!event.deltaY)return;
     event.preventDefault();
     const delta=event.deltaMode?Math.sign(event.deltaY)*100:event.deltaY;
     if(event.timeStamp-wheelTime>200||wheelTotal*delta<0)wheelTotal=0;

@@ -1,20 +1,21 @@
-import {Input, ViewBlock} from './contracts.js';
-import {ActionResult, commitEdit, revealInsertion} from './core-commands.js';
-import {draftsReady} from './core-drafts.js';
+import type {Input, ViewBlock} from './contracts.js';
+import {type ActionResult, commitEdit, revealInsertion} from './core-commands.js';
+import {draftsReady} from './core-draft-queue.js';
 import {stored} from './core-preferences.js';
 import {simulationPanel} from './extensions-editor.js';
 import {adeField, cornerSweep} from './extensions-fields.js';
 import {defaultStyle, extensionKey, extensionStyle} from './extensions-library.js';
 import {profileFor, profileLayout} from './extensions-profiles.js';
-import {SimulationLayout, simulationTemplates} from './extensions-templates.js';
-import {editorFocus, tagPoint} from './interaction-focus.js';
+import {type SimulationLayout, simulationTemplates} from './extensions-templates.js';
+import {editorFocus} from './interaction-focus.js';
+import {tagPoint} from './interaction-point.js';
+import {resumePanel} from './interaction-restore.js';
 import {clearSelection} from './interaction-selection.js';
 import {api, isBrowseMode, pick, sessionState, t} from './runtime.js';
-import {languageOptions} from './tags-code.js';
-import {panelState, resumePanel} from './ui-dialog-events.js';
-import {button, closePanel, details, panel, panelActions, showPanel, tip} from './ui-dialogs.js';
+import {languageOptions} from './tags-language.js';
+import {button, closePanel, details, panel, panelActions, panelState, showPanel, tip} from './ui-dialogs.js';
 import {esc} from './ui-icons.js';
-import {labelFor, schema} from './ui-tools.js';
+import {labelFor, schema} from './ui-tool-schema.js';
 
 export function recordForm(section:string,input:Input,index?:number,block?:ViewBlock){
   if(isBrowseMode())return;
@@ -61,7 +62,9 @@ export function recordForm(section:string,input:Input,index?:number,block?:ViewB
     writeRecord(()=>session.saveSelected(target,async draft=>{
       const before=new Set(sessionState.currentState?.sections.find(x=>x.id===section)?.blocks.map(x=>x.id));
       if(!await draftsReady()||!form.isConnected||!panel.open)return;
+      const request=sessionState.begin();
       const result=await api.ic({action:'record',section,index,block:block?.id,input:{...draft,extensionName:input.extensionName,extensionStyle:input.extensionStyle},browse:false});
+      if(!sessionState.accept(request,result.state))return;
       if(!result.ok){tip(result.message??'Could not save tag.');return}
       const blocks=result.state.sections.find(x=>x.id===section)?.blocks;
       const updated=blocks?.find(x=>block?x.id===block.id:!before.has(x.id)&&x.record?.type==='sim');
@@ -127,7 +130,9 @@ export function recordForm(section:string,input:Input,index?:number,block?:ViewB
     if(type==='pvt')values.Results=Array.from(form.querySelectorAll('tbody tr')).map(tr=>Array.from(tr.querySelectorAll('input')).map(el=>el.value).join('\t')).filter(line=>line.trim()).join('\n');
     if(!browse&&['file','script'].includes(type)&&!values.Path?.trim()){tip('Enter a path or import a file.');return}
     if(!await draftsReady())return;
+    const request=sessionState.begin();
     const result=await api.ic({action:'record',section,index,block:block?.id,input:{type,fields:values,...simulation,extensionName:input.extensionName,extensionStyle:input.extensionStyle},browse});
+    if(!sessionState.accept(request,result.state))return;
     if(result.code==='CANCELED')return;
     if(!result.ok){tip(result.message??'Check input.');return}
     const updated=block??result.state.sections.find(s=>s.id===section)?.blocks.at(index??-1);

@@ -1,38 +1,45 @@
 /// <reference lib="dom.iterable" />
-import {bindCoreDrafts} from './desktop/core-drafts.js';
+import {bindCoreDrafts} from './desktop/core-draft-queue.js';
 import {bindCoreHistory, bindHistoryButtons} from './desktop/core-history.js';
+import {editorStore} from './desktop/editor-store.js';
 import {bindInteractionBrowse} from './desktop/interaction-browse.js';
 import {bindInteractionClipboard} from './desktop/interaction-clipboard.js';
 import {bindInteractionDrag} from './desktop/interaction-drag.js';
+import {drag} from './desktop/interaction-drag-source.js';
+import {attachStatusIndicators, installEditorFocus} from './desktop/interaction-focus.js';
 import {bindInteractionInsert} from './desktop/interaction-insert.js';
-import {installEditorFocus} from './desktop/interaction-focus.js';
-import {installEditorInput, bindDocumentCommands, bindInteractionKeyboard} from './desktop/interaction-keyboard.js';
+import {bindDocumentCommands, bindInteractionKeyboard, installEditorInput} from './desktop/interaction-keyboard.js';
 import {bindInteractionNavigation} from './desktop/interaction-navigation.js';
-import {bindCanvasSelection} from './desktop/interaction-selection-events.js';
-import {bindRenderLayout} from './desktop/render-layout.js';
+import {bindSelectionView} from './desktop/interaction-selection.js';
+import {bindCanvasSelection, bindRenderLayout} from './desktop/interaction-selection-events.js';
+import {renderDocument} from './desktop/render-document.js';
 import {exposeDesktopHooks, refreshAndRender} from './desktop/render-refresh.js';
 import {bindBlockInvalidation} from './desktop/render-reuse.js';
 import {bindRenderZoom} from './desktop/render-zoom.js';
 import {initializeLocale} from './desktop/runtime.js';
-import {initializeLanguageKeywords} from './desktop/tags-code.js';
 import {bindTagsEquation} from './desktop/tags-equation.js';
+import {initializeLanguageKeywords} from './desktop/tags-language.js';
+import {closeQuickTags} from './desktop/tags-text.js';
 import {bindUiDialogEvents} from './desktop/ui-dialog-events.js';
 import {bindUiDialogs} from './desktop/ui-dialogs.js';
 import {bindUiExport} from './desktop/ui-export.js';
 import {bindUiFiles} from './desktop/ui-files.js';
 import {bindUiFormatting} from './desktop/ui-formatting.js';
 import {bindUiNavigation} from './desktop/ui-navigation.js';
-import {bindProjectCreation, bindUiProjects} from './desktop/ui-projects.js';
+import {bindProjectCreation, bindUiProjects, changeLocation} from './desktop/ui-projects.js';
+import {renderProperties} from './desktop/ui-properties.js';
 import {bindUiSearch} from './desktop/ui-search.js';
 import {bindUiSettings} from './desktop/ui-settings.js';
 import {bindUiShortcuts} from './desktop/ui-shortcuts.js';
-import {attachStatusIndicators, bindErrorNotice, bindWordCount} from './desktop/ui-status.js';
+import {bindErrorNotice, bindWordCount} from './desktop/ui-status.js';
 import {bindUiTabs} from './desktop/ui-tabs.js';
 import {bindSearchButton} from './desktop/ui-templates.js';
 import {bindUiWorkspace} from './desktop/ui-workspace.js';
 
 // Preserve event registration order. Keyboard dispatch and modal focus both use capture.
 if('adcNotebook' in window){
+  editorStore.attach(renderDocument);
+  bindSelectionView(renderProperties);
   initializeLocale();
   bindUiDialogs();
   bindUiProjects();
@@ -53,9 +60,9 @@ if('adcNotebook' in window){
   bindUiTabs();
   bindCoreDrafts();
   bindCoreHistory();
-  bindErrorNotice();
+  bindErrorNotice(changeLocation);
   bindUiFormatting();
-  bindUiSearch();
+  bindUiSearch(()=>{if(!closeQuickTags)return false;closeQuickTags();return true});
   bindInteractionKeyboard();
   attachStatusIndicators();
   installEditorFocus();
@@ -67,7 +74,7 @@ if('adcNotebook' in window){
   bindDocumentCommands();
   bindUiFiles();
   bindRenderLayout();
-  bindRenderZoom();
+  bindRenderZoom(()=>!!drag?.active);
   bindHistoryButtons();
   bindUiExport();
   void refreshAndRender();

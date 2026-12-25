@@ -1,30 +1,22 @@
-import {
-  atInsertion,
-  formatOwnsUndo,
-  isDocumentField,
-  isTextField,
-  redo,
-  saveDocument,
-  undoDocument
-} from './core-history.js';
+import {formatOwnsUndo, redo, saveDocument, undoDocument} from './core-history.js';
 import {tagFilter} from './core-view-state.js';
-import {returnToCanvas} from './interaction-insert.js';
-import {clearSelection, syncOutlineSelection, syncTagSelection} from './interaction-selection.js';
-import {clearCanvasSelection} from './interaction-selection-events.js';
+import {returnToCanvas} from './interaction-focus.js';
+import {atInsertion} from './interaction-point.js';
+import {clearCanvasSelection, clearSelection, syncOutlineSelection, syncTagSelection} from './interaction-selection.js';
 import {documentCommand, el, interaction, isBrowseMode, leaveField, sessionState, t} from './runtime.js';
 import {button, placeMenu} from './ui-dialogs.js';
+import {syncFileSelection} from './ui-file-list.js';
 import {applyFold} from './ui-folding.js';
+import {isDocumentField, isTextField} from './ui-history-controls.js';
 import {esc} from './ui-icons.js';
 import {bindMenu} from './ui-menus.js';
-import {renderFiles, syncFileSelection} from './ui-outline.js';
+import {renderFiles} from './ui-outline.js';
 import {openFind} from './ui-search.js';
-import {labelFor, tagType} from './ui-tools.js';
+import {showTabs} from './ui-sidebar.js';
+import {labelFor, tagType} from './ui-tool-schema.js';
 
 function tabs(a:string,b:string,one:string,two:string){
-  const show=(flag:boolean)=>{
-    el(a).classList.toggle('sel',flag);el(b).classList.toggle('sel',!flag);
-    el(one).hidden=!flag;el(two).hidden=flag;
-  };
+  const show=(flag:boolean)=>showTabs(a,b,one,two,flag);
   const activate=(first:boolean,event:MouseEvent)=>{
     show(first);
     if(two==='files-list'&&!first&&sessionState.currentState){renderFiles(sessionState.currentState);syncFileSelection()}
@@ -35,11 +27,9 @@ function tabs(a:string,b:string,one:string,two:string){
   return show;
 }
 
-export let showRightTab:ReturnType<typeof tabs>;
-
 export function bindUiTabs(){
   tabs('outline-tab','files-tab','outline-list','files-list');
-  showRightTab=tabs('tools-tab','properties-tab','toolbox-list','properties');
+  tabs('tools-tab','properties-tab','toolbox-list','properties');
   bindMenu(el('tag-filter'),()=>{
     const menu=el('adcn-context-menu');
     const counts=new Map<string,number>();

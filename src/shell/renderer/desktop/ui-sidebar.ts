@@ -1,7 +1,6 @@
-import {DesktopViewStateLike} from './contracts.js';
+import type {DesktopViewStateLike} from './contracts.js';
 import {stored} from './core-preferences.js';
 import {el, pick} from './runtime.js';
-import {dragState, setOutlineWidth} from './ui-workspace.js';
 
 export function syncSidebars(s:DesktopViewStateLike,home:boolean){
   if(dragState.widthLibrary!==s.libraryRoot){
@@ -20,4 +19,26 @@ export function syncSidebars(s:DesktopViewStateLike,home:boolean){
     );
     control.setAttribute('aria-label',control.title);
   }
+}
+
+export function showTabs(a:string,b:string,one:string,two:string,flag:boolean){
+    el(a).classList.toggle('sel',flag);el(b).classList.toggle('sel',!flag);
+    el(one).hidden=!flag;el(two).hidden=flag;
+}
+
+export function showRightTab(tools:boolean){
+  showTabs('tools-tab','properties-tab','toolbox-list','properties',tools);
+}
+
+export const outlinePane=el('pane-left'),divider=el('outline-resizer');
+
+export const sidebarScroll=el('sidebar-scroll');
+
+export const dragState={
+  widthLibrary: (undefined) as string|undefined,
+};
+
+export function setOutlineWidth(width:number){
+  if(width>0)outlinePane.style.setProperty('--outline-width',width+'px');
+  else outlinePane.style.removeProperty('--outline-width');
 }

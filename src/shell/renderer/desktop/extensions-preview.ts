@@ -1,14 +1,13 @@
-import {ViewBlock} from './contracts.js';
+import type {ViewBlock} from './contracts.js';
 import {persist, pref, stored} from './core-preferences.js';
 import {simulationPanel} from './extensions-editor.js';
-import {scrollContent} from './extensions-groups.js';
 import {defaultStyle, extensionStyle} from './extensions-library.js';
 import {recordForm} from './extensions-records.js';
-import {pickTag} from './interaction-selection.js';
+import {pickTag} from './interaction-block-actions.js';
 import {interaction, isBrowseMode, pick, sessionState} from './runtime.js';
-import {button, details, tip} from './ui-dialogs.js';
+import {button, details, scrollContent, tip} from './ui-dialogs.js';
 import {esc, icon} from './ui-icons.js';
-import {labelFor, tags} from './ui-tools.js';
+import {labelFor, tags} from './ui-tool-schema.js';
 
 export function recordView(box:HTMLElement,owner:()=>string,b:ViewBlock,documentId:string){
   const input=b.record!;

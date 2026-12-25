@@ -68,7 +68,16 @@ npm start
 | 内容块 | tags-block、tags-heading、tags-text、tags-code、tags-equation、tags-images、tags-table | 就地编辑、跨文档粘贴、单元格键盘、图片裁剪 |
 | 文档刷新 | render-document、render-reuse、render-layout、render-zoom、render-math | 节点复用、跨屏操作、视口、公式延迟加载 |
 
-`runtime.ts` 持有窗口桥和当前会话，`contracts.ts` 描述视图数据。跨模块调用应使用具名导入。部分交互、UI 和渲染函数互相调用，避免在模块加载时执行依赖其他模块初始化完成的命令。
+`renderer.ts` 负责启动和连接各模块。只有它能把 `renderDocument` 连接到 `editorStore`。选择变化、存储位置修复、拖拽状态等反向通知也在入口连接。表格只有在局部更新失败时才调用挂载方传入的重建函数。
+
+#### 依赖与状态边界
+
+- `contracts.ts` 描述视图数据。`editor-store.ts` 集中持有当前快照、浏览模式和附加状态提示。两者都不引入运行时依赖。`runtime.ts` 提供窗口桥和共享 DOM 引用，通过 `sessionState` 访问同一个 store。
+- 发出异步命令前用 `begin()` 记录请求顺序，返回后先用 `accept()` 核对，再更新选区、历史或 DOM。普通编辑使用 `runAction`，项目操作和文档导航使用 `runTransition`。返回原标签页后，离开前发出的局部响应也会失效。
+- 保存或切换侧栏可保留原版本号。切换文档、放弃草稿及恢复允许用权威快照替换当前版本。局部更新通过 `patch()` 保留输入框和表格节点，完整刷新通过 `renderState()` 先捕获旧视口，再发布新快照。缩放和保存反馈分别用 `setZoom()` 和 `setSaveStatus()`。
+- `core-history-log.ts` 保存事务对应的选区，`core-history.ts` 协调撤销重做。`core-draft-queue.ts` 处理草稿刷新。写入历史的命令无需导入撤销按钮和键盘处理逻辑。
+
+运行 `npm run test:architecture` 可单独检查桌面依赖图和状态边界。检查使用本地 esbuild 的运行时依赖，包含再导出、静态路径的动态导入和 require，忽略纯类型引用。出现循环时测试打印闭合路径。优先下移共享数据或由上层传入明确回调。测试已纳入 `npm test`、`npm run test:p0` 和 `npm run test:all`。
 
 `npm run build` 先让 TypeScript 检查并编译，再由 `copy-assets.ts` 调用本地 esbuild，把桌面入口和功能模块合成一个浏览器脚本。只运行 tsc 会产生面向 CommonJS 的中间结果，不能直接用于 Electron 窗口。开发工具已锁定版本，首次拉取请使用 `npm ci`。部署只需原有脚本入口，不需要 Node 模块加载权限或网络连接。
 

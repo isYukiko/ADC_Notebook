@@ -1,10 +1,10 @@
 import {folded, tagFilter} from './core-view-state.js';
 import {pruneHiddenSelection} from './interaction-selection.js';
-import {SectionView, renderStateFlags} from './render-reuse.js';
+import {type SectionView, renderStateFlags} from './render-reuse.js';
 import {schedulePages, spread} from './render-zoom.js';
 import {el, pick, sessionState, t} from './runtime.js';
-import {filterFiles} from './ui-outline.js';
-import {labelFor, tagType} from './ui-tools.js';
+import {filterFiles} from './ui-file-list.js';
+import {labelFor, tagType} from './ui-tool-schema.js';
 
 export function toggleFold(id:string){
   if(folded.has(id))folded.delete(id);else folded.add(id);
@@ -72,4 +72,15 @@ export function applyFold(){
   badge.hidden=!matches;badge.textContent=String(tagFilter.size);
   filter.title=matches?t('Filter by Tag')+' · '+Array.from(tagFilter,labelFor).join(', '):t('Filter by Tag');
   if(spread)schedulePages();
+}
+
+export function expandPath(card:HTMLElement,keepFilter=false){
+  let level=Number(card.dataset.level);
+  for(let cur:Element|null=card;cur;cur=cur.previousElementSibling){
+    if(cur instanceof HTMLElement&&Number(cur.dataset.level)<=level){
+      folded.delete(cur.dataset.section!);level=Number(cur.dataset.level)-1;
+    }
+  }
+  if(!keepFilter)tagFilter.clear();
+  applyFold();
 }

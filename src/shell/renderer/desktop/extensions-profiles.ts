@@ -1,5 +1,5 @@
-import {Input} from './contracts.js';
-import {SimulationLayout} from './extensions-templates.js';
+import type {Input} from './contracts.js';
+import type {SimulationLayout} from './extensions-templates.js';
 import {tones} from './ui-icons.js';
 
 type ExtensionField=[label:string,width:2|3|4|6,hint:string,images?:boolean,nativeKey?:string];

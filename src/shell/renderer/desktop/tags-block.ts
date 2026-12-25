@@ -1,27 +1,16 @@
-import {ViewBlock} from './contracts.js';
+import type {ViewBlock} from './contracts.js';
 import {recordView} from './extensions-preview.js';
-import {addSelectionBar} from './interaction-selection.js';
+import {addSelectionBar} from './interaction-block-actions.js';
 import {equationHtml} from './render-math.js';
-import {SectionView, renderedBlocks} from './render-reuse.js';
+import {type SectionView, renderedBlocks} from './render-reuse.js';
 import {interaction, pick, t} from './runtime.js';
 import {mountCode} from './tags-code.js';
-import {loadImage, mountMedia} from './tags-images.js';
+import {loadImage} from './tags-image-controls.js';
+import {mountMedia} from './tags-images.js';
 import {mountTable} from './tags-table.js';
 import {mountParagraph} from './tags-text.js';
-import {tagType} from './ui-tools.js';
-
-export function syncCaption(node:HTMLElement,block:ViewBlock){
-  const existing=node.querySelector<HTMLElement>(':scope > .block-labels');
-  const text=block.tags.showLabels?(block.tablePrefix??block.figurePrefix??'')+block.tags.labels.join(' · '):'';
-  if(!text){existing?.remove();return}
-  if(existing?.textContent===text)return;
-  const label=existing??document.createElement('small');
-  label.className='block-labels';label.textContent=text;
-  if(!existing){
-    if(block.kind==='table')node.prepend(label);
-    else node.append(label);
-  }
-}
+import {syncCaption} from './ui-properties.js';
+import {tagType} from './ui-tool-schema.js';
 
 export function createBlock({id:sectionId}:Pick<SectionView,"id">,blk:ViewBlock,documentId:string,loadedImages:Map<string,HTMLImageElement>,deferMath:boolean):HTMLElement{
     const blkEl = document.createElement('div');
@@ -55,7 +44,8 @@ export function createBlock({id:sectionId}:Pick<SectionView,"id">,blk:ViewBlock,
       mountCode(blkEl,blk,owner,documentId);
 
     } else if (blk.kind === 'table' && blk.headers && blk.rows) {
-      mountTable(blkEl,blk,owner,documentId);
+      mountTable(blkEl,blk,owner,documentId,
+        (section,next)=>createBlock(section,next,documentId,new Map(),false));
 
     } else {
       mountMedia(blkEl,blk,owner,documentId,loadedImages,deferMath);

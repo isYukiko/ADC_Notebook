@@ -1,29 +1,25 @@
-import {ViewBlock} from './contracts.js';
-import {focusResult, revealInsertion, runAction} from './core-commands.js';
+import type {ViewBlock} from './contracts.js';
+import {focusHeading, focusResult, runAction} from './core-commands.js';
 import {commitDraft, wireImeDraftInput} from './core-drafts.js';
 import {formatsByField} from './core-formats.js';
 import {stored} from './core-preferences.js';
-import {Group, starter} from './extensions-groups.js';
-import {extensionNames, extensionStyle, tagTone} from './extensions-library.js';
-import {editorPoint} from './interaction-focus.js';
-import {addTag, headingLevel, insertHeading, insertTextTag, insertionPoint} from './interaction-insert.js';
-import {clearSelection, selectTag} from './interaction-selection.js';
+import {type Group, starter} from './extensions-groups.js';
+import {extensionNames, extensionStyle} from './extensions-library.js';
+import {selectTag} from './interaction-block-actions.js';
+import {addTag, insertHeading, insertTextTag, insertionPoint} from './interaction-insert.js';
+import {editorPoint} from './interaction-point.js';
+import {clearSelection, selectCard} from './interaction-selection.js';
 import {renderBody} from './render-math.js';
 import {renderedBlocks} from './render-reuse.js';
 import {WIRED_TAG_IDS, api, el, interaction, isBrowseMode, isDocReadOnly, sessionState, t} from './runtime.js';
 import {editPreview, positionCaret, sourceOffset} from './tags-caret.js';
-import {Language, languages} from './tags-code.js';
-import {equationPicker, followEquation, formula, normalizeFieldValue} from './tags-equation.js';
-import {hideContextMenu} from './ui-context-menu.js';
-import {button, tip} from './ui-dialogs.js';
-import {rememberSelection} from './ui-formatting.js';
+import {equationPicker, followEquation, formula} from './tags-equation.js';
+import {type Language, languages} from './tags-language.js';
+import {normalizeFieldValue} from './tags-math-input.js';
+import {button, hideContextMenu, tip} from './ui-dialogs.js';
+import {type BodyContent, paragraphInsert, rememberSelection} from './ui-format-selection.js';
 import {esc, icon} from './ui-icons.js';
-import {selectCard} from './ui-properties.js';
-import {tags} from './ui-tools.js';
-
-export const paragraphInsert=new WeakMap<HTMLTextAreaElement,(value:BodyContent,start:number,end:number)=>void>();
-
-export type BodyContent=import('../../desktop-session').BodyContent;
+import {headingLevel, tagTone, tags} from './ui-tool-schema.js';
 
 function codeLanguage(name:string){
     const key=name.toLowerCase().replace(/[\s_-]/g,'');
@@ -187,8 +183,7 @@ function wireParagraph(ta:HTMLTextAreaElement,owner:()=>string,block:string){
         const target=res.state.sections.find(s=>!ids.has(s.id));
         if(target){
           // An inline heading conversion continues the active typing session.
-          revealInsertion(res.state,target.id);
-          return focusResult(res,'title:'+target.id,target.titleText.length);
+          return focusHeading(res,target.id,target.titleText.length);
         }else {
           const blocks=res.state.sections.find(s=>s.id===section)?.blocks;
           const index=sessionState.currentState?.sections.find(s=>s.id===section)?.blocks.findIndex(b=>b.id===block)??-1;

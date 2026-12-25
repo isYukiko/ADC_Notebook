@@ -1,5 +1,6 @@
-import {DesktopViewStateLike} from './contracts.js';
-import {DraftField, updateRedo} from './core-history.js';
+import type {DesktopViewStateLike} from './contracts.js';
+import type {DraftField} from './core-history-log.js';
+import {shortcutHints} from './core-shortcuts.js';
 import {requestModeUpdate} from './interaction-focus.js';
 import {documentBlocks, documentCards, renderedBlocks, wordCounts} from './render-reuse.js';
 import {
@@ -14,12 +15,16 @@ import {
   statusBarEl,
   t
 } from './runtime.js';
-import {loadImage} from './tags-images.js';
-import {button, showPanel} from './ui-dialogs.js';
+import {loadImage} from './tags-image-controls.js';
+import {button, showPanel, tip} from './ui-dialogs.js';
+import {expandPath} from './ui-folding.js';
+import {updateRedo} from './ui-history-controls.js';
 import {esc} from './ui-icons.js';
-import {changeLocation, showFolder} from './ui-projects.js';
-import {expandPath} from './ui-search.js';
-import {shortcutHints} from './ui-shortcuts.js';
+
+export async function showFolder(id:string){
+  const error=await api.showFolder(id);
+  if(error)tip(error);
+}
 
 export const errorBanner = document.getElementById('adcn-error-banner');
 
@@ -101,7 +106,7 @@ function updateError(state:DesktopViewStateLike,failedField?:HTMLElement){
   if(!key)return;
   if(missing&&(!state.lastError||state.lastError.startsWith('Storage unavailable'))){
     errorBanner.textContent=pick('Storage unavailable: '+missing.name+'. ','存储位置不可用：'+missing.name+'。');
-    button(errorBanner,t('Change storage location…'),()=>void changeLocation(missing.id),'outline');
+    button(errorBanner,t('Change storage location…'),()=>requestLocationChange(missing.id),'outline');
   }else{
     errorBanner.textContent=state.lastError;
     const folder=state.errorFolder;
@@ -164,6 +169,7 @@ export function paintSaveStatus(state:DesktopViewStateLike){
 }
 
 let lastStatusMarkup='';
+
 export function updateChromeFromState(state: DesktopViewStateLike,failedField?:HTMLElement): void {
   updateRedo();
   updateError(state,failedField);
@@ -183,7 +189,10 @@ export function updateChromeFromState(state: DesktopViewStateLike,failedField?:H
   }
 }
 
-export function bindErrorNotice(){
+let requestLocationChange:(id:string)=>void;
+
+export function bindErrorNotice(onChangeLocation:(id:string)=>void){
+  requestLocationChange=onChangeLocation;
   if(errorBanner){
     errorBanner.onmousedown=e=>e.preventDefault();
     errorBanner.onmouseenter=pauseError;
@@ -192,49 +201,10 @@ export function bindErrorNotice(){
     errorBanner.addEventListener('focusout',()=>queueMicrotask(scheduleError));
   }
   api.onSaveStatus((project,status,message)=>{
-    if(sessionState.currentState?.activeProjectId!==project)return;
-    sessionState.currentState.statusBar.saveStatus=status;
+    const state=sessionState.setSaveStatus(project,status);
+    if(!state)return;
     if(status==='error')saveFailure={project,message};
     else if(status==='saved')saveFailure=undefined;
-    paintSaveStatus(sessionState.currentState);
+    paintSaveStatus(state);
   });
-}
-
-function createModeIndicator(){
-  const badge=document.createElement('span');
-  badge.className='editor-mode';
-  badge.hidden=true;
-  badge.setAttribute('role','status');
-  return badge;
-}
-
-export const documentMode=createModeIndicator();
-export const extensionMode=createModeIndicator();
-
-const tableDimensions=document.createElement('span');
-
-export function updateTableDimensions(){
-  const target=interaction.target;
-  const id=interaction.single;
-  const block=id?documentBlocks.get(id):undefined;
-  const table=target?.kind==='cell'?target.owner:
-    block?.classList.contains('table')?block.querySelector('table.adcn-table'):null;
-  // Count logical tracks, since merged cells can span both rows and columns.
-  const tracks=table?.firstElementChild;
-  const active=!documentMode.hidden&&table instanceof HTMLTableElement&&table.isConnected&&tracks?.tagName==='COLGROUP';
-  const counts=document.getElementById('document-counts');
-  if(counts&&counts.hidden!==active)counts.hidden=active;
-  if(tableDimensions.hidden===active)tableDimensions.hidden=!active;
-  if(!active)return;
-  const rows=table.rows.length,columns=tracks.childElementCount;
-  const label=pick('Rows '+rows+' · Columns '+columns,rows+' 行 · '+columns+' 列');
-  if(tableDimensions.textContent!==label)tableDimensions.textContent=label;
-}
-
-export function attachStatusIndicators(){
-  statusBarEl?.before(documentMode);
-  tableDimensions.id='table-dimensions';
-  tableDimensions.hidden=true;
-  tableDimensions.style.flex='none';
-  statusBarEl?.after(tableDimensions);
 }

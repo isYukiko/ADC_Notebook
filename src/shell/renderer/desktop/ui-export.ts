@@ -1,19 +1,19 @@
-import {RendererApi} from './contracts.js';
-import {draftsReady} from './core-drafts.js';
+import type {RendererApi} from './contracts.js';
+import {draftsReady} from './core-draft-queue.js';
 import {shellState} from './core-view-state.js';
+import {autoWrap} from './render-math.js';
 import {api, el, pick, sessionState, t} from './runtime.js';
 import {exportButton} from './ui-context-menu.js';
 import {button, showPanel, tip} from './ui-dialogs.js';
 import {esc} from './ui-icons.js';
 import {dropdown} from './ui-menus.js';
-import {autoWrap} from './ui-settings.js';
 import {updateChromeFromState} from './ui-status.js';
 
 async function exportDocument(format:'Word'|'Markdown'|'PDF'){
   exportButton.focus();
   if(!await draftsReady())return;
   exportButton.disabled=true;
-  sessionState.extraStatusNote=pick('| Exporting '+format+'…','| 正在导出 '+format+'…');
+  sessionState.setStatusNote(pick('| Exporting '+format+'…','| 正在导出 '+format+'…'));
   if(sessionState.currentState)updateChromeFromState(sessionState.currentState);
   let result:Awaited<ReturnType<RendererApi['exportPdf']>>;
   try{
@@ -22,14 +22,14 @@ async function exportDocument(format:'Word'|'Markdown'|'PDF'){
     result={ok:false,error:t('Could not prepare the document. Check attachments and try again.')};
   }finally{
     exportButton.disabled=false;
-    sessionState.extraStatusNote='';
+    sessionState.setStatusNote('');
     if(sessionState.currentState)updateChromeFromState(sessionState.currentState);
   }
   if(result.canceled)return;
   const message=result.ok
     ?pick(format+' exported: '+result.outputPath,format+' 导出成功：'+result.outputPath)
     :pick(format+' export failed: '+result.error,format+' 导出失败：'+result.error);
-  sessionState.extraStatusNote='| '+message;
+  sessionState.setStatusNote('| '+message);
   if(result.ok){
     const notice=el('notice');
     clearTimeout(shellState.timer);

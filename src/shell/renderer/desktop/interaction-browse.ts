@@ -1,10 +1,11 @@
-import {draftsReady} from './core-drafts.js';
-import {canSaveDocument, updateRedo} from './core-history.js';
-import {finishDrag} from './interaction-drag.js';
-import {EditorPoint, editorPoint, restorePoint} from './interaction-focus.js';
-import {paintClipboard} from './interaction-selection.js';
-import {clearCanvasSelection} from './interaction-selection-events.js';
-import {resaveEquations, savingEquations} from './render-refresh.js';
+import {draftsReady} from './core-draft-queue.js';
+import {canSaveDocument} from './core-history.js';
+import {browseButton, browseState, renderButton, savingEquations} from './core-view-state.js';
+import {finishDrag} from './interaction-drag-source.js';
+import {editorPoint} from './interaction-point.js';
+import {restorePoint} from './interaction-restore.js';
+import {clearCanvasSelection, paintClipboard, selectCard} from './interaction-selection.js';
+import {resaveEquations} from './render-refresh.js';
 import {schedulePages, spread} from './render-zoom.js';
 import {
   WIRED_TAG_IDS,
@@ -17,20 +18,11 @@ import {
   t,
   unlockedDocs
 } from './runtime.js';
-import {hideContextMenu} from './ui-context-menu.js';
-import {tip} from './ui-dialogs.js';
-import {clearFormat} from './ui-formatting.js';
-import {selectCard} from './ui-properties.js';
+import {hideContextMenu, tip} from './ui-dialogs.js';
+import {clearFormat} from './ui-format-selection.js';
+import {updateRedo} from './ui-history-controls.js';
 import {findPanel, projectScope} from './ui-search.js';
 import {updateChromeFromState} from './ui-status.js';
-
-export const renderButton=el('render-document') as HTMLButtonElement;
-
-const browseButton=el('btn-browse') as HTMLButtonElement;
-
-export const browseState={
-  browseReturn: (undefined) as EditorPoint|undefined,
-};
 
 export function syncBrowseMode(mounted?:HTMLElement[]){
   const prior=el('adcn').hasAttribute('data-browse');
@@ -87,7 +79,7 @@ export async function setBrowseMode(next:boolean,restore=true){
   // Browse changes write permissions, not an existing Tag selection.
   if(next&&origin?.mode!=='Selected')clearCanvasSelection();
   browseButton.blur();
-  sessionState.browseMode=next;
+  sessionState.setBrowseMode(next);
   if(sessionState.currentState?.activeDocumentId){
     if(next)unlockedDocs.delete(sessionState.currentState.activeDocumentId);
     else unlockedDocs.add(sessionState.currentState.activeDocumentId);

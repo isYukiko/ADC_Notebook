@@ -1,18 +1,19 @@
-import {DesktopViewStateLike} from './contracts.js';
-import {InsertionFocus} from './core-commands.js';
-import {textRedos} from './core-history.js';
-import {folded, tagFilter} from './core-view-state.js';
-import {browseState, syncBrowseMode} from './interaction-browse.js';
+import type {DesktopViewStateLike} from './contracts.js';
+import type {CellDelta, InsertionFocus} from './editor-store.js';
+import {textRedos} from './core-history-log.js';
+import {browseState, folded, tagFilter} from './core-view-state.js';
+import {syncBrowseMode} from './interaction-browse.js';
 import {tagCommand} from './interaction-clipboard.js';
-import {editorPoint, focusInsertion, restorePoint} from './interaction-focus.js';
+import {resetEnter} from './interaction-focus.js';
 import {addTag, appendText} from './interaction-insert.js';
-import {resetEnter} from './interaction-keyboard.js';
-import {paintClipboard, syncOutlineSelection} from './interaction-selection.js';
+import {cancelJump} from './interaction-navigation.js';
+import {editorPoint} from './interaction-point.js';
+import {focusInsertion, restorePoint} from './interaction-restore.js';
+import {paintClipboard, selectCard, syncOutlineSelection} from './interaction-selection.js';
 import {tableSpace} from './render-layout.js';
 import {formulaBlocks, formulaHtml, mathMeasure, mathSizes, nearbyMath} from './render-math.js';
 import {refreshEquationViews} from './render-refresh.js';
 import {
-  CellDelta,
   cardOrder,
   documentBlocks,
   documentCards,
@@ -51,37 +52,29 @@ import {
 } from './runtime.js';
 import {createBlock, openedThisSession} from './tags-block.js';
 import {createSectionCard} from './tags-heading.js';
-import {hideContextMenu} from './ui-context-menu.js';
-import {button, popup} from './ui-dialogs.js';
+import {button, hideContextMenu, popup} from './ui-dialogs.js';
 import {applyFold} from './ui-folding.js';
-import {clearFormat, initPaint} from './ui-formatting.js';
+import {clearFormat} from './ui-format-selection.js';
+import {initPaint} from './ui-formatting.js';
 import {icon} from './ui-icons.js';
-import {
-  TabView,
-  navigationState,
-  projectOpenTabs,
-  renderNavigation,
-  restoreTabView,
-  tabKey,
-  tabViews
-} from './ui-navigation.js';
-import {cancelJump} from './ui-outline.js';
-import {selectCard} from './ui-properties.js';
+import {type TabView, projectOpenTabs, renderNavigation, restoreTabView, tabKey, tabViews} from './ui-navigation.js';
+import {navigationState} from './ui-project-list.js';
 import {closeFind, findPanel, findReturn, restoreCells, scan, searchLayout} from './ui-search.js';
+import {sidebarScroll} from './ui-sidebar.js';
 import {countTimer, updateChromeFromState, updateCount} from './ui-status.js';
 import {renderTools} from './ui-tools.js';
-import {sidebarScroll} from './ui-workspace.js';
 
 let lastOfflineMarkup='';
-export function renderState(state: DesktopViewStateLike,delta?:CellDelta,insertionFocus?:InsertionFocus): void {
+
+export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delta?:CellDelta,insertionFocus?:InsertionFocus): void {
   // Only a verified single-table history transaction may skip document layout.
-  if(delta&&state.activeDocumentId===sessionState.currentState?.activeDocumentId&&TableEditing.selection()?.id===delta.block){
+  if(delta&&sessionState.sameView(state)&&TableEditing.selection()?.id===delta.block){
     const node=docView?.querySelector<HTMLElement>('[data-block="'+CSS.escape(delta.block)+'"]');
     const section=node?.closest<HTMLElement>('.adcn-section-card')?.dataset.section;
     const next=state.sections.find(s=>s.id===section)?.blocks.find(b=>b.id===delta.block);
     if(node&&next&&tablePatches.get(node)?.(next,delta)==='cells'){
       hideContextMenu();
-      sessionState.currentState=state;textRedos.length=0;
+      publish();textRedos.length=0;
       updateChromeFromState(state);
       if(delta.checkResults)updateCount();
       if(!findPanel.hidden)scan(false);
@@ -152,11 +145,11 @@ export function renderState(state: DesktopViewStateLike,delta?:CellDelta,inserti
   const home=state.layout.activeView==='home'||!state.activeDocumentId;
   if(home){
     unlockedDocs.clear();
-    sessionState.browseMode=true;
+    sessionState.setBrowseMode(true);
   }else if(!sameDoc){
-    sessionState.browseMode=!unlockedDocs.has(state.activeDocumentId!);
+    sessionState.setBrowseMode(!unlockedDocs.has(state.activeDocumentId!));
   }
-  sessionState.currentState = state;
+  publish();
   if(firstLoad){initPaint('color');initPaint('background')}
   if(firstLoad||!el('toolbox-list').childElementCount)renderTools();
   for (const timer of activeIdleTimers.values()) {

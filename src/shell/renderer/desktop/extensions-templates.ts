@@ -1,4 +1,4 @@
-import {Input} from './contracts.js';
+import type {Input} from './contracts.js';
 import {persist} from './core-preferences.js';
 import {button, closePanel, panelFooter} from './ui-dialogs.js';
 

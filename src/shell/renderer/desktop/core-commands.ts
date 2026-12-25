@@ -1,27 +1,33 @@
-import {DesktopCommandResultLike, DesktopViewStateLike} from './contracts.js';
-import {draftsReady} from './core-drafts.js';
-import {rememberAfter, rememberBefore} from './core-history.js';
+import type {DesktopCommandResultLike, DesktopViewStateLike} from './contracts.js';
+import {draftsReady} from './core-draft-queue.js';
+import {rememberAfter, rememberBefore} from './core-history-log.js';
 import {folded, tagFilter} from './core-view-state.js';
-import {EditorPoint, editorPoint, tagPoint} from './interaction-focus.js';
+import {type CellDelta, type InsertionFocus, renderState} from './editor-store.js';
 import {selectCanvasTag} from './interaction-navigation.js';
+import {type EditorPoint, editorPoint, tagPoint} from './interaction-point.js';
+import {resumePanel} from './interaction-restore.js';
 import {clearSelection} from './interaction-selection.js';
-import {renderState} from './render-document.js';
-import {CellDelta, documentBlocks} from './render-reuse.js';
+import {documentBlocks} from './render-reuse.js';
 import {interaction, isBrowseMode, sessionState} from './runtime.js';
-import {panelState, resumePanel} from './ui-dialog-events.js';
-import {tip} from './ui-dialogs.js';
+import {panelState, tip} from './ui-dialogs.js';
 import {syncSidebars} from './ui-sidebar.js';
 import {updateChromeFromState} from './ui-status.js';
 
-// Focus belongs to the command that created the field, never to the next unrelated render.
-export type InsertionFocus={draftKey:string;caret:number|'select'};
-
-export type ActionResult=DesktopCommandResultLike & {cellDelta?:CellDelta;insertionFocus?:InsertionFocus;selectInserted?:string};
+export type ActionResult=DesktopCommandResultLike & {
+  cellDelta?:CellDelta;
+  insertionFocus?:InsertionFocus;
+  selectInserted?:string;
+  prepare?:()=>void;
+};
 
 type InsertOrigin={origin?:EditorPoint;panel?:{index?:number}};
 
 export function focusResult(result:DesktopCommandResultLike,draftKey:string,caret:InsertionFocus['caret']=0){
   return {...result,insertionFocus:{draftKey,caret}};
+}
+
+export function focusHeading(result:DesktopCommandResultLike,id:string,caret:InsertionFocus['caret']){
+  return {...focusResult(result,'title:'+id,caret),prepare:()=>revealInsertion(result.state,id)};
 }
 
 export function insertedField(result:DesktopCommandResultLike,section:string,index?:number,selectOnly=false):ActionResult{
@@ -33,13 +39,14 @@ export function insertedField(result:DesktopCommandResultLike,section:string,ind
 
 // Saving and toggling panels do not change document contents.
 export async function updateWorkspace(action:()=>Promise<DesktopCommandResultLike>){
-  const doc=sessionState.currentState?.activeDocumentId;
-  if(!await draftsReady()||doc!==sessionState.currentState?.activeDocumentId)return;
+  const generation=sessionState.generation;
+  if(!await draftsReady()||generation!==sessionState.generation)return;
+  const request=sessionState.begin();
   const res=await action();
+  if(!sessionState.accept(request,res.state))return;
   if(!res.ok){updateChromeFromState(res.state);if(res.message&&!res.state.lastError)tip(res.message);return}
   const state=res.state;
-  if(state.activeDocumentId!==sessionState.currentState?.activeDocumentId)return;
-  sessionState.currentState=state;
+  sessionState.patch(state);
   syncSidebars(state,state.layout.activeView==='home');
   updateChromeFromState(state);
 }
@@ -71,25 +78,40 @@ export const commitEdit=EditorTransaction.create<ActionResult,DesktopViewStateLi
   finish:rememberAfter
 });
 
-export async function runAction(actionFn:()=>Promise<ActionResult>,insertSection?:string,record=true,
-    insertion?:InsertOrigin):Promise<void>{
-  const prev=sessionState.currentState?.activeDocumentId;
-  if(!await draftsReady()||prev!==sessionState.currentState?.activeDocumentId)return;
-  sessionState.extraStatusNote='';
+export function runAction(actionFn:()=>Promise<ActionResult>,insertSection?:string,record=true,
+    insertion?:InsertOrigin){
+  return execute('local',actionFn,record,insertSection,insertion);
+}
+
+// Only navigation and project commands can replace the active document.
+export function runTransition(actionFn:()=>Promise<ActionResult>){
+  return execute('transition',actionFn,true);
+}
+
+async function execute(mode:'local'|'transition',actionFn:()=>Promise<ActionResult>,record:boolean,
+    insertSection?:string,insertion?:InsertOrigin){
+  const generation=sessionState.generation;
+  if(!await draftsReady()||generation!==sessionState.generation)return false;
+  sessionState.setStatusNote('');
   const point=record?(insertion?.origin??editorPoint()):undefined;
+  const request=sessionState.begin();
   const res = await actionFn();
-  if(prev!==sessionState.currentState?.activeDocumentId)return;
+  if(!sessionState.accept(request,res.state,mode))return false;
   if(!res.ok){
     updateChromeFromState(res.state);
     if(res.message&&!res.state.lastError)tip(res.message);
-    return;
+    return false;
   }
   commitAction(res,insertSection,point,insertion);
+  return true;
 }
 
 export function commitAction(res:ActionResult,insertSection?:string,point?:EditorPoint,insertion?:InsertOrigin){
   commitEdit(res,point,{
-    prepare:()=>{if(insertSection)revealInsertion(res.state,insertSection)},
+    prepare:()=>{
+      res.prepare?.();
+      if(insertSection)revealInsertion(res.state,insertSection);
+    },
     settle:()=>{
       if(res.selectInserted&&!isBrowseMode()){
         const node=documentBlocks.get(res.selectInserted);

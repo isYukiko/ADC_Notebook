@@ -1,13 +1,15 @@
-import {ViewBlock} from './contracts.js';
+import type {ViewBlock} from './contracts.js';
 import {commitEdit} from './core-commands.js';
-import {draftsReady, wireImeDraftInput} from './core-drafts.js';
-import {enqueueDocument, textRedos} from './core-history.js';
-import {editorPoint} from './interaction-focus.js';
-import {renderState} from './render-document.js';
+import {draftsReady} from './core-draft-queue.js';
+import {wireImeDraftInput} from './core-drafts.js';
+import {enqueueDocument, textRedos} from './core-history-log.js';
+import {type CellDelta, renderState} from './editor-store.js';
+import {editorPoint} from './interaction-point.js';
+import {selectCard} from './interaction-selection.js';
 import {beginTableRefresh, pinTable} from './render-layout.js';
 import {
-  CellDelta,
-  TablePatch,
+  type SectionView,
+  type TablePatch,
   documentBlocks,
   rememberCells,
   renderedBlocks,
@@ -18,16 +20,16 @@ import {
 import {priorTracks, syncTracks} from './render-tracks.js';
 import {spread} from './render-zoom.js';
 import {api, interaction, isDocReadOnly, sessionState} from './runtime.js';
-import {createBlock} from './tags-block.js';
-import {mediaControls, wireMedia} from './tags-images.js';
+import {mediaControls} from './tags-image-controls.js';
+import {wireMedia} from './tags-images.js';
 import {menuHistory} from './ui-context-menu.js';
 import {branch, placeMenu, popup, showPanel, tip} from './ui-dialogs.js';
 import {paints, palette} from './ui-formatting.js';
-import {selectCard} from './ui-properties.js';
 import {findPanel, scan} from './ui-search.js';
 import {updateChromeFromState, updateCount} from './ui-status.js';
 
-export function mountTable(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,documentId:string){
+export function mountTable(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,documentId:string,
+  rebuild:(section:SectionView,next:ViewBlock)=>HTMLElement){
 
   const table = document.createElement('table');
   table.className = 'adcn-table';
@@ -198,7 +200,9 @@ export function mountTable(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docu
       if(!await draftsReady()||!blkEl.isConnected)return;
       const beforeInsert=change.op==='insert'?editorPoint():undefined;
       const base=blk;
+      const request=sessionState.begin();
       const res=await api.edit({action:'cells',block:blk.id,section:owner(),keys,change});
+      if(!sessionState.accept(request,res.state))return;
       if(!res.ok){tip(res.message||'Could not update cells.');return}
       if(!blkEl.isConnected||sessionState.currentState?.activeDocumentId!==documentId)return;
       const section=res.state.sections.find(s=>s.id===owner());
@@ -219,7 +223,7 @@ export function mountTable(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docu
       const finish=beginTableRefresh(table,start,{keys:originalSelection?.keys??keys,end:rangeEnd,insertRow});
       const point=beforeInsert?.mode==='Selected'&&beforeInsert.cells?.id===blk.id?beforeInsert:undefined;
       commitEdit(res,point,{patch:()=>{
-        sessionState.currentState=res.state;textRedos.length=0;
+        sessionState.patch(res.state);textRedos.length=0;
         const priorSpans=blk.spans;
         const delta=res.dirtyCells&&base===blk?{
           block:blk.id,keys:res.dirtyCells,
@@ -232,7 +236,7 @@ export function mountTable(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docu
         // Reflow above the source can move the selection even at a fixed scrollTop.
         const deleting=change.op==='deleteRows'||change.op==='deleteCols';
         let remap:((key:string)=>string)|undefined;
-        const updated=patched?blkEl:createBlock(section,next,documentId,new Map(),false);
+        const updated=patched?blkEl:rebuild(section,next);
         if(!patched){
           TableEditing.clear();
           blkEl.replaceWith(updated);

@@ -1,11 +1,26 @@
+import {shortcutHints} from './core-shortcuts.js';
 import {shellState} from './core-view-state.js';
-import {editorPoint} from './interaction-focus.js';
-import {el, t} from './runtime.js';
-import {hideContextMenu} from './ui-context-menu.js';
-import {panelState} from './ui-dialog-events.js';
+import {type EditorPoint, editorPoint} from './interaction-point.js';
+import {contextMenuEl, el, t} from './runtime.js';
 import {esc} from './ui-icons.js';
-import {MenuChoices} from './ui-menus.js';
-import {shortcutHints} from './ui-shortcuts.js';
+
+export function scrollContent(content:HTMLElement){
+  const wrapper=document.createElement('div');
+  wrapper.className='tag-scroll';wrapper.append(content);return wrapper;
+}
+
+export function hideContextMenu(): void {
+  menuState.menuOwner?.setAttribute('aria-expanded','false');
+  menuState.menuOwner=undefined;
+  if (contextMenuEl) {
+    contextMenuEl.hidden = true;
+    contextMenuEl.innerHTML = '';
+  }
+}
+
+export const panelState={
+  panelReturn: (undefined) as EditorPoint|undefined,
+};
 
 export const panel = el('panel') as HTMLDialogElement;
 
@@ -193,3 +208,9 @@ export function bindUiDialogs(){
     page.scrollTop+=event.deltaY*(event.deltaMode===1?18:event.deltaMode===2?page.clientHeight:1);
   },{passive:false,capture:true});
 }
+
+export type MenuChoices=Array<[string,()=>void]>;
+
+export const menuState={
+  menuOwner: (undefined) as HTMLElement|undefined,
+};

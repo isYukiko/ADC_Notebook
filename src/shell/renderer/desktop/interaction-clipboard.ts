@@ -1,18 +1,10 @@
 import {commitEdit} from './core-commands.js';
-import {draftsReady} from './core-drafts.js';
-import {editorPoint} from './interaction-focus.js';
+import {draftsReady} from './core-draft-queue.js';
+import {reshapeTextTags, selectInserted} from './interaction-block-actions.js';
 import {selectionInsertionPoint} from './interaction-insert.js';
 import {stepTag} from './interaction-navigation.js';
-import {
-  canMergeText,
-  paintClipboard,
-  reshapeTextTags,
-  selectInserted,
-  selectedTags,
-  syncTagSelection,
-  tagId,
-  tagNodes
-} from './interaction-selection.js';
+import {editorPoint} from './interaction-point.js';
+import {canMergeText, paintClipboard, selectedTags, syncTagSelection, tagId, tagNodes} from './interaction-selection.js';
 import {
   api,
   contextMenuEl,
@@ -25,8 +17,7 @@ import {
   sessionState
 } from './runtime.js';
 import {copyImage} from './tags-images.js';
-import {hideContextMenu} from './ui-context-menu.js';
-import {tip} from './ui-dialogs.js';
+import {hideContextMenu, tip} from './ui-dialogs.js';
 
 let transferring=false;
 
@@ -41,8 +32,10 @@ export async function tagCommand(command:'copy'|'cut'|'paste'|'cancel',target?:H
   try{
     if(!await draftsReady()||doc!==sessionState.currentState?.activeDocumentId)return;
     const point=command==='paste'?editorPoint():undefined;
+    const request=sessionState.begin();
     const res=await api.edit(command==='paste'?{action:'pasteTags',at:gap?.section?.id,after:gap?.after}:
       command==='cancel'?{action:'cancelCut'}:{action:'collectTags',ids,cut:command==='cut'});
+    if(!sessionState.accept(request,res.state))return;
     if(!res.ok){tip(res.message??'Cannot transfer tags.');return}
     if(command==='paste'){
       if(!commitEdit(res,point,{
@@ -51,9 +44,9 @@ export async function tagCommand(command:'copy'|'cut'|'paste'|'cancel',target?:H
       },doc))return;
       tip('Tags pasted · Ctrl+Z to undo');
     }else{
-      sessionState.currentState=res.state;paintClipboard();
+      sessionState.patch(res.state);paintClipboard();
       if(command==='copy'&&doc&&ids.length===1&&picked[0]?.classList.contains('image')){
-        const block=sessionState.currentState.sections.find(s=>s.id===picked[0]!.closest<HTMLElement>('[data-section]')?.dataset.section)?.blocks.find(b=>b.id===ids[0]);
+        const block=res.state.sections.find(s=>s.id===picked[0]!.closest<HTMLElement>('[data-section]')?.dataset.section)?.blocks.find(b=>b.id===ids[0]);
         if(!block||!await copyImage(doc,block)){tip('Tag copied. Could not copy the image to Windows.');return}
         tip('Image and Tag copied');return;
       }

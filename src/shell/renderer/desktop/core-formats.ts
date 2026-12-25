@@ -1,7 +1,5 @@
-import {type DesktopViewStateLike} from './contracts.js';
-import {type DraftField} from './core-history.js';
-
-export type FormatRuns=[number,number,readonly string[]][];
+import type {DesktopViewStateLike, FormatRuns} from './contracts.js';
+import type {DraftField} from './core-history-log.js';
 
 export const refreshFormat=new WeakMap<DraftField,(state:DesktopViewStateLike)=>void>();
 

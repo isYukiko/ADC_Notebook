@@ -1,12 +1,5 @@
 import {contextMenuEl, t} from './runtime.js';
-import {hideContextMenu} from './ui-context-menu.js';
-import {popup} from './ui-dialogs.js';
-
-export type MenuChoices=Array<[string,()=>void]>;
-
-export const menuState={
-  menuOwner: (undefined) as HTMLElement|undefined,
-};
+import {type MenuChoices, hideContextMenu, menuState, popup} from './ui-dialogs.js';
 
 export function bindMenu(trigger:HTMLElement,open:()=>void){
   trigger.setAttribute('aria-haspopup','menu');

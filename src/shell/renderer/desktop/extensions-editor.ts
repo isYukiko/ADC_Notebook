@@ -1,20 +1,17 @@
-import {Input, ViewBlock} from './contracts.js';
+import type {Input, ViewBlock} from './contracts.js';
 import {persist, stored} from './core-preferences.js';
+import {shortcutHints} from './core-shortcuts.js';
 import {extensionScreenshot} from './extensions-groups.js';
 import {extensionKey} from './extensions-library.js';
 import {layoutProfile, profileFields, profileFor, specProfile} from './extensions-profiles.js';
-import {editorFocus, requestModeUpdate} from './interaction-focus.js';
-import {enterField} from './interaction-keyboard.js';
+import {editorFocus, enterField, extensionMode, requestModeUpdate} from './interaction-focus.js';
 import {isDocReadOnly, pick, plainDelete, sessionState, t} from './runtime.js';
-import {imageControls} from './tags-image-controls.js';
-import {loadImage} from './tags-images.js';
+import {imageControls, loadImage} from './tags-image-controls.js';
 import {button, details, panel, panelFooter, tip} from './ui-dialogs.js';
-import {standardColors} from './ui-formatting.js';
 import {icon, tones} from './ui-icons.js';
-import {showSortMode} from './ui-navigation.js';
-import {shortcutHints} from './ui-shortcuts.js';
-import {extensionMode} from './ui-status.js';
-import {tags} from './ui-tools.js';
+import {standardColors} from './ui-palette.js';
+import {showSortMode} from './ui-project-list.js';
+import {tags} from './ui-tool-schema.js';
 
 export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,editing=false,
     commitTag?:(session:ExtensionDraft.Session,target:HTMLElement)=>Promise<boolean|undefined>){

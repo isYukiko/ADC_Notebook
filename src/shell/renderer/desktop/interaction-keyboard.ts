@@ -1,33 +1,21 @@
 import {runAction} from './core-commands.js';
+import {binding, bindings, commands} from './core-shortcuts.js';
 import {recordForm} from './extensions-records.js';
 import {removeTags} from './interaction-delete.js';
-import {editorFocus} from './interaction-focus.js';
+import {editorFocus, useInputHandlers} from './interaction-focus.js';
 import {insertTextTag, insertingText, selectionInsertionPoint} from './interaction-insert.js';
 import {jumpDocument, stepTag} from './interaction-navigation.js';
 import {selectedTags} from './interaction-selection.js';
 import {changeZoom, clearWheelPreview, wheelPreview} from './render-zoom.js';
-import {
-  api,
-  contextMenuEl,
-  interaction,
-  isBrowseMode,
-  isDocReadOnly,
-  plainDelete,
-  sessionState
-} from './runtime.js';
+import {api, contextMenuEl, interaction, isBrowseMode, isDocReadOnly, plainDelete, sessionState} from './runtime.js';
 import {editEquation} from './tags-equation.js';
 import {startImageCrop} from './tags-images.js';
 import {closeQuickTags} from './tags-text.js';
-import {hideContextMenu} from './ui-context-menu.js';
-import {branchOpener, collapseBranch, details, panel} from './ui-dialogs.js';
-import {clearFormat, formatBar, formatText} from './ui-formatting.js';
-import {menuState} from './ui-menus.js';
+import {branchOpener, collapseBranch, details, hideContextMenu, menuState, panel} from './ui-dialogs.js';
+import {clearFormat, formatBar} from './ui-format-selection.js';
+import {formatText} from './ui-formatting.js';
 import {findPanel, openFind} from './ui-search.js';
-import {binding, bindings, commands} from './ui-shortcuts.js';
 
-type InputHandlers=ReturnType<typeof EditorInput.install>;
-export let enterField:InputHandlers['enterField'];
-export let resetEnter:InputHandlers['resetEnter'];
 export function installEditorInput(){
   const handlers=EditorInput.install({
     panel,overlayKey,bindings:()=>bindings,commands:()=>commands,paste:()=>void api.paste(),
@@ -50,8 +38,7 @@ export function installEditorInput(){
       else if(block.record)recordForm(section,block.record,undefined,block);
     }
   });
-  enterField=handlers.enterField;
-  resetEnter=handlers.resetEnter;
+  useInputHandlers(handlers);
 }
 
 function overlayKey(event:KeyboardEvent):boolean{

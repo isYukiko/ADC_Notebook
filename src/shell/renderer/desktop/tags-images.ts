@@ -1,13 +1,14 @@
-import {Command, MediaSize, ViewBlock} from './contracts.js';
+import type {Command, MediaSize, ViewBlock} from './contracts.js';
 import {commitAction} from './core-commands.js';
-import {draftsReady} from './core-drafts.js';
-import {textRedos} from './core-history.js';
+import {draftsReady} from './core-draft-queue.js';
+import {textRedos} from './core-history-log.js';
+import {binding} from './core-shortcuts.js';
 import {folded, tagFilter} from './core-view-state.js';
-import {scrollContent} from './extensions-groups.js';
-import {editorPoint, requestModeUpdate} from './interaction-focus.js';
+import {requestModeUpdate} from './interaction-focus.js';
 import {selectCanvasTag} from './interaction-navigation.js';
-import {clearSelection, paintSelection, tagId} from './interaction-selection.js';
-import {pagePane, pinTable} from './render-layout.js';
+import {editorPoint} from './interaction-point.js';
+import {clearSelection, paintSelection, selectCard, tagId} from './interaction-selection.js';
+import {pinTable} from './render-layout.js';
 import {equationHtml, formulaBlocks, mathSizes} from './render-math.js';
 import {documentBlocks, renderedBlocks} from './render-reuse.js';
 import {layoutPages, spread, viewZoom} from './render-zoom.js';
@@ -17,6 +18,7 @@ import {
   interaction,
   isBrowseMode,
   isDocReadOnly,
+  pagePane,
   pendingDraftFlushes,
   pick,
   plainDelete,
@@ -24,11 +26,10 @@ import {
   t
 } from './runtime.js';
 import {editEquation} from './tags-equation.js';
-import {button, popup, tip} from './ui-dialogs.js';
+import {clampPx, loadImage, mediaControls} from './tags-image-controls.js';
+import {button, popup, scrollContent, tip} from './ui-dialogs.js';
 import {applyFold} from './ui-folding.js';
 import {esc, icon} from './ui-icons.js';
-import {selectCard} from './ui-properties.js';
-import {binding} from './ui-shortcuts.js';
 import {updateChromeFromState} from './ui-status.js';
 
 export async function copyImage(doc:string,block:ViewBlock){
@@ -58,34 +59,10 @@ export async function saveImageAs(doc:string,block?:string){
   if(!result.canceled)tip(result.error??pick('Image saved: ','图片已保存：')+result.outputPath);
 }
 
-export async function loadImage(container: HTMLElement, doc: string, block?: string,ready?:(img:HTMLImageElement)=>void) {
-  const src = await api.readImage(doc, block).catch(() => null);
-  if(!container.isConnected)return;
-  if(!src){
-    if(ready)container.querySelector('.image-loading')?.replaceWith(t('Image unavailable'));
-    else if(container.classList.contains('reference-preview'))container.textContent=t('Image unavailable');
-    return;
-  }
-  const image = new Image();
-  image.alt = block ? 'Document image' : '';
-  image.draggable = false;
-  image.onload = () => {
-    image.onload=image.onerror=null;
-    if(!container.isConnected)return;
-    if(ready)ready(image);else container.replaceChildren(image);
-  };
-  image.onerror=()=>{if(ready&&container.isConnected)container.querySelector('.image-loading')?.replaceWith(t('Image unavailable'))};
-  image.src = src;
-}
-
 // Size protection is local to this app session, never a document edit.
 const unlockedMedia=new Set<string>();
 
-export const mediaControls=new WeakMap<HTMLElement,{locked:()=>boolean;properties:(pane:HTMLElement)=>void;reset:()=>void;fit?:()=>void;cycleAlignment?:()=>void}>();
-
 const sumPixels=(values:readonly number[])=>values.reduce((a,b)=>a+b,0);
-
-export const clampPx=(value:number,min=1)=>Math.max(min,Math.min(32768,Math.round(value)));
 
 // Distribute rounding error across tracks so their sum matches the entered total.
 function scaleTracks(values:readonly number[],total:number,min:number){
@@ -232,7 +209,9 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
     const latest=()=>pendingDraftFlushes.get(key)===flush;
     const commit=async()=>{
       if(table&&!current())return;
+      const request=sessionState.begin();
       const result=await api.edit(command);
+      if(!sessionState.accept(request,result.state))return;
       if(table||!result.ok){
         const next=result.state.sections.find(s=>s.id===command.section)?.blocks.find(b=>b.id===block.id);
         if(table){
@@ -249,7 +228,7 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
           tip(result.message??'Could not update layout.');
         }
       }
-      if(node.isConnected){sessionState.currentState=result.state;updateChromeFromState(result.state)}
+      if(node.isConnected){sessionState.patch(result.state);updateChromeFromState(result.state)}
     };
     queue=queue.catch(()=>{}).then(commit);
     const flush=()=>queue;
@@ -678,7 +657,9 @@ export function showImageSlot(section:string,index:number){
     try{
       const data=file?new Uint8Array(await file.arrayBuffer()):undefined;
       if(!await draftsReady()||!slot.isConnected)return;
+      const request=sessionState.begin();
       const result=browse?await api.insertImage(section,index):await api.pasteImage(section,index,data);
+      if(!sessionState.accept(request,result.state))return;
       if(!slot.isConnected)return;
       if(!result.ok){tip(result.message??'Unable to insert image.');return}
       if(result.code==='CANCELED')return;

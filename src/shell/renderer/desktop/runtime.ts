@@ -1,4 +1,6 @@
-import {DesktopViewStateLike, RendererApi, WindowWithNotebook} from './contracts.js';
+import type {RendererApi, WindowWithNotebook} from './contracts.js';
+
+import {editorStore} from './editor-store.js';
 
 export const win = window as WindowWithNotebook;
 
@@ -25,11 +27,7 @@ export const {leaveField}=EditorFocus;
 
 export const {chord,documentCommand,plainDelete}=EditorInput;
 
-export const sessionState={
-  currentState: (null) as DesktopViewStateLike | null,
-  browseMode: true,
-  extraStatusNote: '',
-};
+export const sessionState=editorStore;
 
 export const unlockedDocs = new Set<string>();
 
@@ -64,6 +62,9 @@ export const offlineStatus = document.getElementById('adcn-offline-status');
 export const contextMenuEl = document.getElementById('adcn-context-menu');
 
 export const el = (id: string) => document.getElementById(id)!;
+
+// Preserve the editor nodes across zoom, selection and IME changes.
+export const pagePane=el('pane-center'),sheet=el('doc-view');
 
 export function initializeLocale(){
   UiI18n.applyStatic();

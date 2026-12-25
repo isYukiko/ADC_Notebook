@@ -1,11 +1,11 @@
 import {commitEdit} from './core-commands.js';
-import {draftsReady} from './core-drafts.js';
-import {applyHistory, enqueueDocument} from './core-history.js';
+import {draftsReady} from './core-draft-queue.js';
+import {applyHistory} from './core-history.js';
+import {enqueueDocument} from './core-history-log.js';
 import {folded, shellState} from './core-view-state.js';
-import {editorPoint} from './interaction-focus.js';
 import {selectCanvasTag} from './interaction-navigation.js';
-import {tagId, tagNodes} from './interaction-selection.js';
-import {clearCanvasSelection, headingOnlyDelete} from './interaction-selection-events.js';
+import {editorPoint} from './interaction-point.js';
+import {clearCanvasSelection, headingOnlyDelete, tagId, tagNodes} from './interaction-selection.js';
 import {api, el, interaction, isDocReadOnly, pick, sessionState, t} from './runtime.js';
 import {button, closePanel, panel, panelActions, showPanel, tip} from './ui-dialogs.js';
 import {esc} from './ui-icons.js';
@@ -51,7 +51,9 @@ export async function removeTags(selection:HTMLElement[]){
     deleting=true;
     try{
       if(!await draftsReady()||sessionState.currentState?.activeDocumentId!==doc)return;
+      const request=sessionState.begin();
       const result=await api.edit({action:'deleteTags',documentId:doc,ids:[...ids],headingOnly});
+      if(!sessionState.accept(request,result.state))return;
       if(!result.ok){tip(result.message??'Could not delete selection.');return}
       if(!commitEdit(result,point,{
         prepare:()=>interaction.reset(),

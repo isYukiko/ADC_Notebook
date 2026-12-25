@@ -1,9 +1,9 @@
-import {draftsReady} from './core-drafts.js';
-import {api, el, pick, sessionState, t} from './runtime.js';
+import {draftsReady} from './core-draft-queue.js';
+import {shellState} from './core-view-state.js';
+import {api, el, inputNewDoc, pick, sessionState, t} from './runtime.js';
 import {button, details, panel, panelActions, showPanel, tip} from './ui-dialogs.js';
 import {esc, icon} from './ui-icons.js';
 import {openFind} from './ui-search.js';
-import {createDoc} from './ui-workspace.js';
 
 export async function openTemplates(){
   const items=await api.listTemplates();
@@ -31,4 +31,11 @@ export function saveTemplate(){
 
 export function bindSearchButton(){
   el('search').onclick=()=>void openFind(sessionState.currentState?.layout.activeView!=='document');
+}
+
+export function createDoc(template='') {
+  if(!sessionState.currentState?.activeProjectId){el('new-project').click();return}
+  shellState.templateId=template;
+  (el('create-doc') as HTMLDialogElement).showModal();
+  inputNewDoc?.focus();
 }

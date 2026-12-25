@@ -1,6 +1,5 @@
-import {Input} from './contracts.js';
-import {t} from './runtime.js';
-import {clampPx} from './tags-images.js';
+import type {Input} from './contracts.js';
+import {api, t} from './runtime.js';
 import {button} from './ui-dialogs.js';
 
 function imageDimensions<T extends {widthPx:number;heightPx:number;lockAspect:boolean}>(image:HTMLImageElement|null,base:T,w:number,h:number,axis:'width'|'height'|'both'):T{
@@ -73,3 +72,27 @@ export function imageControls(panel:HTMLElement,frame:HTMLElement,img:HTMLImageE
   repaint();
   return ()=>{box.remove();grip.remove();frame.classList.remove('shot-selected')};
 }
+
+export async function loadImage(container: HTMLElement, doc: string, block?: string,ready?:(img:HTMLImageElement)=>void) {
+  const src = await api.readImage(doc, block).catch(() => null);
+  if(!container.isConnected)return;
+  if(!src){
+    if(ready)container.querySelector('.image-loading')?.replaceWith(t('Image unavailable'));
+    else if(container.classList.contains('reference-preview'))container.textContent=t('Image unavailable');
+    return;
+  }
+  const image = new Image();
+  image.alt = block ? 'Document image' : '';
+  image.draggable = false;
+  image.onload = () => {
+    image.onload=image.onerror=null;
+    if(!container.isConnected)return;
+    if(ready)ready(image);else container.replaceChildren(image);
+  };
+  image.onerror=()=>{if(ready&&container.isConnected)container.querySelector('.image-loading')?.replaceWith(t('Image unavailable'))};
+  image.src = src;
+}
+
+export const mediaControls=new WeakMap<HTMLElement,{locked:()=>boolean;properties:(pane:HTMLElement)=>void;reset:()=>void;fit?:()=>void;cycleAlignment?:()=>void}>();
+
+export const clampPx=(value:number,min=1)=>Math.max(min,Math.min(32768,Math.round(value)));

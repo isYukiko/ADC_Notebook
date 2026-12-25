@@ -1,5 +1,6 @@
-import {DesktopViewStateLike, ViewBlock} from './contracts.js';
-import {historyKey} from './core-history.js';
+import type {CellDelta} from './editor-store.js';
+import type {DesktopViewStateLike, ViewBlock} from './contracts.js';
+import {historyKey} from './core-history-log.js';
 import {formulaBlocks, mathMeasure, mathSizes, mountMath, nearbyMath} from './render-math.js';
 import {docView} from './runtime.js';
 
@@ -13,8 +14,6 @@ export const renderedHeadings=new WeakMap<HTMLElement,HeadingView>();
 
 export type TablePatch=false|'cells'|'tracks';
 
-export type CellDelta={block:string;keys:string[];checkResults:boolean};
-
 export const tablePatches=new WeakMap<HTMLElement,(next:ViewBlock,delta?:CellDelta)=>TablePatch>();
 
 // Undo and redo touch the same addresses. Bound both transaction count and retained keys.
@@ -23,7 +22,7 @@ export const cellHistory=new Map<string,CellDelta>();
 export function rememberCells(state:DesktopViewStateLike,delta:CellDelta){
   const tx=state.historyCursor?.undo,doc=state.activeDocumentId;
   if(!doc||!tx)return;
-  const id=historyKey(doc,tx);
+  const id=historyKey(state,tx);
   if(delta.keys.length>2048||cellHistory.has(id)){
     cellHistory.delete(id);
     return;

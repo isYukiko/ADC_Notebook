@@ -1,30 +1,32 @@
-import {Command, DesktopViewStateLike, Metadata, ViewBlock} from './contracts.js';
+import type {Command, DesktopViewStateLike, Metadata, ViewBlock} from './contracts.js';
 import {runAction} from './core-commands.js';
-import {textRedos} from './core-history.js';
-import {renderState} from './render-document.js';
+import {textRedos} from './core-history-log.js';
+import {renderState} from './editor-store.js';
 import {pinTable} from './render-layout.js';
 import {renderedBlocks} from './render-reuse.js';
 import {layoutPages, spread} from './render-zoom.js';
-import {
-  api,
-  docView,
-  el,
-  interaction,
-  isBrowseMode,
-  pendingDraftFlushes,
-  pick,
-  sessionState,
-  t
-} from './runtime.js';
-import {syncCaption} from './tags-block.js';
-import {numberControl} from './tags-equation.js';
-import {mediaControls} from './tags-images.js';
+import {api, docView, el, interaction, isBrowseMode, pendingDraftFlushes, pick, sessionState, t} from './runtime.js';
+import {mediaControls} from './tags-image-controls.js';
+import {numberControl} from './tags-math-input.js';
 import {details, tip} from './ui-dialogs.js';
+import {expandPath} from './ui-folding.js';
 import {esc} from './ui-icons.js';
-import {expandPath} from './ui-search.js';
+import {showRightTab} from './ui-sidebar.js';
 import {updateChromeFromState} from './ui-status.js';
-import {showRightTab} from './ui-tabs.js';
-import {tagName} from './ui-tools.js';
+import {tagName} from './ui-tool-schema.js';
+
+export function syncCaption(node:HTMLElement,block:ViewBlock){
+  const existing=node.querySelector<HTMLElement>(':scope > .block-labels');
+  const text=block.tags.showLabels?(block.tablePrefix??block.figurePrefix??'')+block.tags.labels.join(' · '):'';
+  if(!text){existing?.remove();return}
+  if(existing?.textContent===text)return;
+  const label=existing??document.createElement('small');
+  label.className='block-labels';label.textContent=text;
+  if(!existing){
+    if(block.kind==='table')node.prepend(label);
+    else node.append(label);
+  }
+}
 
 export function openProperties(){
   showRightTab(false);
@@ -32,7 +34,7 @@ export function openProperties(){
 }
 
 // Only explicit selection changes tabs. Draft updates and redraws keep Tools available.
-export function selectCard(id:string,revealProperties=false){
+export function renderProperties(id:string,revealProperties=false){
   interaction.section=id;
   document.querySelectorAll<HTMLElement>('.adcn-outline-item').forEach(b=>b.classList.toggle('sel',b.dataset.section===id));
   const section=sessionState.currentState?.sections.find(x=>x.id===id);
@@ -168,7 +170,12 @@ export function properties(pane:HTMLElement,data:Metadata,command:(tags:Metadata
     const changedLevel=edit.action==='properties'&&last.action==='properties'&&edit.level!==last.level;
     let state:DesktopViewStateLike|undefined;
     if(JSON.stringify(edit)!==JSON.stringify(last)){
+      const request=sessionState.begin();
       const result=await api.edit(edit);
+      if(!sessionState.accept(request,result.state)){
+        if(result.ok&&edit===draft&&!composing){last=edit;clear()}
+        return;
+      }
       if(!result.ok){
         if(edit!==draft)return;
         if(name){tip(result.message??'Check the document name.');name.focus();return}
@@ -195,13 +202,13 @@ export function properties(pane:HTMLElement,data:Metadata,command:(tags:Metadata
         const block=blocks.get(node.dataset.block!);
         if(block){syncCaption(node,block);renderedBlocks.set(node,block)}
       }
-      sessionState.currentState=state;updateChromeFromState(state);
+      sessionState.patch(state);updateChromeFromState(state);
       if(spread)layoutPages();
       if(restoreView)restoreView();else pane.scrollTop=top;
       return;
     }
     if(pendingDraftFlushes.size||(!name&&!controls[0]?.isConnected&&document.activeElement?.matches('[data-draft-key]'))){
-      sessionState.currentState=state;updateChromeFromState(state);return;
+      sessionState.patch(state);updateChromeFromState(state);return;
     }
     const focus=controls.find(c=>c===document.activeElement);
     const caret=focus instanceof HTMLInputElement?focus.selectionStart:null;

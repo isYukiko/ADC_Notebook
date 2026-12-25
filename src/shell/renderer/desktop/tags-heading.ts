@@ -1,11 +1,11 @@
 import {insertFromPanel} from './core-commands.js';
 import {wireImeDraftInput} from './core-drafts.js';
 import {formatsByField} from './core-formats.js';
-import {tagTone} from './extensions-library.js';
-import {pageAt, wireHeading} from './interaction-drag.js';
-import {addTag, headingLevel, insertHeading} from './interaction-insert.js';
-import {addSelectionBar, clearSelection, dropBlocks, selectTag, tagId} from './interaction-selection.js';
-import {HeadingView, renderedHeadings} from './render-reuse.js';
+import {addSelectionBar, dropBlocks, selectTag} from './interaction-block-actions.js';
+import {pageAt, wireHeading} from './interaction-drag-source.js';
+import {addTag, insertHeading} from './interaction-insert.js';
+import {clearSelection, selectCard, tagId} from './interaction-selection.js';
+import {type HeadingView, renderedHeadings} from './render-reuse.js';
 import {spread} from './render-zoom.js';
 import {WIRED_TAG_IDS, api, interaction, isBrowseMode, outlineCaptions, sessionState} from './runtime.js';
 import {editPreview, positionCaret} from './tags-caret.js';
@@ -15,7 +15,7 @@ import {showContextMenu} from './ui-context-menu.js';
 import {button} from './ui-dialogs.js';
 import {toggleFold} from './ui-folding.js';
 import {tones} from './ui-icons.js';
-import {selectCard} from './ui-properties.js';
+import {headingLevel, tagTone} from './ui-tool-schema.js';
 
 export function createSectionCard(sec:HeadingView){
   const card = document.createElement('section');

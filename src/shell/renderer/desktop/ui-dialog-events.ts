@@ -1,23 +1,12 @@
-import {draftsReady} from './core-drafts.js';
+import {draftsReady} from './core-draft-queue.js';
 import {saveDocument} from './core-history.js';
-import {EditorPoint, restorePoint} from './interaction-focus.js';
+import {resumePanel} from './interaction-restore.js';
 import {documentCommand} from './runtime.js';
 import {closePanel, details, panel, panelFooter} from './ui-dialogs.js';
 
 const finishProperties=async()=>{
   if(await draftsReady()&&panel.open&&details.querySelector('#doc-fields'))panel.close();
 };
-
-export const panelState={
-  panelReturn: (undefined) as EditorPoint|undefined,
-};
-
-export function resumePanel(point=panelState.panelReturn,scroll=true){
-  const origin=panelState.panelReturn;
-  const resume=()=>{if(!panel.open&&panelState.panelReturn===origin)restorePoint(point,scroll)};
-  if(panel.open)panel.addEventListener('close',resume,{once:true});
-  else resume();
-}
 
 export function bindUiDialogEvents(){
   document.querySelectorAll<HTMLElement>('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog')!.close());

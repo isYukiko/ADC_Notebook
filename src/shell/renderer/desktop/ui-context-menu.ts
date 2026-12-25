@@ -1,24 +1,23 @@
-import {Input} from './contracts.js';
+import type {Input} from './contracts.js';
 import {runAction} from './core-commands.js';
-import {redo, redoButton, undoDocument} from './core-history.js';
+import {redo, undoDocument} from './core-history.js';
 import {stored} from './core-preferences.js';
 import {folded} from './core-view-state.js';
-import {groupEditor, scriptVersions, starter} from './extensions-groups.js';
-import {styleDialog} from './extensions-library.js';
+import {scriptVersions, starter} from './extensions-groups.js';
 import {recordForm} from './extensions-records.js';
+import {pickTag, reshapeTextTags} from './interaction-block-actions.js';
 import {tagCommand} from './interaction-clipboard.js';
 import {removeTags} from './interaction-delete.js';
 import {addTag} from './interaction-insert.js';
 import {
   canMergeText,
-  pickTag,
-  reshapeTextTags,
+  headingOnlyDelete,
+  selectCard,
   selectedTags,
   syncOutlineSelection,
   tagId,
   tagNodes
 } from './interaction-selection.js';
-import {headingOnlyDelete} from './interaction-selection-events.js';
 import {
   WIRED_TAG_IDS,
   api,
@@ -32,24 +31,17 @@ import {
   t
 } from './runtime.js';
 import {editEquation, equationPicker, formula} from './tags-equation.js';
-import {mediaControls, saveImageAs} from './tags-images.js';
-import {branch, button, details, panel, panelActions, placeMenu, showPanel, tip} from './ui-dialogs.js';
+import {mediaControls} from './tags-image-controls.js';
+import {saveImageAs} from './tags-images.js';
+import {branch, button, details, hideContextMenu, panel, panelActions, placeMenu, showPanel, tip} from './ui-dialogs.js';
 import {applyFold, toggleFold} from './ui-folding.js';
+import {redoButton} from './ui-history-controls.js';
 import {esc} from './ui-icons.js';
-import {menuState} from './ui-menus.js';
-import {openProperties, promoteParagraph, selectCard} from './ui-properties.js';
-import {schema, tagName, tags} from './ui-tools.js';
+import {openProperties, promoteParagraph} from './ui-properties.js';
+import {schema, tagName, tags} from './ui-tool-schema.js';
+import {groupEditor, styleDialog} from './ui-tools.js';
 
 export const exportButton=el('export-menu') as HTMLButtonElement;
-
-export function hideContextMenu(): void {
-  menuState.menuOwner?.setAttribute('aria-expanded','false');
-  menuState.menuOwner=undefined;
-  if (contextMenuEl) {
-    contextMenuEl.hidden = true;
-    contextMenuEl.innerHTML = '';
-  }
-}
 
 export function menuHistory(menu:HTMLElement,field?:HTMLInputElement|HTMLTextAreaElement){
   const row=document.createElement('div');row.className='menu-row';

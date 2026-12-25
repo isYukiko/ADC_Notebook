@@ -1,23 +1,11 @@
 import {runAction} from './core-commands.js';
 import {persist} from './core-preferences.js';
-import {folded, shellState, tagFilter} from './core-view-state.js';
-import {api, el, inputNewDoc, sessionState} from './runtime.js';
+import {folded, tagFilter} from './core-view-state.js';
+import {api, el} from './runtime.js';
 import {dropdown} from './ui-menus.js';
 import {importDocument} from './ui-projects.js';
-import {openTemplates} from './ui-templates.js';
-
-export const outlinePane=el('pane-left'),divider=el('outline-resizer');
-
-export const sidebarScroll=el('sidebar-scroll');
-
-export const dragState={
-  widthLibrary: (undefined) as string|undefined,
-};
-
-export function setOutlineWidth(width:number){
-  if(width>0)outlinePane.style.setProperty('--outline-width',width+'px');
-  else outlinePane.style.removeProperty('--outline-width');
-}
+import {divider, outlinePane, setOutlineWidth} from './ui-sidebar.js';
+import {createDoc, openTemplates} from './ui-templates.js';
 
 function resetOutlineWidth(){
   setOutlineWidth(0);
@@ -34,13 +22,6 @@ export function restoreWorkspace(){
 export function newDocumentMenu(trigger:HTMLElement){
   dropdown(trigger,[['Blank Document',()=>createDoc()],['From Template',()=>void openTemplates()],
     ['Import Markdown',()=>void importDocument('markdown')],['Import Word',()=>void importDocument('word')]]);
-}
-
-export function createDoc(template='') {
-  if(!sessionState.currentState?.activeProjectId){el('new-project').click();return}
-  shellState.templateId=template;
-  (el('create-doc') as HTMLDialogElement).showModal();
-  inputNewDoc?.focus();
 }
 
 export function bindUiWorkspace(){

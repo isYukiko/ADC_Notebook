@@ -1,10 +1,5 @@
-import {beginSheetDrag, drag, finishDrag} from './interaction-drag.js';
-import {tagId} from './interaction-selection.js';
 import {layoutPages, viewZoom} from './render-zoom.js';
-import {el, interaction, isBrowseMode, isDocReadOnly} from './runtime.js';
-
-// Keep the editor nodes in place so zoom never replaces an IME draft, selection or undo stack.
-export const pagePane=el('pane-center'),sheet=el('doc-view');
+import {el, pagePane} from './runtime.js';
 
 // A shorter last row can clamp scrollTop before the caret or selection is restored.
 // Reserve only the missing space, releasing it as the reader scrolls back up.
@@ -48,46 +43,6 @@ export function pinTable(table:HTMLTableElement,preferred?:string,range?:TableRa
   return ViewportController.pinTable(pagePane,()=>viewZoom,reserveTableSpace,table,preferred,range);
 }
 
-function trimTableSpace(){
+export function trimTableSpace(){
   if(tableSpace.isConnected&&!pagePane.hidden)reserveTableSpace(pagePane.scrollTop);
-}
-
-let pendingReflow:(()=>void)|undefined;
-
-export function bindRenderLayout(){
-  sheet.addEventListener('pointerdown',e=>{
-    if(e.button!==0||drag||interaction.mode!=='Selected'||isDocReadOnly()||isBrowseMode())return;
-    const target=e.target as Element;
-    const block=target.closest<HTMLElement>('.adcn-block-item:is(.paragraph,.conclusion,.math,.image,.code)');
-    if(!block||!interaction.ids.has(tagId(block))||
-       target.closest('button,a,input,select,.eq-ref,.tag-gutter,.size-handle,[contenteditable]'))return;
-    // Native scrollbars belong to the formula/preview/code viewport.
-    if(target instanceof HTMLElement&&target.matches('.equation-content,.katex-display,textarea,.size-viewport')&&
-       (e.offsetX>=target.clientWidth||e.offsetY>=target.clientHeight))return;
-    const gutter=block.querySelector<HTMLElement>(':scope > .tag-gutter');
-    if(gutter)beginSheetDrag(e,gutter,'block',tagId(block),true);
-  });
-  sheet.addEventListener('mousedown',e=>{
-    if(!drag?.fromContent||e.button!==0)return;
-    if(e.detail>1){finishDrag();return}
-    e.preventDefault();
-  },true);
-  sheet.addEventListener('dragstart',e=>{if(drag?.fromContent)e.preventDefault()});
-  tableSpace.className='table-scroll-space';
-  tableSpace.setAttribute('aria-hidden','true');
-  pagePane.addEventListener('scroll',trimTableSpace,{passive:true});
-  new ResizeObserver(trimTableSpace).observe(sheet);
-  pagePane.addEventListener('beforeinput',event=>{
-    pendingReflow=undefined;
-    const field=event.target;
-    if(!(field instanceof HTMLTextAreaElement)||event.isComposing)return;
-    if(field.selectionStart===field.selectionEnd&&!/^(delete|history|insertFrom)/.test(event.inputType))return;
-    const table=field.closest<HTMLTableElement>('.adcn-table');
-    if(table)pendingReflow=pinTable(table,field.closest<HTMLElement>('[data-address]')?.dataset.address);
-  });
-  pagePane.addEventListener('input',()=>{
-    const restore=pendingReflow;
-    pendingReflow=undefined;
-    restore?.();
-  });
 }

@@ -45,6 +45,8 @@ npm run test:all
 npm start
 ```
 
+Run `npm run test:architecture` to check renderer imports, dependency cycles and editor state updates without opening Electron. The checks also run in the regular and P0 test suites.
+
 Run `npm run test:p0` for the [editor state, keyboard and randomized interaction tests](docs/p0-tests.md). These desktop checks require Playwright and an interactive Windows session.
 
 Run `npm run package:portable` with an empty output directory to create a portable build.
