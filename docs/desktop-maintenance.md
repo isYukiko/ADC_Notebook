@@ -94,7 +94,7 @@ Windows 本地验证通过 125 项测试。使用临时项目验证右键复制�
 |---|---|---|
 | 属性自动保存、删除恢复与 Search · `2de449e` | [渲染器](../src/shell/renderer/renderer.ts)、[会话控制器](../src/shell/desktop-session.ts) | 属性输入后立即切换文档，核对保存结果。检查旧删除提示、替换范围和单次撤销 |
 | 标题级别、分支移动、标题格式 · `210fc96`、`90af554`、`27a7d09` | [大纲事务](../src/outline/outline-tree.ts)、[文字标记](../src/editor/text-format.ts) | 标题选区避开编号，移动后核对子树、H4 边界、自动编号与格式 |
-| 撤销和重做 · `76b9611`、`0ab5de8` | [编辑器](../src/shell/renderer/renderer.ts) 的 `textRedos`、[事务操作](../src/outline/transaction-undo.ts) | 键入、失焦、重绘、新编辑使重做失效。同项目跨文档剪切单独复测 |
+| 撤销和重做 | [输入分组](../src/shell/renderer/desktop/core-input-history.ts)、[文档回放](../src/shell/renderer/desktop/core-history.ts)、[事务栈](../src/outline/transaction-undo.ts) | 输入、格式与 Tag 按实际顺序回放。复测保存点、选区与滚动、Extension 局部历史、跨文档剪切。见 [回放测试](../tests/shell/undo-timeline.cjs) |
 | Tag 左侧手柄、右键菜单 · `6c51805` | [渲染器](../src/shell/renderer/renderer.ts) 的 `showContextMenu`、[样式](../src/shell/renderer/styles.css)、[Tag 剪贴板](../src/shell/tag-clipboard.ts) | 区分文字选区与多 Tag 选区，检查锁定状态 |
 | Export、原图另存 · `c0941f2`、`3091dda` | [主进程](../src/shell/main.ts)、[Markdown](../src/print/markdown.ts)、[PDF](../src/print/pdf-export.ts) | 取消文件选择、相对图片目录、原图与预览图分离 |
 | 尺寸与对齐 · `82468e0`、`1b71465` | [块模型](../src/contracts/model.ts)、`wireMedia`、`resize` 与 `alignMedia` 命令、[表格输出](../src/tables/excel-table.ts) | 两个入口、三种对齐、拖动与像素输入、重开、导出 |

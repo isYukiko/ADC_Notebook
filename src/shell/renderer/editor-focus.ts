@@ -5,7 +5,7 @@ namespace EditorFocus {
   export type Point={doc:string;top:number;left:number} & (
     {mode:'Idle'} |
     {mode:'Selected';ids:string[];anchor:string|null;primary:string|null;cells?:TableEditing.CellSelection} |
-    {mode:'Editing';key:string;untouched?:boolean;start:number;end:number;direction:'forward'|'backward'|'none'}
+    {mode:'Editing';key:string;start:number;end:number;direction:'forward'|'backward'|'none'}
   );
   export function textEditor(field:Element|null):field is HTMLTextAreaElement|HTMLInputElement{
     return (field instanceof HTMLTextAreaElement||

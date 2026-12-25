@@ -47,7 +47,7 @@ export interface RendererApi {
     level: 1 | 2 | 3 | 4;
     titleText: string;
   }) => Promise<DesktopCommandResultLike>;
-  updateSectionTitle: (sectionId: string, rawTitle: string) => Promise<DesktopCommandResultLike>;
+  updateSectionTitle: (sectionId: string, rawTitle: string, group?:string) => Promise<DesktopCommandResultLike>;
   insertInlineMathInHost: (
     hostId: string,
     field: 'title' | 'body' | 'conclusion',
@@ -69,7 +69,7 @@ export interface RendererApi {
   insertParagraph: (sectionId: string, text: string, index?: number) => Promise<DesktopCommandResultLike>;
   insertConclusion: (sectionId: string, text: string, index?: number) => Promise<DesktopCommandResultLike>;
   insertMathBlock: (sectionId: string, tex: string, index?: number,numbered?:boolean,wrapEquation?:boolean) => Promise<DesktopCommandResultLike>;
-  commitDraft:(doc:string,revision:number,section:string,id:string,field:'body'|'conclusion',value:string)=>
+  commitDraft:(doc:string,revision:number,section:string,id:string,field:'body'|'conclusion',value:string,group?:string)=>
     Promise<DesktopCommandResultLike|{ok:true;block:ViewBlock;revision:number;updatedAt:string;projectRevision:number;projectUpdatedAt:string;historyCursor?:DesktopViewStateLike['historyCursor'];statusBar:DesktopViewStateLike['statusBar']}>;
   closeDocument:(id:string)=>Promise<DesktopCommandResultLike|null>;
   idleSave:()=>Promise<DesktopCommandResultLike|null>;
@@ -90,6 +90,7 @@ export interface RendererApi {
     rowIndex: number,
     colIndex: number,
     nextText: string,
+    group?:string,
   ) => Promise<DesktopCommandResultLike>;
   dropTagOnSection: (
     tagId: string,
@@ -122,7 +123,7 @@ export interface DesktopViewStateLike {
   offlineOnly: boolean;
   readOnly: boolean;
   canRedo: boolean;
-  historyCursor?:{undo?:string;redo?:string};
+  historyCursor?:{undo?:string;redo?:string;ids?:string[]};
   deletedDocuments:{id:string;name:string}[];
   unavailableFolders:string[];
   projects: Array<{ missing:boolean;folder:string; id: string; name: string; revision: number; createdAt:string;updatedAt:string;documentCount: number }>;

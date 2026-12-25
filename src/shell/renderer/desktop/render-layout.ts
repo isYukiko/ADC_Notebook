@@ -22,11 +22,11 @@ type TableRange=ViewportController.TableRange;
 // before the one final viewport correction, including during history replay.
 export function beginTableRefresh(table:HTMLTableElement,start?:string,range?:TableRange){
   const restore=pinTable(table,start,range);
-  const props=el('pane-right'),propsTop=props.scrollTop,top=pagePane.scrollTop;
+  const props=el('pane-right'),propsTop=props.scrollTop;
   return (grid:HTMLTableElement,plan:{
     keys:string[];point?:TableEditing.CellSelection;keepSelection?:boolean;
     remap?:(key:string)=>string;layout?:boolean;afterSelection?:()=>void;
-    history?:{from:number;to:number}
+    history?:ViewportController.Offset
   })=>{
     if(!grid.isConnected||grid.closest('[hidden]'))return;
     if(plan.layout)layoutPages();
@@ -34,8 +34,7 @@ export function beginTableRefresh(table:HTMLTableElement,start?:string,range?:Ta
       TableEditing.restore(grid,plan.keys,plan.point);
     plan.afterSelection?.();
     props.scrollTop=propsTop;
-    const h=plan.history;
-    restore(grid,plan.remap,h&&Math.abs(h.from-top)<2?h.to:undefined);
+    restore(grid,plan.remap,plan.history);
   };
 }
 

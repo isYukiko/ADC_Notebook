@@ -20,7 +20,7 @@ export function mountCode(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docum
     area.style.height=Math.min(480,Math.max(86,area.value.split('\n').length*21+28))+'px';
     pre.scrollTop=area.scrollTop;pre.scrollLeft=area.scrollLeft;
   };
-  wireImeDraftInput(area,'code:'+blk.id,blk.text,code=>api.edit({action:'code',section:owner(),block:blk.id,code,language:lang.value as Language}));
+  wireImeDraftInput(area,'code:'+blk.id,blk.text,(code,group)=>api.edit({action:'code',group,section:owner(),block:blk.id,code,language:lang.value as Language}));
   lang.onchange=()=>{if(!isBrowseMode())void runAction(()=>api.edit({action:'code',section:owner(),block:blk.id,code:area.value,language:lang.value as Language}))};
   area.oninput=paint;area.onscroll=()=>{pre.scrollTop=area.scrollTop;pre.scrollLeft=area.scrollLeft};
   // Commit selection on click, after a possible group drag has been ruled out.

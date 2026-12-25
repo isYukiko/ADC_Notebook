@@ -1,6 +1,5 @@
 import type {DesktopViewStateLike} from './contracts.js';
 import type {CellDelta, InsertionFocus} from './editor-store.js';
-import {textRedos} from './core-history-log.js';
 import {browseState, folded, tagFilter} from './core-view-state.js';
 import {syncBrowseMode} from './interaction-browse.js';
 import {tagCommand} from './interaction-clipboard.js';
@@ -74,7 +73,7 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
     const next=state.sections.find(s=>s.id===section)?.blocks.find(b=>b.id===delta.block);
     if(node&&next&&tablePatches.get(node)?.(next,delta)==='cells'){
       hideContextMenu();
-      publish();textRedos.length=0;
+      publish();
       updateChromeFromState(state);
       if(delta.checkResults)updateCount();
       if(!findPanel.hidden)scan(false);
@@ -89,9 +88,7 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
   const sameDoc=!!state.activeDocumentId&&state.activeDocumentId===sessionState.currentState?.activeDocumentId&&
     state.activeProjectId===sessionState.currentState?.activeProjectId&&
     state.layout.activeView==='document'&&!pane.hidden;
-  const revision=(s:DesktopViewStateLike)=>s.documents.find(doc=>doc.id===s.activeDocumentId)?.revision;
   cancelJump();clearTimeout(countTimer);
-  if(!sameDoc||!sessionState.currentState||revision(state)!==revision(sessionState.currentState))textRedos.length=0;
   if(!sameDoc){
     nearbyMath.disconnect();mathMeasure.disconnect();
     documentCards.clear();documentBlocks.clear();

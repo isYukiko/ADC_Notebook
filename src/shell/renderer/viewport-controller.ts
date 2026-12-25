@@ -51,7 +51,7 @@ namespace ViewportController {
   export function capture(pane:HTMLElement,spread:boolean){
     return {top:pane.scrollTop,left:pane.scrollLeft,anchor:viewAnchor(pane,spread)};
   }
-  type Offset={top:number;left:number};
+  export type Offset={top:number;left:number};
   // With no user scroll, replay the exact offset even for a reorder: the
   // first visible row may itself have changed position during the move.
   // Otherwise keep the current visible row through the layout change.
@@ -111,16 +111,16 @@ namespace ViewportController {
     // insertion edge fixed instead of aligning the new bottom to the old one.
     if(range&&!range.insertRow&&bounds&&bounds.top<paneBox.top-1&&bounds.bottom<=paneBox.bottom)fraction=1;
     const rect=bounds;
-    return (grid=table,remap?:(key:string)=>string,historyTop?:number)=>{
+    return (grid=table,remap?:(key:string)=>string,history?:Offset)=>{
       if(!grid.isConnected||pagePane.hidden)return;
       const view=grid.closest<HTMLElement>('.size-viewport')!;
-      pagePane.scrollLeft=left;
+      pagePane.scrollLeft=history?.left??left;
       view.scrollLeft=x;
       const destination=key&&remap?remap(key):key;
       const targetCell=destination?lookup(grid,destination):null;
       const row=destination?grid.rows[Number(destination.split(':')[0])+1]:undefined;
       const now=(targetCell??row)?.getBoundingClientRect();
-      const target=historyTop??(rect&&now?pagePane.scrollTop+now.top-rect.top+fraction*(now.height-rect.height):top);
+      const target=history?.top??(rect&&now?pagePane.scrollTop+now.top-rect.top+fraction*(now.height-rect.height):top);
       reserveTableSpace(target);
       pagePane.scrollTop=target;
       if(cell&&targetCell&&rect&&now&&view.scrollWidth>view.clientWidth)view.scrollLeft+=(now.left-rect.left)*100/zoom();

@@ -54,8 +54,8 @@ const notebookBridge = {
     titleText: string;
     index?: number;
   }) => ipcRenderer.invoke('adc:insertSection', input),
-  updateSectionTitle: (sectionId: string, rawTitle: string) =>
-    ipcRenderer.invoke('adc:updateSectionTitle', sectionId, rawTitle),
+  updateSectionTitle: (sectionId: string, rawTitle: string, group?:string) =>
+    ipcRenderer.invoke('adc:updateSectionTitle', sectionId, rawTitle,group),
   insertInlineMathInHost: (
     hostId: string,
     field: 'title' | 'body' | 'conclusion',
@@ -95,8 +95,8 @@ const notebookBridge = {
   insertImage: (section: string, index?: number) => ipcRenderer.invoke('adc:insertImage', section, index),
   pasteExcelTable: (sectionId: string, rawTsv: string, index?: number, spans?:import('../contracts').TableBlock['spans']) =>
     ipcRenderer.invoke('adc:pasteExcelTable', sectionId, rawTsv, index, spans),
-  updateTableCellText: (blockId: string, rowIndex: number, colIndex: number, nextText: string) =>
-    ipcRenderer.invoke('adc:updateTableCellText', blockId, rowIndex, colIndex, nextText),
+  updateTableCellText: (blockId: string, rowIndex: number, colIndex: number, nextText: string, group?:string) =>
+    ipcRenderer.invoke('adc:updateTableCellText', blockId, rowIndex, colIndex, nextText,group),
   dropTagOnSection: (
     tagId: string,
     targetSectionId: string | null,

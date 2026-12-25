@@ -51,7 +51,7 @@ export type EditCommand =
   | { action:'document'; id:string; name:string; tags:TagMetadata }
   | { action:'move'; block:string; section:string; index:number }
   | { action:'properties'; section:string; block?:string; tags:TagMetadata; level?:SectionLevel }
-  | { action:'code'; section:string; block?:string; index?:number; code:string; language:ScriptLanguage };
+  | { action:'code'; section:string; block?:string; index?:number; code:string; language:ScriptLanguage; group?:string };
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -164,7 +164,7 @@ export interface DesktopViewState {
   readonly offlineOnly: boolean;
   readonly readOnly: boolean;
   readonly canRedo: boolean;
-  readonly historyCursor?:{undo?:string;redo?:string};
+  readonly historyCursor?:{undo?:string;redo?:string;ids?:string[]};
   readonly projects: readonly DesktopProjectSummary[];
   readonly activeProjectId: ProjectId | null;
   readonly dirtyDocuments?:readonly string[];
@@ -255,12 +255,18 @@ export class DesktopSessionController {
       project:d.work.id,id,name:d.work.name+' / '+d.work.documents[id]!.name
     })));
   }
-  public resolveChanges(save:boolean,only?:string){
+  public linkedDraftIds(id:string){
+    const project=this.app.workspace.getActiveProject();
+    return project?this.app.linkedDraftIds(project.id,id as DocumentId):[];
+  }
+  public resolveChanges(save:boolean,only?:string|readonly DocumentId[]){
+    this.app.endHistoryGroup();
+    const ids=typeof only==='string'?[only as DocumentId]:only;
     try{
       for(const item of this.app.recovery?.pending()??[]){
-        if(only&&(item.work.id!==this.app.workspace.getActiveProject()?.id||!item.ids.includes(only as DocumentId)))continue;
+        if(ids&&(item.work.id!==this.app.workspace.getActiveProject()?.id||!ids.some(id=>item.ids.includes(id))))continue;
         if(save&&this.folders.missing(item.work))throw Error('Project folder unavailable. Change its storage location first.');
-        this.app.resolveDraft(item.work.id,save,only as DocumentId|undefined);
+        this.app.resolveDraft(item.work.id,save,ids);
       }
       return this.okResult();
     }catch(err){return this.failResult('SAVE_FAILED',(err as Error).message)}
@@ -1116,7 +1122,7 @@ export class DesktopSessionController {
     const content = {kind:'code' as const,language:c.language,code:c.code,updatedAt:timestamp};
     if (block) {
       if (block.kind!=='paragraph' && block.kind!=='code') return this.failResult('INVALID','Invalid code target.');
-      return this.replaceBlock(ctx,block,{...content,id:block.id,tags:block.tags,createdAt:block.createdAt,revision:block.revision+1},'Edit code');
+      return this.replaceBlock(ctx,block,{...content,id:block.id,tags:block.tags,createdAt:block.createdAt,revision:block.revision+1},'Edit code',c.group);
     }
     return this.insertContent(section.id,[{...content,id:this.nextId('code') as BlockId,revision:1,
       createdAt:timestamp,tags:{labels: []}}],c.index);
@@ -1382,7 +1388,7 @@ export class DesktopSessionController {
     return this.okResult();
   }
 
-  public updateSectionTitle(sectionId: SectionId, rawTitle: string): DesktopCommandResult {
+  public updateSectionTitle(sectionId: SectionId, rawTitle: string, group?:string): DesktopCommandResult {
     const ctx = this.getActiveDocumentAndProject();
     if (!ctx) {
       return this.failResult('NO_ACTIVE_DOCUMENT', 'No active document.');
@@ -1402,7 +1408,7 @@ export class DesktopSessionController {
     if (!res.ok) {
       return this.failResult(res.code, res.message);
     }
-    this.app.commitEdit(res.document, res.transaction);
+    this.app.commitEdit(res.document,res.transaction,undefined,group);
     return this.okResult();
   }
 
@@ -1681,13 +1687,13 @@ export class DesktopSessionController {
   // Ordinary typing cannot change the outline or sibling blocks. Keep the full
   // command path for errors, structural edits and clients with an older revision.
   public commitDraft(document:string,revision:number,section:string,id:BlockId,
-    field:'body'|'conclusion',value:string){
+    field:'body'|'conclusion',value:string,group?:string){
     const before=this.app.workspace.getActiveDocument();
     if(!before||before.id!==document||!before.sections[section as SectionId]?.blockIds.includes(id))
       return this.failResult('STALE_DRAFT','Document changed. Draft not saved.');
-    const failure=this.applyInlineText(id,field,value);
+    const failure=this.applyInlineText(id,field,value,group);
     if(failure)return failure;
-    if(revision!==before.revision)return this.okResult();
+    if(revision!==before.revision||this.app.canRedo())return this.okResult();
     const {project,document:doc}=this.getActiveDocumentAndProject()!;
     this.lastError=null;
     const block=this.projection.draft(doc,project,doc.blocks[id]!);
@@ -1697,7 +1703,7 @@ export class DesktopSessionController {
   public updateBlockInlineText(id:BlockId,field:'body'|'conclusion',value:string):DesktopCommandResult{
     return this.applyInlineText(id,field,value)??this.okResult();
   }
-  private applyInlineText(blockId:BlockId,field:'body'|'conclusion',rawText:string):DesktopCommandResult|undefined{
+  private applyInlineText(blockId:BlockId,field:'body'|'conclusion',rawText:string,group?:string):DesktopCommandResult|undefined{
     const ctx = this.getActiveDocumentAndProject();
     if (!ctx) {
       return this.failResult('NO_ACTIVE_DOCUMENT', 'No active document.');
@@ -1719,7 +1725,7 @@ export class DesktopSessionController {
     if (!res.ok) {
       return this.failResult(res.code, res.message);
     }
-    this.app.commitEdit(res.document, res.transaction);
+    this.app.commitEdit(res.document,res.transaction,undefined,group);
   }
 
   public updateConclusion(blockId: BlockId, text: string): DesktopCommandResult {
@@ -1736,6 +1742,7 @@ export class DesktopSessionController {
     rowIndex: number,
     colIndex: number,
     nextText: string,
+    group?:string,
   ): DesktopCommandResult {
     const ctx = this.getActiveDocumentAndProject();
     if (!ctx) {
@@ -1748,7 +1755,7 @@ export class DesktopSessionController {
     const updatedTable = editTableCells(blk, [{row: rowIndex, col: colIndex, text: mathInput.inline(nextText)}]);
     if (!updatedTable) return this.failResult('INVALID', 'Invalid table cell.');
     if (updatedTable === blk) return this.okResult();
-    return this.replaceBlock(ctx, blk, updatedTable, 'Edit table cell');
+    return this.replaceBlock(ctx, blk, updatedTable, 'Edit table cell',group&&[blockId,rowIndex,colIndex,group].join(':'));
   }
 
   private replaceBlock(
@@ -1756,6 +1763,7 @@ export class DesktopSessionController {
     blk: Block,
     replacement: Block,
     label: string,
+    group?:string,
   ): DesktopCommandResult {
     const blockId = blk.id;
     const nextDoc: Document = {
@@ -1775,7 +1783,7 @@ export class DesktopSessionController {
       inverseOperations: [{ op: 'update_block', blockId, previousBlock: replacement, nextBlock: blk }],
       timestamp: new Date().toISOString(),
       label,
-    },ctx.project.files);
+    },ctx.project.files,group);
     return this.okResult();
   }
 
@@ -1894,6 +1902,7 @@ export class DesktopSessionController {
     return saved.ok?null:this.failResult(saved.code,saved.message);
   }
   public async saveNow(): Promise<DesktopCommandResult> {
+    this.app.endHistoryGroup();
     if(this.app.recovery){
       const id=this.app.workspace.getActiveDocument()?.id;
       return id?this.resolveChanges(true,id):this.okResult();

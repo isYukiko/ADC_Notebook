@@ -1,6 +1,7 @@
 import type {Input, ViewBlock} from './contracts.js';
 import {draftsReady} from './core-draft-queue.js';
 import {persist, stored} from './core-preferences.js';
+import {tagPoint} from './interaction-point.js';
 import {beginEdit} from './editor-commit.js';
 import {type Group, starter} from './extensions-groups.js';
 import {defaultStyle, extensionNames, extensionStyle, icIcons, officeIcons} from './extensions-library.js';
@@ -125,7 +126,8 @@ export function styleDialog(key:string,target?:{block:ViewBlock;section:string})
       if(!await draftsReady())return;
       const commit=beginEdit();
       const result=await api.ic({action:'record',section,block:block.id,input:{...block.record!,extensionStyle:draft},browse:false});
-      commit(result,{prepare:()=>panel.close()},{error:()=>tip(result.message??'Unable to save properties.')});
+      const point=tagPoint(result.state,block.id);
+      commit(result,{before:point,after:point,prepare:()=>panel.close()},{error:()=>tip(result.message??'Unable to save properties.')});
     }else if(persist('extension-style:'+key,draft)){
       panel.close();renderTools();
     }

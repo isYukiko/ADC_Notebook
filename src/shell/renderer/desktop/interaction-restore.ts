@@ -1,34 +1,43 @@
 import type {InsertionFocus} from './editor-store.js';
-import type {DraftField} from './core-history-log.js';
 import {editorFocus, resetEnter} from './interaction-focus.js';
-import {type EditorPoint, insertions} from './interaction-point.js';
+import type {EditorPoint} from './interaction-point.js';
 import {clearSelection, syncTagSelection, tagId, tagNodes} from './interaction-selection.js';
+import {beginTableRefresh} from './render-layout.js';
 import {layoutPages, spread} from './render-zoom.js';
-import {docView, el, interaction, isBrowseMode, sessionState} from './runtime.js';
+import {docView, interaction, isBrowseMode, pagePane, sessionState} from './runtime.js';
 import {panel, panelState} from './ui-dialogs.js';
 import {rememberSelection} from './ui-format-selection.js';
 
+function canRestore(doc:string){
+  return !isBrowseMode()&&doc===sessionState.currentState?.activeDocumentId&&
+    sessionState.currentState.layout.activeView==='document'&&!document.querySelector('dialog[open]');
+}
+
+function grid(id:string){
+  return docView?.querySelector<HTMLTableElement>('[data-block="'+CSS.escape(id)+'"] .adcn-table');
+}
+
 export function restorePoint(point?:EditorPoint,scroll=true){
-  if(!point||isBrowseMode()||point.doc!==sessionState.currentState?.activeDocumentId||
-    sessionState.currentState.layout.activeView!=='document'||document.querySelector('dialog[open]'))return;
+  if(!point||!canRestore(point.doc))return;
   resetEnter();
-  const pane=el('pane-center');
   const target=point.mode==='Editing'?docView?.querySelector<HTMLInputElement|HTMLTextAreaElement>(
     '[data-draft-key="'+CSS.escape(point.key)+'"]'):null;
   const active=document.activeElement;
-  if(active!==target&&active instanceof HTMLElement)active.blur();
-  if(TableEditing.selection())TableEditing.clear();
-  clearSelection();interaction.host=null;interaction.block=null;
+  // Reused draft nodes do not fire focus again. Keep their insertion host.
+  if(active!==target||!target){
+    if(active instanceof HTMLElement)active.blur();
+    if(TableEditing.selection())TableEditing.clear();
+    clearSelection();interaction.host=null;interaction.block=null;
+  }
   window.getSelection()?.removeAllRanges();
-  if(target&&point.mode==='Editing'&&!target.closest('[hidden]')&&!target.readOnly){
+  if(target&&point.mode==='Editing'&&!target.closest('[hidden]')&&EditorFocus.textEditor(target)){
     target.focus({preventScroll:true});
     if(active===target)editorFocus.focusIn(target);
     target.setSelectionRange(point.start,point.end,point.direction);
-    if(point.untouched)trackInsertion(target);
-    if(point.start!==point.end)rememberSelection();
+    rememberSelection();
   }else if(point.mode==='Selected'&&point.cells){
     const {id,keys}=point.cells;
-    const table=docView?.querySelector<HTMLTableElement>('[data-block="'+CSS.escape(id)+'"] .adcn-table');
+    const table=grid(id);
     if(table&&!table.closest('[hidden]'))TableEditing.restore(table,keys,point.cells);
   }else if(point.mode==='Selected'){
     const wanted=new Set(point.ids);
@@ -40,12 +49,46 @@ export function restorePoint(point?:EditorPoint,scroll=true){
       syncTagSelection(section,primary.dataset.block);
     }
   }
-  if(scroll){pane.scrollLeft=point.left;pane.scrollTop=point.top}
+  if(scroll){pagePane.scrollLeft=point.left;pagePane.scrollTop=point.top}
 }
 
-function trackInsertion(field:DraftField){
-  const doc=sessionState.currentState?.activeDocumentId,tx=sessionState.currentState?.historyCursor?.undo;
-  if(doc&&tx)insertions.set(field,{doc,tx,initial:field.value,atStart:true,edits:[]});
+// Capture reading position immediately before rendering. The transaction supplies
+// the selection, even if focus has since moved to a different field or grid.
+export function prepareHistoryView(previous?:EditorPoint,resume?:EditorPoint){
+  const doc=sessionState.currentState?.activeDocumentId;
+  if(!doc||!canRestore(doc)||resume&&resume.doc!==doc)return;
+  const selection=TableEditing.selection();
+  if(!resume&&!selection)return;
+  const live=ViewportController.capture(pagePane,spread);
+  const view=resume?ViewportController.historyView(live,previous,resume):live;
+  const cells=resume?.mode==='Selected'?resume.cells:undefined;
+  const target=resume?cells:selection;
+  // If the reader scrolled past the grid, pin the visible document row instead.
+  if(selection&&target?.id===selection.id&&
+      (view!==live||!live.anchor||live.anchor.block===selection.id)){
+    const table=grid(selection.id);
+    if(table){
+      const finish=beginTableRefresh(table,selection.anchor,selection);
+      return ()=>{
+        if(!canRestore(doc))return;
+        const next=grid(target.id);
+        if(!next||next.closest('[hidden]'))return;
+        const last=next.rows.length-2;
+        finish(next,{keys:target.keys,point:target,keepSelection:!resume&&!!TableEditing.selection(),
+          history:view===live?undefined:view,
+          remap:key=>{
+            const [row,col]=key.split(':');
+            return Math.min(Number(row),last)+':'+col;
+          }
+        });
+      };
+    }
+  }
+  return ()=>{
+    if(!canRestore(doc))return;
+    restorePoint(resume,false);
+    ViewportController.preserve(pagePane,view);
+  };
 }
 
 export function focusInsertion({draftKey,caret}:InsertionFocus){
@@ -56,7 +99,6 @@ export function focusInsertion({draftKey,caret}:InsertionFocus){
   if(document.activeElement!==field)return;
   if(caret==='select')field.select();
   else field.setSelectionRange(caret,caret);
-  trackInsertion(field);
   if(spread)layoutPages();
   ViewportController.reveal(field);
 }

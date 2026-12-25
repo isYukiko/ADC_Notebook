@@ -337,7 +337,7 @@ export function mountParagraph(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,
     ta,
     `blk:${blk.id}`,
     blk.text,
-    (val) => commitDraft(documentId,owner(),blk.id,field,val),
+    (val,group) => commitDraft(documentId,owner(),blk.id,field,val,group),
     (nextState) => {
       const nextSec = nextState.sections.find((s) => s.id === owner());
       const nextBlk = nextSec?.blocks.find((b) => b.id === blk.id);

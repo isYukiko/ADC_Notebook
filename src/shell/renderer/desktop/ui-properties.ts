@@ -1,7 +1,7 @@
 import type {Command, Metadata, ViewBlock} from './contracts.js';
 import {runAction} from './core-commands.js';
-import {textRedos} from './core-history-log.js';
 import {beginEdit} from './editor-commit.js';
+import {type EditorPoint,editorPoint,tagPoint} from './interaction-point.js';
 import {pinTable} from './render-layout.js';
 import {renderedBlocks} from './render-reuse.js';
 import {layoutPages, spread} from './render-zoom.js';
@@ -158,7 +158,7 @@ export function properties(pane:HTMLElement,data:Metadata,command:(tags:Metadata
   const draftKey='properties:'+ ++propertyId;
   let last=read(),idle=0,composing=false;
   const target=last.action==='document'?last.id:last.block??last.section;
-  let draft:PropertyEdit;
+  let draft:PropertyEdit,origin:EditorPoint|undefined;
   const clear=()=>{
     pendingDraftFlushes.delete(draftKey);
     if(propertyDrafts.get(target)===draft)propertyDrafts.delete(target);
@@ -166,7 +166,7 @@ export function properties(pane:HTMLElement,data:Metadata,command:(tags:Metadata
   const commit=async()=>{
     clearTimeout(idle);
     if(composing||!pendingDraftFlushes.has(draftKey))return;
-    const edit=draft;
+    const edit=draft,before=origin;
     const changedLevel=edit.action==='properties'&&last.action==='properties'&&edit.level!==last.level;
     const acknowledge=()=>{
       if(edit!==draft||composing)return false;
@@ -183,13 +183,13 @@ export function properties(pane:HTMLElement,data:Metadata,command:(tags:Metadata
     const state=result.state;
     apply(result,()=>{
       last=edit;
-      if(!acknowledge())return false;
+      if(!acknowledge())return {before,after:before,patch:()=>{}};
       const tableSelector=kind==='table'&&edit.action==='properties'&&edit.block?'[data-block="'+CSS.escape(edit.block)+'"] .adcn-table':null;
       const grid=tableSelector?docView?.querySelector<HTMLTableElement>(tableSelector):null;
       const restoreView=grid?pinTable(grid):undefined;
       if(edit.action==='properties'&&edit.block&&(kind==='image'||kind==='table')&&
          !!edit.tags.showCoordinates===!!data.showCoordinates&&state.activeDocumentId===sessionState.currentState?.activeDocumentId){
-        return {patch:()=>{
+        return {before,after:before,patch:()=>{
           const blocks=new Map(state.sections.flatMap(s=>s.blocks.filter(b=>b.kind===kind).map(b=>[b.id,b] as const)));
           const pane=el('pane-center'),top=pane.scrollTop;
           for(const node of pane.querySelectorAll<HTMLElement>('.adcn-block-item.'+kind)){
@@ -202,12 +202,12 @@ export function properties(pane:HTMLElement,data:Metadata,command:(tags:Metadata
         }};
       }
       if(pendingDraftFlushes.size||(!name&&!controls[0]?.isConnected&&document.activeElement?.matches('[data-draft-key]'))){
-        return {patch:()=>updateChromeFromState(state)};
+        return {before,after:before,patch:()=>updateChromeFromState(state)};
       }
       const focus=controls.find(c=>c===document.activeElement);
       const caret=focus instanceof HTMLInputElement?focus.selectionStart:null;
       const raw=focus?.value;
-      return {settle:()=>{
+      return {before,settle:()=>{
         if(restoreView&&tableSelector)restoreView(docView?.querySelector<HTMLTableElement>(tableSelector)??undefined);
         if(focus&&!name){
           const field=document.getElementById(focus.id);
@@ -240,8 +240,13 @@ export function properties(pane:HTMLElement,data:Metadata,command:(tags:Metadata
   };
   const schedule=(delay:number)=>{
     clearTimeout(idle);
-    textRedos.length=0;
+
     draft=read();propertyDrafts.set(target,draft);
+    if(!pendingDraftFlushes.has(draftKey)&&draft.action==='properties'&&sessionState.currentState){
+      const current=editorPoint();
+      origin=current?.mode==='Selected'&&current.cells?.id===target?current:
+        tagPoint(sessionState.currentState,target);
+    }
     pendingDraftFlushes.set(draftKey,flush);
     if(sessionState.currentState)updateChromeFromState(sessionState.currentState);
     if(!composing)idle=window.setTimeout(()=>void flush().catch(()=>tip('Save failed. Press Ctrl+S to retry.')),delay);

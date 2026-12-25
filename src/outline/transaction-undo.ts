@@ -8,6 +8,8 @@ import type {
   TransactionRecord,
 } from '../contracts';
 import { moveSection } from '../contracts';
+import { fieldReturnedToStart, mergeFieldEdits } from './field-edits';
+import { HistoryBudget } from './history-budget';
 
 /**
  * Applies a single DocumentPatch to a Document immutably.
@@ -200,13 +202,72 @@ export function applyDocumentPatch(doc: Document, patch: DocumentPatch): Documen
  * Undo/redo stack for Document transactions.
  */
 export class TransactionUndoStack {
-  private undoStack: TransactionRecord[] = [];
-  private redoStack: TransactionRecord[] = [];
+  private readonly undoStack: TransactionRecord[] = [];
+  private readonly redoStack: TransactionRecord[] = [];
+  private readonly budget = new HistoryBudget();
+  private group?: string;
+  private expiredRedo = false;
 
-  public push(tx: TransactionRecord): void {
-    this.undoStack.push(tx);
-    this.redoStack = [];
+  constructor(private readonly maxBytes = 32 * 1024 * 1024) {}
+
+  public endGroup(): void { this.group = undefined; }
+
+  public ids() {
+    return [...this.undoStack, ...this.redoStack.slice().reverse()].map(tx => tx.id);
   }
+
+  public push(tx: TransactionRecord, group?: string): {
+    restore?: DocumentPatch;
+    evicted: TransactionRecord[];
+    invalidated: TransactionRecord[];
+  } {
+    const last = this.peekUndo();
+    const merged = last && group && group === this.group ? mergeFieldEdits(last, tx) : undefined;
+    if (merged) tx = merged;
+    if (group && tx.operations.length === 1 && tx.inverseOperations.length === 1 &&
+        fieldReturnedToStart(tx.operations[0]!)) {
+      if (merged) this.budget.account(this.undoStack.pop(), -1);
+      this.endGroup();
+      return { restore: tx.inverseOperations[0], evicted: [], invalidated: [] };
+    }
+    this.group = group;
+    this.budget.account(tx, 1);
+    if (merged) this.budget.account(this.undoStack.pop(), -1);
+    const invalidated = this.paired('redo');
+    for (const old of this.redoStack) this.budget.account(old, -1);
+    this.redoStack.length = 0;
+    this.expiredRedo = false;
+    this.undoStack.push(tx);
+    // Undo and redo move the same entries between stacks. Only a new edit
+    // can increase their combined size. Always keep the latest action usable.
+    const evicted: TransactionRecord[] = [];
+    while (this.undoStack.length > 1 && (this.undoStack.length > 200 || this.budget.bytes > this.maxBytes)) {
+      const old = this.undoStack.shift()!;
+      this.budget.account(old, -1);
+      evicted.push(old);
+    }
+    return { evicted, invalidated };
+  }
+
+  // Earlier actions depend on a paired cut that can no longer be replayed.
+  // Keep all newer, still independent actions on this side.
+  public forgetThrough(direction: 'undo' | 'redo', paired: TransactionRecord): TransactionRecord[] {
+    const stack = direction === 'undo' ? this.undoStack : this.redoStack;
+    const index = stack.findIndex(tx => tx.id === paired.id && tx.pairedDocumentId === paired.documentId);
+    if (index < 0) return [];
+    const forgotten = stack.splice(0, index + 1);
+    for (const old of forgotten) this.budget.account(old, -1);
+    if (direction === 'redo') this.expiredRedo = true;
+    if (!this.undoStack.length) this.endGroup();
+    return forgotten;
+  }
+
+  public paired(direction: 'undo' | 'redo') {
+    return (direction === 'undo' ? this.undoStack : this.redoStack).filter(tx => tx.pairedDocumentId);
+  }
+
+  // Keep the paired-redo error without retaining the invalidated transactions.
+  public atExpiredRedo(): boolean { return this.expiredRedo && !this.redoStack.length; }
 
   public peekRedo(){return this.redoStack.at(-1)}
   public peekUndo(){return this.undoStack.at(-1)}
@@ -220,6 +281,7 @@ export class TransactionUndoStack {
   }
 
   public undo(doc: Document): { document: Document; transaction?: TransactionRecord } {
+    this.endGroup();
     const tx = this.undoStack.pop();
     if (!tx) {
       return { document: doc };
@@ -234,6 +296,7 @@ export class TransactionUndoStack {
   }
 
   public redo(doc: Document): { document: Document; transaction?: TransactionRecord } {
+    this.endGroup();
     const tx = this.redoStack.pop();
     if (!tx) {
       return { document: doc };

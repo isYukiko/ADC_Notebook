@@ -29,15 +29,15 @@ export function imageControls(panel:HTMLElement,frame:HTMLElement,img:HTMLImageE
     TableEditing.showAlignment(alignButton,frame.dataset.align,true);
   }
   function checkpoint(){
-    remember(EditorCommands.swap(()=>({size:item.size,alignment:item.alignment}),
-      state=>{Object.assign(item,state);repaint()}));
+    return EditorCommands.swap(()=>({size:item.size,alignment:item.alignment}),
+      state=>{Object.assign(item,state);repaint()});
   }
   function set(w:number,h:number,axis:'width'|'height'){
     item.size=imageDimensions(img,base(),w,h,axis);
     repaint();
   }
   const alignButton=button(align,'',()=>{
-    checkpoint();item.alignment=TableEditing.nextAlignment(item.alignment??'center');repaint();
+    remember(checkpoint());item.alignment=TableEditing.nextAlignment(item.alignment??'center');repaint();
   });
   alignButton.onmousedown=e=>e.preventDefault();
   function number(axis:'width'|'height'){
@@ -45,19 +45,20 @@ export function imageControls(panel:HTMLElement,frame:HTMLElement,img:HTMLImageE
     const input=document.createElement('input');input.type='number';input.min='1';input.max='32768';input.required=true;
     input.onchange=()=>{
       if(!input.validity.valid){repaint();return}
-      checkpoint();set(axis==='width'?+input.value:base().widthPx,axis==='height'?+input.value:base().heightPx,axis);
+      remember(checkpoint());set(axis==='width'?+input.value:base().widthPx,axis==='height'?+input.value:base().heightPx,axis);
     };
     label.append(input);dims.append(label);return input;
   }
   const width=number('width'),height=number('height');
   const lock=document.createElement('input');lock.type='checkbox';
   const label=document.createElement('label');label.className='sim-check';label.append(lock,' '+t('Lock Aspect Ratio'));box.append(label);
-  lock.onchange=()=>{checkpoint();item.size={...base(),lockAspect:lock.checked};set(base().widthPx,base().heightPx,'width')};
-  button(box,t('Reset Size'),()=>{checkpoint();delete item.size;repaint()},'outline');
+  lock.onchange=()=>{remember(checkpoint());item.size={...base(),lockAspect:lock.checked};set(base().widthPx,base().heightPx,'width')};
+  button(box,t('Reset Size'),()=>{if(item.size){remember(checkpoint());delete item.size;repaint()}},'outline');
   const grip=document.createElement('span');grip.className='sim-grip';grip.title=t('Resize image');img.parentElement!.append(grip);
   grip.onpointerdown=e=>{
     if(e.button!==0)return;
-    e.preventDefault();e.stopPropagation();checkpoint();grip.setPointerCapture(e.pointerId);
+    e.preventDefault();e.stopPropagation();grip.setPointerCapture(e.pointerId);
+    const undo=checkpoint(),size=base();
     const start=img.getBoundingClientRect(),initial=item.size,alignment=frame.dataset.align;
     const move=(ev:PointerEvent)=>{
       const dx=(ev.clientX-e.clientX)*(alignment==='right'?-1:alignment==='center'?2:1);
@@ -65,7 +66,9 @@ export function imageControls(panel:HTMLElement,frame:HTMLElement,img:HTMLImageE
     };
     function finish(cancel:boolean){
       grip.onpointermove=grip.onpointerup=grip.onpointercancel=grip.onlostpointercapture=null;
-      if(cancel){item.size=initial;repaint()}
+      if(cancel||size.widthPx===base().widthPx&&size.heightPx===base().heightPx){
+        item.size=initial;repaint();
+      }else remember(undo);
     }
     grip.onpointermove=move;grip.onpointerup=()=>finish(false);grip.onpointercancel=grip.onlostpointercapture=()=>finish(true);
   };

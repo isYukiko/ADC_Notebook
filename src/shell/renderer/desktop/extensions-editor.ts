@@ -2,6 +2,7 @@ import type {Input, ViewBlock} from './contracts.js';
 import {persist, stored} from './core-preferences.js';
 import {shortcutHints} from './core-shortcuts.js';
 import {extensionScreenshot} from './extensions-groups.js';
+import {trackExtensionText} from './extensions-history.js';
 import {extensionKey} from './extensions-library.js';
 import {layoutProfile, profileFields, profileFor, specProfile} from './extensions-profiles.js';
 import {editorFocus, enterField, extensionMode, requestModeUpdate} from './interaction-focus.js';
@@ -18,7 +19,9 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
   const fields={...input.fields};
 
   const pending=new Set<Promise<void>>();
-  const binding=new Map<HTMLElement,ExtensionDraft.FieldBinding>();
+  const binding=new WeakMap<HTMLElement,ExtensionDraft.FieldBinding>();
+  const shotBytes=(items:ExtensionDraft.FieldBinding['items'])=>
+    items.reduce((bytes,item)=>bytes+(typeof item.source==='number'?0:item.source.byteLength),0);
   host.classList.add('simulation-panel');
   const profile=profileFor(input.extensionName);
   const profileCatalog=profile?[...profile.sections.flat(),...profile.extras]:[];
@@ -56,6 +59,13 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     return Array.from(host.querySelectorAll<HTMLElement>('.sim-field,.sim-heading'))
       .filter(n=>!n.closest('[hidden],.sim-fold-hidden')&&n.getClientRects().length);
   }
+  function restoreParts(point:ReturnType<typeof parts.snapshot>,reveal=false){
+    const live=new Set(visibleParts());
+    const focus=point.ids.find(n=>live.has(n));
+    if(focus)focusPart(focus,reveal);
+    else if(document.activeElement instanceof HTMLElement&&host.contains(document.activeElement))document.activeElement.blur();
+    parts.restore(point,live);paintParts();
+  }
   function removeParts(nodes:HTMLElement[],before=parts.snapshot()){
     const visible=visibleParts();
     const removed=new Set(nodes);
@@ -63,17 +73,12 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     if(!affected.length)return;
     const previous=visible[visible.indexOf(affected[0]!)-1];
     const after={ids:previous?[previous]:[],anchor:previous??null};
-    const apply=(deleted:boolean)=>{
+    const apply=(deleted:boolean,reveal=false)=>{
       for(const n of affected)n.hidden=deleted;
       applyFolds();
-      const live=new Set(visibleParts());
-      const point=deleted?after:before;
-      const focus=point.ids.find(n=>live.has(n));
-      if(focus)focusPart(focus);
-      else if(document.activeElement instanceof HTMLElement&&host.contains(document.activeElement))document.activeElement.blur();
-      parts.restore(point,live);paintParts();
+      restoreParts(deleted?after:before,reveal);
     };
-    const commit=()=>{remember(()=>apply(false),()=>apply(true));apply(true)};
+    const commit=()=>{remember(()=>apply(false),()=>apply(true));apply(true,true)};
     if(affected.length===1){commit();return}
     const prompt=document.createElement('dialog');
     prompt.className='extension-confirm';
@@ -86,12 +91,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
       prompt.remove();
       if(!panel.open||!host.isConnected)return;
       if(prompt.returnValue==='delete')commit();
-      else {
-        const live=new Set(visibleParts());
-        const owner=before.ids.find(node=>live.has(node));
-        if(owner)focusPart(owner,false);
-        parts.restore(before,live);paintParts();
-      }
+      else restoreParts(before);
     };
     panel.append(prompt);prompt.showModal();cancel.focus();
   }
@@ -102,8 +102,15 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     undoButton.disabled=!undo;redoButton.disabled=!redo;
   });
   const {remember}=history;
+  function focusText(node:HTMLElement,field:EditorFocus.Field){
+    applyFolds(node);
+    if(parts.single!==node)select(node);
+    field.focus({preventScroll:true});
+    if(document.activeElement===field&&parts.target?.field!==field)editorFocus.focusIn(field);
+  }
   function replay(direction:EditorCommands.Direction){
     if(host.inert)return;
+    const top=host.scrollTop,left=host.scrollLeft;
     if(!history.replay(direction))return;
     // Image history repaints the live size and alignment controls. Dispose
     // them only if the selected screenshot no longer belongs to this field.
@@ -112,11 +119,18 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     if(status)status.textContent='Save Tag';
     if([...parts.ids].some(n=>!host.contains(n)||n.hidden))clearPart();
     applyFolds();syncRemovals();syncSelection();
-    if(!closeImage&&parts.single&&!parts.single.contains(document.activeElement)&&!host.parentElement?.querySelector('.sim-settings :focus'))focusPart(parts.single);
+    if(!closeImage&&parts.single&&!parts.single.contains(document.activeElement)&&!host.parentElement?.querySelector('.sim-settings :focus'))focusPart(parts.single,false);
+    host.scrollTop=top;host.scrollLeft=left;
   }
   function rememberPosition(node:HTMLElement){
-    remember(EditorCommands.swap(()=>({parent:node.parentElement,next:node.nextSibling}),
-      ({parent,next})=>{if(parent)parent.insertBefore(node,next);else node.remove()}));
+    const point=parts.snapshot();
+    const beforeBytes=Array.from(node.querySelectorAll<HTMLElement>('.sim-field')).reduce((bytes,wrap)=>
+      bytes+2*wrap.querySelector('textarea')!.value.length+shotBytes(binding.get(wrap)!.items),0);
+    const swap=EditorCommands.swap(()=>({parent:node.parentElement,next:node.nextSibling}),({parent,next})=>{
+      if(parent)parent.insertBefore(node,next);else node.remove();
+      applyFolds();restoreParts(point);
+    });
+    remember(swap,swap,undefined,{beforeBytes});
   }
   function rememberStyle(node:HTMLElement){
     remember(EditorCommands.swap(()=>{
@@ -126,7 +140,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
       for(const [key,value] of Object.entries(style)){
         if(value===undefined)delete node.dataset[key];else node.dataset[key]=value;
       }
-      node.style.setProperty('--field-tone',tone);select(node);
+      node.style.setProperty('--field-tone',tone);focusPart(node,false);syncSelection();
     }));
   }
   function setFolded(wrap:HTMLElement,folded:boolean){
@@ -151,7 +165,10 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     const foldButton=button(head,icon('ChevronDown'),toggle,'sim-fold',title);
     function toggle(){
       const was=wrap.classList.contains('sim-folded');
-      if(editing)remember(()=>setFolded(wrap,was),()=>setFolded(wrap,!was));
+      if(editing){
+        const before=parts.snapshot();
+        remember(()=>{setFolded(wrap,was);restoreParts(before)},()=>{setFolded(wrap,!was);focusPart(wrap,false)});
+      }
       setFolded(wrap,!was);
       if(editing)focusPart(wrap);
     }
@@ -187,8 +204,11 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     wrap.ondrop=e=>{
       if(!dragged||dragged.parentElement!==wrap.parentElement||dragged===wrap)return;
       e.preventDefault();e.stopPropagation();
-      rememberPosition(dragged);
-      if(side(e))wrap.before(dragged);else wrap.after(dragged);
+      const before=side(e);
+      if((before?wrap.previousSibling:wrap.nextSibling)!==dragged){
+        rememberPosition(dragged);
+        if(before)wrap.before(dragged);else wrap.after(dragged);
+      }
       clearMarker();dragged=undefined;syncSelection();
     };
     const remove=()=>removeParts([wrap]);
@@ -292,10 +312,12 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
         if(!persist(key,list))return false;
         templates=list;renderTemplates();cancelEdit();return true;
       }
-      remember(()=>restore(previous),()=>restore(next));
+      // Template objects are shared between versions. Only the order arrays are copied.
+      remember(()=>restore(previous),()=>restore(next),undefined,{beforeBytes:previous.length*8,afterBytes:next.length*8});
       templates=next;renderTemplates();syncActions();return true;
     }
     function insert(parent:HTMLElement,style:Template,at?:HTMLElement,before=false,right=false){
+      const selection=parts.snapshot();
       // Measure before moving any fields. A Simulation row has six grid tracks.
       const originalWidth=at?.dataset.width;
       const start=at&&!before?Math.round((at.getBoundingClientRect().left-parent.getBoundingClientRect().left)/Math.max(1,parent.getBoundingClientRect().width)*6):0;
@@ -340,13 +362,13 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
           slot.resetText?.(text);slot.items.push(...removed);inserted.append(...frames);
           setFolded(inserted,old.folded);
         }else inserted.remove();
-        if(at)select(at);
+        restoreParts(selection);
       },()=>{
         if(at)at.dataset.width=pairedWidth??'';
         slot.items.length=0;frames.forEach(frame=>frame.remove());slot.resetText?.('');
-        place();
-      });
-      const place=()=>{
+        place(false);
+      },undefined,{beforeBytes:2*text.length+shotBytes(removed)});
+      const place=(reveal=true)=>{
         inserted.dataset.allowImages=String(style.allowImages??true);inserted.dataset.width=width;
         inserted.style.setProperty('--field-tone',style.color);
         if(at){if(before)at.before(inserted);else at.after(inserted)}
@@ -358,10 +380,11 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
         inserted.hidden=false;
         applyFolds(inserted);
         setFolded(inserted,false);
-        select(inserted);inserted.scrollIntoView({block:'nearest'});
+        select(inserted);
+        if(reveal)inserted.scrollIntoView({block:'nearest'});
+        inserted.querySelector('textarea')!.focus({preventScroll:true});
       };
       place();
-      node.querySelector<HTMLElement>('textarea,input')?.focus({preventScroll:true});
     }
     function menu(e:MouseEvent,items:[string,()=>void][],anchor?:HTMLElement){
       e.preventDefault();e.stopPropagation();
@@ -564,6 +587,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     },true);
 
     const name=tools.querySelector<HTMLInputElement>('#sim-name')!;
+    const setName=trackExtensionText(name,history,()=>parts.single,replay,focusText,rename);
     const width=tools.querySelector<HTMLSelectElement>('#sim-width')!;
     const fieldWidth=ExtensionDraft.fieldWidth;
     const palette=tools.querySelector<HTMLElement>('.sim-palette')!;
@@ -606,6 +630,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     let lastSaved:HTMLElement|undefined;
     const saveOne=button(settings,'Save Tag',async()=>{
       if(!parts.single||!commitTag||saveOne.disabled)return;
+      history.separate();
       const target=parts.single,markSaved=snapshot(target);
       clearTimeout(feedbackTimer);saving=true;saveOne.textContent='Saving…';saveOne.disabled=true;
       try{
@@ -649,6 +674,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
         clearPart();
       }
     });
+    let nameOwner:HTMLElement|undefined;
     function sync(){
       restore.hidden=!host.querySelector('.sim-heading[hidden]');
       if(parts.single)editingStyle=undefined;
@@ -663,33 +689,27 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
       saveTemplate.hidden=heading||!!editingStyle;saveOne.hidden=!!editingStyle;
       if(current){
         allow.checked=current.dataset.allowImages==='true';
-        name.value=current.dataset.label??'';
+        if(document.activeElement!==name||nameOwner!==current)setName(current.dataset.label??'');
         width.value=fieldWidth(current);
       }
+      nameOwner=current;
       palette.querySelectorAll('button').forEach(b=>{
         b.setAttribute('aria-pressed',String(b.dataset.color===(editingStyle?draftColor:current?.style.getPropertyValue('--field-tone'))));
       });
     }
-    name.oninput=()=>{
-      if(!parts.single)return;
-      const title=name.value.trim()||parts.single.dataset.original!;
-      const node=parts.single,old=node.dataset.label!;
-      if(old!==title)remember(()=>{select(node);rename(old)},()=>{select(node);rename(title)},node);
-      rename(title);syncActions();
-    };
-    function rename(title:string){
-      if(!parts.single)return;
-      parts.single.dataset.label=title;
-      if(parts.single.classList.contains('sim-heading')){
-        parts.single.querySelector('span')!.textContent=title;
-        if(parts.single.dataset.original==='Testpath'){host.dataset.customTitle=title}
-        return;
+    function rename(node:HTMLElement,value:string){
+      const title=value.trim()||node.dataset.original!;
+      node.dataset.label=title;
+      if(node.classList.contains('sim-heading')){
+        node.querySelector('span')!.textContent=title;
+        if(node.dataset.original==='Testpath')host.dataset.customTitle=title;
+      }else{
+        node.querySelector('label')!.textContent=title;
+        node.querySelector('textarea,input')!.setAttribute('aria-label',title);
+        node.querySelector('.sim-remove')!.setAttribute('aria-label','Remove '+title);
       }
-      parts.single.querySelector('label')!.textContent=title;
-      parts.single.querySelector('textarea,input')!.setAttribute('aria-label',title);
-      parts.single.querySelector('.sim-remove')!.setAttribute('aria-label','Remove '+title);
-
-    };
+      syncActions();
+    }
     width.onchange=()=>{if(parts.single){rememberStyle(parts.single);parts.single.dataset.width=width.value;width.value=fieldWidth(parts.single);syncActions();returnPartFocus()}};
     for(const [colorName,hex] of standardColors){
       const swatch=button(palette,'',()=>{
@@ -802,16 +822,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
       control.value=value;control.placeholder=profileCatalog.find(x=>x[0]===wrap.dataset.label)?.[2]??hint;control.name=name;
       control.rows=1;control.tabIndex=-1;
       EditorFocus.selectBeforeEdit(control,()=>focusPart(wrap,false));
-      let previous=control.value;
-      binding.get(wrap)!.resetText=text=>{previous=control.value=text};
-      control.addEventListener('input',()=>{
-        if(previous===control.value)return;
-        const old=previous;previous=control.value;
-        const next=previous;
-        // Text history does not own focus. Only structural changes restore a selection.
-        const restore=(value:string)=>{control.value=previous=value};
-        remember(()=>restore(old),()=>restore(next),control);
-      });
+      binding.get(wrap)!.resetText=trackExtensionText(control,history,()=>wrap,replay,focusText);
       control.setAttribute('aria-label',wrap.dataset.label!);wrap.append(control);
       {
         control.onpaste=e=>{
@@ -819,12 +830,17 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
           const file=Array.from(e.clipboardData?.files??[]).find(f=>f.type==='image/png'||f.type==='image/jpeg'||f.type==='image/svg+xml');
           if(!file)return;
           e.preventDefault();
+          const {selectionStart,selectionEnd,selectionDirection}=control;
+          const restoreCaret=()=>{
+            focusText(wrap,control);
+            control.setSelectionRange(selectionStart,selectionEnd,selectionDirection);
+          };
           const task=extensionScreenshot(file).then(source=>{
             if(!wrap.isConnected)return;
             const item={key:name,source};
             items.push(item);const frame=preview(item,new Blob([new Uint8Array(source)],{type:'image/png'}));
-            remember(()=>{items.splice(items.indexOf(item),1);frame.remove();select(wrap)},
-              ()=>{items.push(item);wrap.append(frame);select(wrap)});
+            remember(()=>{items.splice(items.indexOf(item),1);frame.remove();restoreCaret()},
+              ()=>{items.push(item);wrap.append(frame);restoreCaret()},undefined,{afterBytes:source.byteLength});
           }).catch(()=>tip('Could not read the screenshot.'));
           pending.add(task);void task.finally(()=>pending.delete(task));
         };
@@ -843,15 +859,21 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
         holder.replaceChildren(img);
         if(frame.hasAttribute('data-open'))img.click();
       };
-      if(editing)holder.onclick=e=>{
-        e.stopPropagation();
-        const img=holder.querySelector('img');
-        if(!img||e.target!==img)return;
+      function showControls(img:HTMLImageElement,reveal:boolean){
         focusPart(wrap,false);
         select(wrap);
         const tools=details.querySelector<HTMLElement>('.sim-settings')!;
-        closeImage=imageControls(tools,frame,img,item,remember,syncActions);
-        tools.lastElementChild?.scrollIntoView({block:'nearest'});
+        const close=imageControls(tools,frame,img,item,swap=>remember(()=>{
+          swap();
+          if(closeImage!==close)showControls(img,false);
+        }),syncActions);
+        closeImage=close;
+        if(reveal)tools.lastElementChild?.scrollIntoView({block:'nearest'});
+      }
+      if(editing)holder.onclick=e=>{
+        e.stopPropagation();
+        const img=holder.querySelector('img');
+        if(img&&e.target===img)showControls(img,true);
       };
       if(file){
         const image=new Image(),url=URL.createObjectURL(file);
@@ -863,7 +885,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
       if(editing)button(frame,'×',()=>{
         const index=items.indexOf(item),next=frame.nextSibling;
         remember(()=>{items.splice(index,0,item);wrap.insertBefore(frame,next);select(wrap)},
-          ()=>{items.splice(index,1);frame.remove();select(wrap)});
+          ()=>{items.splice(index,1);frame.remove();select(wrap)},undefined,{beforeBytes:shotBytes([item])});
         resetImage();items.splice(index,1);frame.remove();
       },'outline','Remove Screenshot');
       return frame;
@@ -923,15 +945,21 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
       field(card,prefix+'Outputs '+i,'Outputs',hint,true,true);
       orderFields(card,prefix+'Analysis '+i);
       if(fresh){
-        remember(()=>{card.remove();lastAnalysis--},()=>{list.append(card);lastAnalysis++});
-        card.querySelector<HTMLTextAreaElement>('.sim-field:not([hidden]) textarea')?.focus();
+        const before=parts.snapshot(),field=card.querySelector<HTMLTextAreaElement>('.sim-field:not([hidden]) textarea');
+        remember(()=>{card.remove();lastAnalysis--;restoreParts(before)},
+          ()=>{list.append(card);lastAnalysis++;field?.focus({preventScroll:true})});
+        field?.focus();
         card.scrollIntoView({block:'nearest'});
       }
     }
     if(editing)button(header,'+',()=>{header.setAttribute('aria-expanded','true');applyFolds();add(0)},'outline','Add '+resultLabel).setAttribute('aria-label','Add '+resultLabel);
     if(added&&specialized)add(1);
     else for(let i=1;Object.hasOwn(fields,prefix+'Analysis '+i);i++)add(i);
-    if(added){remember(()=>{group.remove();lastGroup--},()=>{groups.append(group);lastGroup++});syncRemovals();syncSelection();group.scrollIntoView({block:'nearest'})}
+    if(added){
+      const point=parts.snapshot();
+      remember(()=>{group.remove();lastGroup--;restoreParts(point)},()=>{groups.append(group);lastGroup++;restoreParts(point)});
+      syncRemovals();syncSelection();group.scrollIntoView({block:'nearest'});
+    }
   }
   if(editing)button(header,'+',()=>{header.setAttribute('aria-expanded','true');applyFolds();interactive(0)},'outline','Add '+groupLabel).setAttribute('aria-label','Add '+groupLabel);
   if(!Object.hasOwn(fields,'Analysis 1')&&(fields.Analyses||fields.Options||fields.Outputs)){

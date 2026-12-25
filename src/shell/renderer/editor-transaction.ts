@@ -5,7 +5,6 @@ namespace EditorTransaction {
   export type Effects<Point,Render>={
     before?:Point;
     after?:Point;
-    format?:boolean;
     prepare?:()=>void;
     patch?:()=>void;
     render?:Render;
@@ -18,7 +17,7 @@ namespace EditorTransaction {
   export function create<State,Point,Ticket,Render>(hooks:{
     begin:()=>Ticket;
     accept:(request:Ticket,state:State,mode:Mode)=>boolean;
-    record:(point:Point,state:State,format?:boolean)=>boolean|undefined;
+    record:(point:Point,state:State)=>boolean|undefined;
     render:(state:State,options?:Render)=>void;
     patch:(state:State)=>void;
     finish:(state:State,after?:Point)=>void;
@@ -47,7 +46,7 @@ namespace EditorTransaction {
         }
         const effects=typeof plan==='function'?plan():plan;
         if(!effects)return false;
-        const recorded=effects.before!==undefined&&hooks.record(effects.before,state,effects.format);
+        const recorded=effects.before!==undefined&&hooks.record(effects.before,state);
         effects.prepare?.();
         if(effects.patch){
           hooks.patch(state);

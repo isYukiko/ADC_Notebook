@@ -2,12 +2,11 @@ import {beginEdit} from './editor-commit.js';
 import type {Command, MediaSize, ViewBlock} from './contracts.js';
 import {commitAction} from './core-commands.js';
 import {draftsReady} from './core-draft-queue.js';
-import {textRedos} from './core-history-log.js';
 import {binding} from './core-shortcuts.js';
 import {folded, tagFilter} from './core-view-state.js';
 import {requestModeUpdate} from './interaction-focus.js';
 import {selectCanvasTag} from './interaction-navigation.js';
-import {editorPoint} from './interaction-point.js';
+import {editorPoint,tagPoint} from './interaction-point.js';
 import {clearSelection, paintSelection, selectCard, tagId} from './interaction-selection.js';
 import {pinTable} from './render-layout.js';
 import {equationHtml, formulaBlocks, mathSizes} from './render-math.js';
@@ -191,7 +190,12 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
     const useHeader=top>=pane.top&&top<pane.bottom&&!table.querySelector('.cell-picked');
     return pinTable(table,useHeader?'-1:0':undefined);
   }
-  function save(size:MediaSize|null,restoreView=pinSize()){
+  function mediaPoint(){
+    const active=editorPoint();
+    return table&&active?.mode==='Selected'&&active.cells?.id===block.id?active:
+      tagPoint(sessionState.currentState!,block.id);
+  }
+  function save(size:MediaSize|null,restoreView=pinSize(),before=mediaPoint()){
     if(isDocReadOnly())return;
     paint(size);
     restoreView?.();
@@ -199,12 +203,13 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
     saved=size;
     if(table)updateFitLabel();
     refresh(measure());
-    persist({action:'resize',section:owner(),block:block.id,size});
+    persist({action:'resize',section:owner(),block:block.id,size},before);
   }
-  function persist(command:Extract<Command,{action:'resize'|'alignMedia'}>){
+  function persist(command:Extract<Command,{action:'resize'|'alignMedia'}>,before=mediaPoint()){
+    const after=mediaPoint();
     // The grid remains valid while its optimistic size is being committed.
     if(!table)renderedBlocks.delete(node);
-    textRedos.length=0;
+
     const current=()=>node.isConnected&&sessionState.currentState?.activeDocumentId===documentId&&
       sessionState.currentState.activeProjectId===projectId&&documentBlocks.get(block.id)===node;
     const latest=()=>pendingDraftFlushes.get(key)===flush;
@@ -225,7 +230,7 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
         return true;
       };
       const paint=()=>updateChromeFromState(result.state);
-      commitView(result,()=>applyLayout()?{patch:paint}:false,{error:()=>{
+      commitView(result,()=>applyLayout()?{before,after,patch:paint}:current()?{before,after,patch:()=>{}}:false,{error:()=>{
         if(!applyLayout())return;
         const next=result.state.sections.find(s=>s.id===command.section)?.blocks.find(b=>b.id===block.id);
         if(command.action==='resize')restoreSize(next?.size);
@@ -281,7 +286,7 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
     const widths=[...base.columnWidthsPx],heights=[...base.rowHeightsPx];
     const next={...base,fitMode:axis,columnWidthsPx:widths,rowHeightsPx:heights};
     const available=viewport.clientWidth-(block.tags.showCoordinates?39:1);
-    const restoreView=pinSize();
+    const restoreView=pinSize(),before=mediaPoint();
     frame.classList.add('fit-preview');
     try{
       if(axis!=='row'){
@@ -312,7 +317,7 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
       frame.classList.remove('fit-width','fit-preview');
       paint(saved);
     }
-    save(next,restoreView);
+    save(next,restoreView,before);
   }
   function beginResize(e:PointerEvent,grip:HTMLElement,axis:'corner'|'col'|'row',index=0){
     if(e.button!==0||!e.isPrimary||isDocReadOnly()||(locked()&&!frame.hasAttribute('data-cropping')))return;
@@ -330,7 +335,7 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
     if(axis==='col')col=index;
     if(axis==='row')row=index;
     const zoom=viewZoom/100;
-    const base=measure(),[width,height]=dimensions(base);
+    const before=mediaPoint(),base=measure(),[width,height]=dimensions(base);
     const cropping=!!image&&frame.hasAttribute('data-cropping');
     const crop=base.kind==='image'?base.crop:undefined;
     const fromLeft=grip.dataset.corner?.endsWith('left')??false;
@@ -402,7 +407,7 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
       badge.remove();
       if(cropping){frame.style.transform='';viewport.style.minHeight='';viewport.style.overflow=''}
       if(pinLeft){frame.style.marginLeft='';frame.style.marginRight=''}
-      if(apply&&next&&next!==base)save(next,restoreView);else{paint(saved);refresh(base);pinColumn?.()}
+      if(apply&&next&&next!==base)save(next,restoreView,before);else{paint(saved);refresh(base);pinColumn?.()}
     };
     const cancel=()=>finish(false);
     const escape=(key:KeyboardEvent)=>{if(key.key==='Escape'){key.stopImmediatePropagation();key.preventDefault();cancel()}};

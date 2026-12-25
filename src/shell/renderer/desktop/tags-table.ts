@@ -2,7 +2,7 @@ import type {ViewBlock} from './contracts.js';
 import {beginEdit} from './editor-commit.js';
 import {draftsReady} from './core-draft-queue.js';
 import {wireImeDraftInput} from './core-drafts.js';
-import {enqueueDocument, textRedos} from './core-history-log.js';
+import {enqueueDocument} from './core-history-log.js';
 import type {CellDelta} from './editor-store.js';
 import {editorPoint} from './interaction-point.js';
 import {selectCard} from './interaction-selection.js';
@@ -74,7 +74,7 @@ export function mountTable(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docu
     };
     watch(initial);
     const resetText=wireImeDraftInput(input,'cell:'+blk.id+':'+key,text,
-      val=>api.updateTableCellText(blk.id,row,col,val),
+      (val,group)=>api.updateTableCellText(blk.id,row,col,val,group),
       next=>{
         const updated=next.sections.find(s=>s.id===owner())?.blocks.find(b=>b.id===blk.id);
         if(!updated?.computed||!input.isConnected)return;
@@ -198,7 +198,7 @@ export function mountTable(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docu
     spans:blk.spans,styles:blk.cellStyles,paints,palette,popup,branch,place:placeMenu,history:menuHistory,get fit(){const media=mediaControls.get(blkEl);return media&&!media.locked()?media.fit:undefined},
     commit:async(keys,change)=>{
       if(!await draftsReady()||!blkEl.isConnected)return;
-      const beforeInsert=change.op==='insert'?editorPoint():undefined;
+      const before=editorPoint();
       const base=blk;
       const commit=beginEdit();
       const res=await api.edit({action:'cells',block:blk.id,section:owner(),keys,change});
@@ -220,9 +220,10 @@ export function mountTable(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docu
           ?change.end+':'+start.split(':')[1]
           :keys[0]===start?keys.at(-1):keys[0];
         const finish=beginTableRefresh(table,start,{keys:originalSelection?.keys??keys,end:rangeEnd,insertRow});
-        const point=beforeInsert?.mode==='Selected'&&beforeInsert.cells?.id===blk.id?beforeInsert:undefined;
+        const point=before?.mode==='Editing'&&before.key.startsWith('cell:'+blk.id+':')||
+          before?.mode==='Selected'&&before.cells?.id===blk.id?before:undefined;
         return {before:point,patch:()=>{
-          textRedos.length=0;
+
           const priorSpans=blk.spans;
           const delta=res.dirtyCells&&base===blk?{
             block:blk.id,keys:res.dirtyCells,

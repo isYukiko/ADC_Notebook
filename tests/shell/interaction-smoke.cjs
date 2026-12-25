@@ -349,7 +349,7 @@ await p.reload();await wait(850);assert.equal(await order(),'ABCD');assert.equal
    await undo();assert.equal(await count(),2);
  }
  await click('.paragraph > .tag-gutter');await press('Alt+Enter');
- await p.keyboard.insertText('one');await wait(850);
+ await p.keyboard.insertText('one');await wait(1100);
  await p.keyboard.insertText(' two');await wait(850);
  await undo();assert.equal(await value(),'one');
  await undo();assert.equal(await value(),'');
@@ -1770,9 +1770,9 @@ await k('Enter');assert.ok(await form.isVisible());await field.click();assert.ok
  await field.fill('test');await mode('Editing');
  await press('Escape');await selected(0);
  await press('Tab');await selected(1);
- await press('Control+z');await selected(1);assert.notEqual(await field.inputValue(),'test');
- await press('Control+y');await selected(1);assert.equal(await field.inputValue(),'test');
- await press('Shift+Tab');await selected(0);
+ await press('Control+z');await mode('Editing');assert.ok(await field.evaluate(f=>document.activeElement===f&&f.selectionStart===0&&f.selectionEnd===0));assert.notEqual(await field.inputValue(),'test');
+ await press('Control+y');await mode('Editing');assert.ok(await field.evaluate(f=>document.activeElement===f&&f.selectionStart===4&&f.selectionEnd===4));assert.equal(await field.inputValue(),'test');
+ await press('Escape');await press('Tab');await press('Shift+Tab');await selected(0);
  await heads.nth(1).click({modifiers:['Control']});await mode('Selected');
  assert.equal(await form.locator('.sim-selected').count(),2);
  await press('Escape');await mode('Idle');

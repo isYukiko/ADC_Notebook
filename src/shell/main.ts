@@ -131,20 +131,21 @@ async function renderHtmlToPdfBuffer(html: string, pageOptions: { pageSize?: str
   }
 }
 
-async function askToSave(win:BrowserWindow,controller:DesktopSessionController,id?:string){
+async function askToSave(win:BrowserWindow,controller:DesktopSessionController,id?:string,saveOnly=false){
   const active=id?controller.getState().activeProjectId:null;
-  const docs=controller.pendingDocuments().filter(d=>!id||(d.id===id&&d.project===active));
+  const ids=id?controller.linkedDraftIds(id):undefined;
+  const docs=controller.pendingDocuments().filter(d=>!ids||(ids.some(value=>value===d.id)&&d.project===active));
   if(!docs.length)return;
   const all=docs.length>1;
   const {response}=await dialog.showMessageBox(win,{
     type:'question',title:'Unsaved Changes',
     message:all?'Save changes to '+docs.length+' documents?':'Save changes to this document?',
-    detail:docs.map(d=>d.name).join('\n'),
-    buttons:[all?'Save All':'Save',all?"Discard All":"Don't Save",'Cancel'],
-    defaultId:0,cancelId:2,noLink:true
+    detail:(id&&all?'These documents share a moved Tag and must be saved together.\n':'')+docs.map(d=>d.name).join('\n'),
+    buttons:saveOnly?['Save All','Cancel']:[all?'Save All':'Save',all?"Discard All":"Don't Save",'Cancel'],
+    defaultId:0,cancelId:saveOnly?1:2,noLink:true
   });
-  if(response===2)return null;
-  return controller.resolveChanges(response===0,id);
+  if(response===(saveOnly?1:2))return null;
+  return controller.resolveChanges(response===0,ids);
 }
 
 function registerIpcHandlers(controller: DesktopSessionController): void {
@@ -308,8 +309,8 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
     (_e, input: { parentSectionId: SectionId | null; level: SectionLevel; titleText: string; index?: number }) =>
       controller.insertSection(input),
   );
-  ipcMain.handle('adc:updateSectionTitle', (_e, sectionId: SectionId, rawTitle: string) =>
-    controller.updateSectionTitle(sectionId, rawTitle),
+  ipcMain.handle('adc:updateSectionTitle', (_e, sectionId: SectionId, rawTitle: string, group?:string) =>
+    controller.updateSectionTitle(sectionId, rawTitle,group),
   );
   ipcMain.handle(
     'adc:insertInlineMathInHost',
@@ -449,8 +450,8 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
   );
   ipcMain.handle(
     'adc:updateTableCellText',
-    (_e, blockId: BlockId, rowIndex: number, colIndex: number, nextText: string) =>
-      controller.updateTableCellText(blockId, rowIndex, colIndex, nextText),
+    (_e, blockId: BlockId, rowIndex: number, colIndex: number, nextText: string, group?:string) =>
+      controller.updateTableCellText(blockId, rowIndex, colIndex, nextText,group),
   );
   ipcMain.handle(
     'adc:dropTagOnSection',
@@ -474,7 +475,14 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
     return result===null?null:result??{ok:true,state:controller.getState()};
   });
   ipcMain.handle('adc:idleSave',()=>controller.idleSave());
-  ipcMain.handle('adc:saveNow', () => controller.saveNow());
+  ipcMain.handle('adc:saveNow',async()=>{
+    const id=controller.getActiveDocumentAndProject()?.document.id;
+    if(id&&controller.linkedDraftIds(id).length>1){
+      const result=await askToSave(mainWindow!,controller,id,true);
+      return result??{ok:true,state:controller.getState()};
+    }
+    return controller.saveNow();
+  });
   ipcMain.handle('adc:reopenLibrary', () => controller.reopenLibrary());
   ipcMain.handle('adc:toggleSidebar', (_e, side: 'left' | 'right') =>
     controller.toggleSidebar(side),

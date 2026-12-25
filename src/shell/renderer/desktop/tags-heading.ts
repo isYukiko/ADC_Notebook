@@ -149,7 +149,7 @@ export function createSectionCard(sec:HeadingView){
     titleInput,
     `title:${sec.id}`,
     sec.titleText,
-    (val) => api.updateSectionTitle(sec.id, val),
+    (val,group) => api.updateSectionTitle(sec.id,val,group),
     (nextState) => {
       const updatedSec = nextState.sections.find((s) => s.id === sec.id);
       if (updatedSec) {

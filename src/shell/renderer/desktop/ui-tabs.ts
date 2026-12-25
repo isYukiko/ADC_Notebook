@@ -1,7 +1,6 @@
-import {formatOwnsUndo, redo, saveDocument, undoDocument} from './core-history.js';
+import {redo, saveDocument, undoDocument} from './core-history.js';
 import {tagFilter} from './core-view-state.js';
 import {returnToCanvas} from './interaction-focus.js';
-import {atInsertion} from './interaction-point.js';
 import {clearCanvasSelection, clearSelection, syncOutlineSelection, syncTagSelection} from './interaction-selection.js';
 import {documentCommand, el, interaction, isBrowseMode, leaveField, sessionState, t} from './runtime.js';
 import {button, placeMenu} from './ui-dialogs.js';
@@ -90,11 +89,7 @@ export function bindUiTabs(){
         e.preventDefault();redo();return;
       }
       if(action==='undo'){
-        const target=e.target as Element;
-        // A freshly opened cell has no native edit. Let document history handle
-        // the preceding table operation instead of swallowing Ctrl+Z.
-        if(target.closest('input:not([type=checkbox]),textarea,[contenteditable]')&&
-          !target.matches('.adcn-table-cell-input,.table-header-input')&&!atInsertion(target)&&!formatOwnsUndo(target))return;
+        if(!isBrowseMode()&&isTextField()&&!isDocumentField())return;
         e.preventDefault();undoDocument();return;
       }
     }

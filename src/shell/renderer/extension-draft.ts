@@ -31,7 +31,7 @@ namespace ExtensionDraft {
   }
 
   export function create(host:HTMLElement,groups:HTMLElement,input:Input,existing:boolean,
-    binding:Map<HTMLElement,FieldBinding>,pending:Set<Promise<void>>){
+    binding:WeakMap<HTMLElement,FieldBinding>,pending:Set<Promise<void>>){
     const fields=input.fields;
     function fieldProperties(wrap:HTMLElement,key:string,owner:string,value:string):FieldProps{
         return {key,allowImages:wrap.dataset.allowImages==='true',collapsed:wrap.classList.contains('sim-folded'),removed:wrap.hidden,
@@ -62,7 +62,9 @@ namespace ExtensionDraft {
       const now=draftNodes();
       return now.length!==initialOrder.length||now.some((node,i)=>initialOrder[i]!==node||baseline.get(node)!==draftState(node));
     }
-    const originalOrder=Array.from(binding.values(),field=>field.name);
+    // Removed draft-only fields can be collected when their last step expires.
+    const boundFields=()=>Array.from(host.querySelectorAll<HTMLElement>('.sim-field'),node=>binding.get(node)!);
+    const originalOrder=boundFields().map(field=>field.name);
     async function saveSelected(node:HTMLElement,commit:(draft:Input)=>Promise<Input|undefined>){
       await Promise.all(pending);
       if(!host.contains(node)||node.hidden)return false;
@@ -110,7 +112,7 @@ namespace ExtensionDraft {
       const refs=result.screenshots??[];
       const uploaded=new Map(screenshots.map((x,i)=>[x.source,refs[i]]));
       const byId=new Map(refs.map(ref=>[ref.fileId,ref]));
-      for(const {items} of binding.values())for(const item of items){
+      for(const {items} of boundFields())for(const item of items){
         const ref=item.fileId?byId.get(item.fileId):uploaded.get(item.source);
         if(ref){item.source=ref.source;item.fileId=ref.fileId}
       }

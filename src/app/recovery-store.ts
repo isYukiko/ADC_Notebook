@@ -7,6 +7,36 @@ import {validateProject,type Document,type DocumentId,type Project,type ProjectI
 type Draft={base:Project;work:Project;ids:DocumentId[];timer?:NodeJS.Timeout;error?:string};
 export type RecoveryChoice={project:string;documents:string[];time:string;file:string;conflict:boolean;damaged?:boolean};
 
+// A moved tag keeps its project-wide ID. Saving or discarding only one of its
+// two owners would duplicate or lose it. Derive the links from the documents
+// so they remain valid after history eviction, recovery and subsequent moves.
+export function linkedDrafts({base, work, ids}: Draft, selected: readonly DocumentId[]): DocumentId[] {
+  if (!selected.length || selected.length === ids.length) return [...selected];
+  const links = new Map(ids.map(id => [id, new Set<DocumentId>()]));
+  for (const kind of ['sections', 'blocks'] as const) {
+    const removed = new Map<string, DocumentId>();
+    for (const id of ids) {
+      const saved = base.documents[id]?.[kind], live = work.documents[id]![kind];
+      if (!saved || saved === live) continue;
+      for (const key of Object.keys(saved)) if (!Object.hasOwn(live, key)) removed.set(key, id);
+    }
+    if (!removed.size) continue;
+    for (const id of ids) {
+      const live = work.documents[id]![kind];
+      if (live === base.documents[id]?.[kind]) continue;
+      for (const key of Object.keys(live)) {
+        const from = removed.get(key);
+        if (!from) continue;
+        links.get(from)!.add(id);
+        links.get(id)!.add(from);
+      }
+    }
+  }
+  const linked = new Set(selected);
+  for (const id of linked) for (const peer of links.get(id)!) linked.add(peer);
+  return ids.filter(id => linked.has(id));
+}
+
 // Replaying a transaction increments revisions even when the saved content is
 // restored. Compare only persisted content, never the history depth or timestamp.
 type Versioned={revision:number;updatedAt?:string};

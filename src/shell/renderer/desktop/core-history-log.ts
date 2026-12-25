@@ -1,46 +1,41 @@
-import type {DesktopCommandResultLike, DesktopViewStateLike} from './contracts.js';
-import {type EditorPoint, type InsertBoundary, editorPoint} from './interaction-point.js';
-import {api, sessionState} from './runtime.js';
+import type {DesktopViewStateLike} from './contracts.js';
+import type {CellDelta} from './editor-store.js';
+import {type EditorPoint, editorPoint} from './interaction-point.js';
+import {sessionState} from './runtime.js';
 
-// A text undo belongs to its editor even after focus leaves it. Save and
-// layout changes can replace the DOM node, so retain the draft key and text.
 export type DraftField=HTMLTextAreaElement|HTMLInputElement;
 
-export type TextRedo={key:string;before:string;after:string;caret:number};
-
-export const textRedos:TextRedo[]=[];
-
-export async function rewindDraft(mark:InsertBoundary,owns:()=>boolean){
-  let result:DesktopCommandResultLike|undefined;
-  let state=sessionState.currentState!;
-  let remaining=mark.edits.length;
-  const generation=sessionState.generation;
-  while(remaining&&owns()&&generation===sessionState.generation&&state.activeDocumentId===mark.doc&&
-        state.historyCursor?.undo===mark.edits[remaining-1]){
-    const doc=state.documents.find(d=>d.id===mark.doc);
-    if(!doc)break;
-    result=await api.undo({documentId:mark.doc,revision:doc.revision});
-    if(!result.ok)break;
-    remaining--;
-    state=result.state;
-  }
-  return result?{result,remaining}:undefined;
-}
-
-export const editedCells=new WeakSet<Element>();
-
-// Only UI metadata is cached. The transaction stack owns the document itself.
-export const viewHistory=new Map<string,{format?:boolean;before:EditorPoint;after?:EditorPoint;textRedo?:TextRedo[]}>();
+// Lifetime is bound to both sides of the document's actual history cursor.
+// Closing a tab preserves its entries. A new edit prunes the abandoned branch.
+export const viewHistory=new Map<string,{before:EditorPoint;after?:EditorPoint}>();
+export const cellHistory=new Map<string,CellDelta>();
+const retained=new Map<string,Set<string>>();
 
 export function historyKey(state:DesktopViewStateLike,tx:string){
   return JSON.stringify([state.activeProjectId,state.activeDocumentId,tx]);
 }
 
-export function rememberBefore(point:EditorPoint|undefined,state:DesktopViewStateLike,format=false){
+export function pruneHistory(state:DesktopViewStateLike){
+  const ids=state.historyCursor?.ids;
+  if(!state.activeDocumentId||!ids)return;
+  const doc=JSON.stringify([state.activeProjectId,state.activeDocumentId]);
+  const keep=new Set(ids);
+  for(const id of retained.get(doc)??[]){
+    if(keep.has(id))continue;
+    const key=historyKey(state,id);
+    viewHistory.delete(key);
+    cellHistory.delete(key);
+  }
+  if(keep.size)retained.set(doc,keep);
+  else retained.delete(doc);
+}
+
+export function rememberBefore(point:EditorPoint|undefined,state:DesktopViewStateLike){
   const id=state.historyCursor?.undo;
   if(!point||!id||!sessionState.sameView(state)||id===sessionState.currentState?.historyCursor?.undo||point.doc!==state.activeDocumentId)return;
-  viewHistory.set(historyKey(state,id),{before:point,format});
-  if(viewHistory.size>128)viewHistory.delete(viewHistory.keys().next().value!);
+  const key=historyKey(state,id);
+  if(viewHistory.has(key))return;
+  viewHistory.set(key,{before:point});
   return true;
 }
 

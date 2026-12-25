@@ -1,9 +1,9 @@
 import {beginEdit} from './editor-commit.js';
 import {draftsReady} from './core-draft-queue.js';
 import {refreshFormat} from './core-formats.js';
-import {type DraftField, enqueueDocument, textRedos} from './core-history-log.js';
+import {type DraftField, enqueueDocument} from './core-history-log.js';
 import {persist, stored} from './core-preferences.js';
-import {editorPoint} from './interaction-point.js';
+import {draftPoint} from './interaction-point.js';
 import {renderedBlocks, renderedHeadings} from './render-reuse.js';
 import {api, el, isBrowseMode} from './runtime.js';
 import {tip} from './ui-dialogs.js';
@@ -61,26 +61,22 @@ export async function formatText(format:Format|'center',size?:number,chosen?:str
   const active=formatButtons.find(btn=>btn.dataset.format===format)?.getAttribute('aria-pressed')==='true';
   const color=chosen===null||!(format==='color'||format==='background')?undefined:chosen??(active?undefined:paints[format]);
   if(!await draftsReady())return;
-  const section=document.activeElement?.closest<HTMLElement>('.adcn-section-card')?.dataset.section;
-  const beforeFormat=editorPoint();
+  const key='heading' in range?'title:'+range.heading:'blk:'+range.block;
+  const field=document.querySelector<DraftField>('[data-draft-key="'+CSS.escape(key)+'"]');
+  const section=field?.closest<HTMLElement>('.adcn-section-card')?.dataset.section;
+  const point=field?draftPoint(field,range):undefined;
   const commit=beginEdit();
   const res=format==='center'
     ?section&&'block' in range?await api.edit({action:'alignText',section,block:range.block,alignment:TableEditing.nextAlignment(centerText.dataset.align)}):null
     :await api.edit({action:'format',...range,format,color,size});
   if(!res)return;
-  const point=beforeFormat?.mode==='Editing'?beforeFormat:undefined;
   commit(res,()=>{
-    const history={before:point,format:true,after:point};
-    // A native size picker can own focus. Restore the source selection even then.
-    const key='heading' in range?'title:'+range.heading:'blk:'+range.block;
-    const selector='[data-draft-key="'+CSS.escape(key)+'"]';
-    const field=document.querySelector<DraftField>(selector);
-    const refresh=field&&refreshFormat.get(field);
+    const history={before:point,after:point};
+    const refresh=field?.isConnected&&refreshFormat.get(field);
     if(!field||!refresh)return history;
     // Formatting only changes marks. Keep the live editor, scroll offsets and
     // measured heights of nearby equations intact.
     return {...history,patch:()=>{
-      textRedos.length=0;
       const owner=field.closest<HTMLElement>('.adcn-block-item,.adcn-section-card');
       if(owner){renderedBlocks.delete(owner);renderedHeadings.delete(owner)}
       refresh(res.state);
@@ -89,6 +85,7 @@ export async function formatText(format:Format|'center',size?:number,chosen?:str
     },settle:()=>{
       if(field.value===range.source&&formatBar.contains(document.activeElement)&&selection){
         field.focus({preventScroll:true});
+        field.setSelectionRange(range.start,range.end,point?.direction);
       }
       if(document.activeElement===field)rememberSelection();
     }};

@@ -1,4 +1,4 @@
-import {RecoveryStore} from './recovery-store';
+import {linkedDrafts, RecoveryStore} from './recovery-store';
 import type {
   Block,
   BlockId,
@@ -18,6 +18,7 @@ import type {
 } from '../contracts';
 import { insertInlineMathAtPoint } from '../editor';
 import {
+  applyDocumentPatch,
   buildOutlineItems,
   deleteSectionWithTx,
   insertSectionWithTx,
@@ -132,7 +133,7 @@ export class AdcNotebookApp {
   }
   private readonly autosaves = new Map<ProjectId, AutosaveCoordinator>();
   private readonly persistedRevisions = new Map<ProjectId, number>();
-  private undoStacks = new Map<DocumentId, TransactionUndoStack>();
+  private readonly undoStacks = new Map<ProjectId, Map<DocumentId, TransactionUndoStack>>();
 
   constructor(libraryRoot: string, initialProjects: readonly Project[] = []) {
     this.storage = new LocalLibraryStorage(libraryRoot);
@@ -158,22 +159,55 @@ export class AdcNotebookApp {
     return app;
   }
 
-  private getUndoStack(docId: DocumentId): TransactionUndoStack {
-    let stack = this.undoStacks.get(docId);
+  private getUndoStack(doc: Document): TransactionUndoStack {
+    let project = this.undoStacks.get(doc.projectId);
+    if (!project) {
+      project = new Map();
+      this.undoStacks.set(doc.projectId, project);
+    }
+    let stack = project.get(doc.id);
     if (!stack) {
       stack = new TransactionUndoStack();
-      this.undoStacks.set(docId, stack);
+      project.set(doc.id, stack);
     }
     return stack;
   }
 
+  public endHistoryGroup(): void {
+    const doc = this.workspace.getActiveDocument();
+    if (doc) this.undoStacks.get(doc.projectId)?.get(doc.id)?.endGroup();
+  }
+
+  // When a cut expires on one side, its counterpart becomes an unreachable
+  // boundary. Trim through it, including any earlier linked cuts in other tabs.
+  private forgetPairs(direction: 'undo' | 'redo', removed: TransactionRecord[]): void {
+    for (const tx of removed) {
+      if (!tx.pairedDocumentId) continue;
+      const peer = this.undoStacks.get(tx.projectId)?.get(tx.pairedDocumentId);
+      if (peer) removed.push(...peer.forgetThrough(direction, tx));
+    }
+  }
+
+  private discardHistory(projectId: ProjectId, docId: DocumentId): void {
+    const project = this.undoStacks.get(projectId);
+    const stack = project?.get(docId);
+    if (!project || !stack) return;
+    project.delete(docId);
+    this.forgetPairs('undo', stack.paired('undo'));
+    this.forgetPairs('redo', stack.paired('redo'));
+  }
+
   // Validate every participant before advancing either history. A transfer
   // publishes both documents and schedules exactly one project save.
-  public commitEdit(document:Document, transaction:TransactionRecord, files?:Project['files']){
-    this.publishEdit({document,transaction},files);
+  public commitEdit(document:Document, transaction:TransactionRecord, files?:Project['files'], historyGroup?:string){
+    if(transaction.pairedDocumentId)throw new Error('Missing paired transaction');
+    this.publishEdit({document,transaction,historyGroup},files);
   }
 
   public commitTagTransfer(primary:{document:Document;transaction:TransactionRecord},pair?:{document:Document;transaction:TransactionRecord},files?:Project['files']){
+    if (primary.transaction.pairedDocumentId !== pair?.document.id || pair && (
+      pair.document.id === primary.document.id || pair.transaction.pairedDocumentId !== primary.document.id ||
+      pair.transaction.id !== primary.transaction.id)) throw new Error('Invalid paired transaction');
     this.publishEdit(primary,files,pair,true);
   }
 
@@ -182,7 +216,7 @@ export class AdcNotebookApp {
     this.publishEdit({document},files);
   }
 
-  private publishEdit(primary:{document:Document;transaction?:TransactionRecord},files?:Project['files'],
+  private publishEdit(primary:{document:Document;transaction?:TransactionRecord;historyGroup?:string},files?:Project['files'],
     pair?:{document:Document;transaction?:TransactionRecord},reindex=false):void{
     const proj=this.workspace.getActiveProject();
     if(!proj)throw new Error('No active project');
@@ -198,15 +232,19 @@ export class AdcNotebookApp {
     const documents={...proj.documents,[nextDoc.id]:nextDoc};
     if(paired)documents[paired.id]=paired;
     if(reindex)files=this.indexFiles(files?{...proj,files}:proj,documents);
+    for(const {document,transaction} of changes){
+      if(!transaction)continue;
+      const {restore,evicted,invalidated}=this.getUndoStack(document).push(transaction,primary.historyGroup);
+      if(restore)documents[document.id]=applyDocumentPatch(document,restore);
+      this.forgetPairs('undo',evicted);
+      this.forgetPairs('redo',invalidated);
+    }
     const nextProj: Project = {
       ...proj,
       files: files ?? proj.files,
       documents,
       updatedAt: new Date().toISOString(),
     };
-    for(const {document,transaction} of changes){
-      if(transaction)this.getUndoStack(document.id).push(transaction);
-    }
     this.workspace.replaceProject(nextProj);
     this.scheduleAutosave(nextProj);
   }
@@ -250,13 +288,23 @@ export class AdcNotebookApp {
     return next;
   }
 
+  public linkedDraftIds(projectId: ProjectId, docId: DocumentId): DocumentId[] {
+    const draft = this.recovery?.get(projectId);
+    return draft?.ids.includes(docId) ? linkedDrafts(draft, [docId]) : [];
+  }
+
   // A project is a single JSON file. Overlay only the selected documents on its saved version.
-  public resolveDraft(id:ProjectId,save:boolean,only?:DocumentId){
+  public resolveDraft(id:ProjectId,save:boolean,only?:DocumentId | readonly DocumentId[]){
     const store=this.recovery,d=store?.get(id);
     if(!d||!store)return;
     const {base,work,ids}=d;
-    const selected=only?ids.filter(key=>key===only):ids;
+    const requested=typeof only==='string'?[only]:only;
+    const selected=requested?ids.filter(key=>requested.includes(key)):ids;
     if(!selected.length)return;
+    if(requested && selected.length!==requested.length)
+      throw Error('The unsaved documents changed. Please try again.');
+    if(linkedDrafts(d, selected).length!==selected.length)
+      throw Error('Save or discard both documents involved in the move together.');
     const documents={...base.documents};
     if(save)for(const key of selected)documents[key]=work.documents[key]!;
     const order=work.documentOrder.filter(key=>documents[key]);
@@ -277,7 +325,10 @@ export class AdcNotebookApp {
       files:remaining.length?this.indexFiles(work,open):saved.files};
     store.rebase(saved,live);
     this.workspace.replaceProject(live);
-    if(!save)for(const key of selected)this.undoStacks.delete(key);
+    for(const key of selected){
+      if(save)this.undoStacks.get(id)?.get(key)?.endGroup();
+      else this.discardHistory(id,key);
+    }
     if(this.workspace.getActiveProject()?.id===id){
       const status=remaining.includes(this.workspace.getActiveDocument()?.id as DocumentId)?'dirty':'saved';
       this.workspace.setSaveStatus(status);this.onSaveStatus?.(id,status);
@@ -362,7 +413,7 @@ export class AdcNotebookApp {
   public detachSavedProject(project: Project): void {
     this.autosaves.delete(project.id);
     this.persistedRevisions.delete(project.id);
-    for (const id of project.documentOrder) this.undoStacks.delete(id);
+    this.undoStacks.delete(project.id);
     this.workspace.removeProject(project.id);
   }
 
@@ -603,15 +654,19 @@ export class AdcNotebookApp {
   // Transient transaction cursors for restoring the corresponding editor view.
   public historyCursor(){
     const doc=this.workspace.getActiveDocument();
-    const stack=doc&&this.undoStacks.get(doc.id);
-    return {undo:stack?.peekUndo()?.id,redo:stack?.peekRedo()?.id};
+    const stack=doc&&this.undoStacks.get(doc.projectId)?.get(doc.id);
+    return {undo:stack?.peekUndo()?.id,redo:stack?.peekRedo()?.id,ids:stack?.ids()??[]};
   }
 
   public canRedo(): boolean {
     const doc=this.workspace.getActiveDocument();
-    const tx=doc&&this.undoStacks.get(doc.id)?.peekRedo();
+    const stacks=doc&&this.undoStacks.get(doc.projectId);
+    const tx=doc&&stacks?.get(doc.id)?.peekRedo();
     if(!tx)return false;
-    return !tx.pairedDocumentId||this.undoStacks.get(tx.pairedDocumentId)?.peekRedo()?.id===tx.id;
+    if(!tx.pairedDocumentId)return true;
+    const peer=stacks?.get(tx.pairedDocumentId)?.peekRedo();
+    return !!this.workspace.getActiveProject()?.documents[tx.pairedDocumentId] &&
+      peer?.id===tx.id && peer.pairedDocumentId===tx.documentId;
   }
 
   public undo(){return this.applyHistory('undo')}
@@ -620,19 +675,22 @@ export class AdcNotebookApp {
   private applyHistory(direction:'undo'|'redo'): AppCommandResult<{ document: Document }> {
     const doc=this.workspace.getActiveDocument();
     if(!doc)return {ok:false,code:'NO_ACTIVE_DOCUMENT',message:'Open a document first.'};
-    const stack=this.getUndoStack(doc.id);
+    const stack=this.getUndoStack(doc);
     const peek=direction==='undo'?'peekUndo':'peekRedo';
     const tx=stack[peek]();
+    const pairedRedoError={ok:false as const,code:'PAIRED_REDO',message:'The other document is no longer at the matching redo step.'};
+    if(direction==='redo'&&stack.atExpiredRedo())return pairedRedoError;
     if(!tx)return {ok:false,code:direction==='undo'?'NOTHING_TO_UNDO':'NOTHING_TO_REDO',
       message:'Nothing to '+direction+'.'};
     // Check both stacks before changing either half of a cross-document cut.
     const partner=tx.pairedDocumentId;
     const other=partner?this.workspace.getActiveProject()?.documents[partner]:undefined;
-    if(partner&&(!other||this.getUndoStack(partner)[peek]()?.id!==tx.id))
+    const peer=other&&this.getUndoStack(other)[peek]();
+    if(partner&&(!other||peer?.id!==tx.id||peer.pairedDocumentId!==doc.id))
       return direction==='undo'
         ?{ok:false,code:'PAIRED_UNDO',message:'Undo newer edits in the other document first.'}
-        :{ok:false,code:'PAIRED_REDO',message:'The other document is no longer at the matching redo step.'};
-    const paired=other?this.getUndoStack(other.id)[direction](other).document:undefined;
+        :pairedRedoError;
+    const paired=other?this.getUndoStack(other)[direction](other).document:undefined;
     const next=stack[direction](doc).document;
     this.publishEdit({document:next},undefined,paired?{document:paired}:undefined,!!tx.tagTransfer);
     return {ok:true,document:next};

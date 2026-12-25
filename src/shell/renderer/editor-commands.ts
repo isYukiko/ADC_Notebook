@@ -23,19 +23,30 @@ namespace EditorCommands {
   }
 
   export function history(refresh: (canUndo: boolean, canRedo: boolean) => void) {
-    const undo: Step[] = [], redo: Step[] = [];
+    type Cost = { group?: string; beforeBytes?: number; afterBytes?: number };
+    type Entry = Step & Cost;
+    const undo: Entry[] = [], redo: Entry[] = [];
+    const size = (step: Entry) => (step.beforeBytes ?? 0) + (step.afterBytes ?? 0);
+    let bytes = 0;
     let lastInput = -Infinity;
     const separate = () => { lastInput = -Infinity; };
-    function remember(reverse: Change, forward: Change = reverse, target?: HTMLElement) {
+    function remember(reverse: Change, forward: Change = reverse, target?: HTMLElement, cost: Cost = {}) {
       const now = performance.now(), last = undo.at(-1);
-      if (target && last?.target === target && now - lastInput < 900) {
-        last.redo = forward;
-      } else {
-        undo.push({ undo: reverse, redo: forward, target });
-        if (undo.length > 60) undo.shift();
-      }
-      lastInput = now;
+      for (const discarded of redo) bytes -= size(discarded);
       redo.length = 0;
+      if (target && last?.target === target && last.group === cost.group && now - lastInput < 1000) {
+        bytes -= size(last);
+        last.redo = forward;
+        last.afterBytes = cost.afterBytes;
+      } else {
+        undo.push({ undo: reverse, redo: forward, target, ...cost });
+      }
+      // Both stacks retain the same closures across replay. Budget the large
+      // text and screenshot payloads, keeping even an oversized last edit usable.
+      bytes += size(undo.at(-1)!);
+      while (undo.length > 1 && (undo.length > 100 || bytes > 16 * 1024 * 1024))
+        bytes -= size(undo.shift()!);
+      lastInput = now;
       refresh(true, false);
     }
     function replay(direction: Direction) {
