@@ -23,7 +23,7 @@ export function copyOfflineAssets(projectRoot: string): {
   fs.mkdirSync(katexFontsDist, { recursive: true });
 
   fs.copyFileSync(path.join(srcRendererDir, 'notebook.png'), path.join(distRendererDir, 'notebook.png'));
-  let copiedFiles = 1;
+  let copiedFiles = 1 + emitRendererModules(srcRendererDir,distRendererDir);
   for (const fileName of ['index.html', 'styles.css']) {
     const srcFile = path.join(srcRendererDir, fileName);
     const destFile = path.join(distRendererDir, fileName);
@@ -83,6 +83,18 @@ export function buildVisioReader(root:string){
   const output=path.join(root,'dist','src','shell','visio-reader.exe');
   execFileSync(compiler,['/nologo','/optimize+','/target:exe','/reference:System.Drawing.dll','/out:'+output,source],
     {windowsHide:true,stdio:'inherit'});
+}
+
+// Keep feature modules separate in source without loading dozens of file URLs on launch.
+function emitRendererModules(source:string,out:string){
+  const {buildSync}=require('esbuild') as typeof import('esbuild');
+  buildSync({
+    entryPoints:[path.join(source,'renderer.ts')],
+    outfile:path.join(out,'renderer.js'),
+    platform:'browser',format:'iife',target:'chrome134',
+    bundle:true,minify:true,sourcemap:'external',charset:'utf8'
+  });
+  return 1;
 }
 
 if (require.main === module) {

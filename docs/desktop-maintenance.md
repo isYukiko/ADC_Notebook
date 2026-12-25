@@ -1,5 +1,11 @@
 # 桌面版开发维护记录
 
+## Renderer 模块定位
+
+当前维护入口见[渲染器模块与构建](../src/shell/README.md#渲染器模块与构建)。下文历史提交中的 renderer.ts 路径指向当时的单文件实现。查找当前实现时，可在 src/shell/renderer/desktop 中按函数名搜索。
+
+重构前的 Git 标签为 `pre-renderer-refactor`。在独立目录恢复该版本的源码可以使用 `git worktree add --detach ../adc-before-renderer pre-renderer-refactor`，随后在新目录运行 `npm ci` 和 `npm run build`。回退源码不回退用户资料库。
+
 ## 桌面启动与内存优化
 
 应用保留 GPU 硬件加速。同一用户配置只允许一个主实例，再次启动会还原并聚焦原窗口。首页、编辑器常驻面板和文档卡片利用现有浅蓝渐变叠加透明背景，减少实时背景模糊。短时浮层仍保留原样式。

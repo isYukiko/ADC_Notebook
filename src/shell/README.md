@@ -54,6 +54,24 @@ npm start
 
 `renderer.ts` 负责事件、撤销与弹窗。每次编辑调用 `ExtensionDraft.create` 创建独立会话，预览跳过草稿初始化。`extension-draft.ts` 统一处理变更检查、单项保存、整条记录及模板采集。修改字段属性时同时检查这几条路径。详见[维护记录](../../docs/desktop-maintenance.md)和[回归步骤](../../docs/editor-regression.md)。
 
+### 渲染器模块与构建
+
+`renderer/renderer.ts` 是桌面入口，按顺序注册命令和事件，然后请求首屏状态。输入分发在导航和拖放注册之后启用，焦点监听器在状态指示器就位后安装。新增监听器应使用显式的安装函数，并测试弹窗和嵌套编辑器的按键优先级。
+
+`renderer/desktop/` 使用 TypeScript 的具名导出。文件名前缀代表功能范围。
+
+| 范围 | 维护入口 | 重点回归 |
+| --- | --- | --- |
+| 扩展 | extensions-editor、extensions-library、extensions-templates、extensions-records | 嵌套三态、TagLib、Save Tag、模板 |
+| 桌面界面 | ui-navigation、ui-dialogs、ui-search、ui-settings、ui-properties | 项目切换、取消弹窗、搜索定位、属性焦点 |
+| 交互 | interaction-drag、interaction-selection、interaction-focus、interaction-keyboard、core-history | 插入顺序、多选、撤销重做、快捷键穿透 |
+| 内容块 | tags-block、tags-heading、tags-text、tags-code、tags-equation、tags-images、tags-table | 就地编辑、跨文档粘贴、单元格键盘、图片裁剪 |
+| 文档刷新 | render-document、render-reuse、render-layout、render-zoom、render-math | 节点复用、跨屏操作、视口、公式延迟加载 |
+
+`runtime.ts` 持有窗口桥和当前会话，`contracts.ts` 描述视图数据。跨模块调用应使用具名导入。部分交互、UI 和渲染函数互相调用，避免在模块加载时执行依赖其他模块初始化完成的命令。
+
+`npm run build` 先让 TypeScript 检查并编译，再由 `copy-assets.ts` 调用本地 esbuild，把桌面入口和功能模块合成一个浏览器脚本。只运行 tsc 会产生面向 CommonJS 的中间结果，不能直接用于 Electron 窗口。开发工具已锁定版本，首次拉取请使用 `npm ci`。部署只需原有脚本入口，不需要 Node 模块加载权限或网络连接。
+
 ### 编辑命令与回归
 
 - `editor-commands.ts` 维护三态选区、可逆操作记录和保存互斥。正文用 ID 标识选区，Extension 用当前弹窗内的元素标识选区。读取选区使用只读集合，修改通过状态机方法完成。

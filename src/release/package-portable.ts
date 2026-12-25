@@ -21,6 +21,8 @@ function copyDirRecursive(srcDir: string, destDir: string): number {
   for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
     const src = path.join(srcDir, entry.name);
     const dst = path.join(destDir, entry.name);
+    // The browser entry bundles these TypeScript modules into renderer.js.
+    if(entry.name==='desktop' && path.basename(srcDir)==='renderer')continue;
     if (entry.isDirectory()) {
       count += copyDirRecursive(src, dst);
     } else if (entry.isFile()) {
