@@ -1,4 +1,6 @@
 import {paragraphAlignment} from '../contracts/model';
+import {packChange,type Base} from './view-change';
+import {DocumentFrames} from './document-frames';
 import {EditorProjection,formatRuns,serializeNodes} from './editor-projection';
 import type {readWord} from './word-import';
 import type {readMarkdown} from './markdown-import';
@@ -427,6 +429,11 @@ export class DesktopSessionController {
   }
 
   private readonly projection=new EditorProjection();
+  private readonly frames=new DocumentFrames(this.projection);
+  public captureChange(base:Base,cell?:string){
+    const before=this.frames.current;
+    return (reply:DesktopCommandResult)=>before?packChange(base,before,this.frames.current,reply,cell):reply;
+  }
   public getState(): DesktopViewState {
     const ws = this.app.workspace;
     const activeProj = ws.getActiveProject();
@@ -463,18 +470,10 @@ export class DesktopSessionController {
           .filter((d): d is DesktopDocumentTab => d !== null)
       : [];
 
-    const renderTokens:Record<string,number>=Object.create(null);
-    const sections=activeDoc&&activeProj?this.projection.sections(activeDoc,activeProj,windowed,renderTokens):[];
-
-    const files:DesktopViewState['files']=[];
-    if(activeDoc&&activeProj)for(const section of sections)for(const view of section.blocks){
-      const block=activeDoc.blocks[view.id];
-      if(!block||!('fileId' in block))continue;
-      const file=activeProj.files[block.fileId];
-      if(file)files.push({block:view.id,kind:view.record?.type??view.kind,name:file.displayName});
-    }
+    const frame=activeDoc&&activeProj?this.frames.read(this.app,activeDoc,activeProj,windowed):undefined;
+    if(!frame)this.frames.current=undefined;
     return {
-      files,
+      files:frame?.attachments??[],
       deletedDocuments:(activeProj?.deletedDocuments??[]).map(({id,name})=>({id,name})),
       unavailableFolders:this.folders.unavailable,
       libraryRoot: this.libraryRoot,
@@ -487,8 +486,8 @@ export class DesktopSessionController {
       activeProjectId: activeProj?.id ?? null,
       activeDocumentId: activeDoc?.id ?? null,
       documents,
-      outline:activeDoc?this.projection.outline(activeDoc).filter(item=>item.number):[],
-      sections,renderTokens,
+      outline:frame?.outline??[],
+      sections:frame?.sections??[],renderTokens:frame?.tokens??{},
       toolboxTags: BUILTIN_TOOLBOX_TAGS,
       layout,
       statusBar,windowed,dirtyDocuments:draft?.ids??[],
@@ -1696,8 +1695,11 @@ export class DesktopSessionController {
     if(revision!==before.revision||this.app.canRedo())return this.okResult();
     const {project,document:doc}=this.getActiveDocumentAndProject()!;
     this.lastError=null;
-    const block=this.projection.draft(doc,project,doc.blocks[id]!);
-    return {ok:true as const,block,revision:doc.revision,updatedAt:doc.updatedAt,
+    // Keep the IPC base in step with silent drafts without projecting the document again.
+    const frame=this.frames.current?.doc===before?this.frames.read(this.app,doc,project,this.frames.current.windowed):undefined;
+    const at=frame?.locations.get(id);
+    const block=frame&&at?frame.sections[at.section]!.blocks[at.index]!:this.projection.draft(doc,project,doc.blocks[id]!);
+    return {ok:true as const,block,token:frame?.tokens[id],revision:doc.revision,updatedAt:doc.updatedAt,
       historyCursor:this.app.historyCursor(),projectRevision:project.revision,projectUpdatedAt:project.updatedAt,statusBar:this.app.workspace.getStatusBar()};
   }
   public updateBlockInlineText(id:BlockId,field:'body'|'conclusion',value:string):DesktopCommandResult{
@@ -1755,6 +1757,7 @@ export class DesktopSessionController {
     const updatedTable = editTableCells(blk, [{row: rowIndex, col: colIndex, text: mathInput.inline(nextText)}]);
     if (!updatedTable) return this.failResult('INVALID', 'Invalid table cell.');
     if (updatedTable === blk) return this.okResult();
+    this.projection.primeCell(blk,updatedTable,rowIndex,colIndex);
     return this.replaceBlock(ctx, blk, updatedTable, 'Edit table cell',group&&[blockId,rowIndex,colIndex,group].join(':'));
   }
 

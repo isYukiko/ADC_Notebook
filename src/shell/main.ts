@@ -149,6 +149,17 @@ async function askToSave(win:BrowserWindow,controller:DesktopSessionController,i
 }
 
 function registerIpcHandlers(controller: DesktopSessionController): void {
+  const editChannel=(channel:string,handler:Parameters<typeof ipcMain.handle>[1])=>{
+    ipcMain.handle(channel,async(event,...args)=>{
+      const base=args[0]?.deltaBase;
+      if(!base)return handler(event,...args);
+      args.shift();
+      const key=channel==='adc:updateTableCellText'?args[1]+':'+args[2]:undefined;
+      const pack=controller.captureChange(base,key);
+      const result=await handler(event,...args);
+      return result?.state?pack(result):result;
+    });
+  };
   const archives=new ArchiveService(controller);
   ipcMain.handle('adc:archive',(_e,action:ArchiveAction,id:string)=>archives.request(mainWindow!,action,id));
   controller.onSaveStatus=(project,status,message)=>{
@@ -159,11 +170,11 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
   ipcMain.handle('adc:saveTemplate',(_e,name:string)=>controller.saveTemplate(name));
   ipcMain.handle('adc:listTemplates',()=>controller.listTemplates());
   ipcMain.handle('adc:fromTemplate',(_e,id:string,name:string)=>controller.fromTemplate(id,name));
-  ipcMain.handle('adc:addGroup',(_e,id:SectionId)=>controller.addGroup(id));
+  editChannel('adc:addGroup',(_e,id:SectionId)=>controller.addGroup(id));
   ipcMain.handle('adc:resaveEquations',(_e,id:DocumentId)=>controller.resaveEquations(id));
-  ipcMain.handle('adc:editMathBlock', (_e, id: BlockId, tex: string,numbered?:boolean,wrapEquation?:boolean) => controller.editMathBlock(id, tex,numbered,wrapEquation));
+  editChannel('adc:editMathBlock', (_e, id: BlockId, tex: string,numbered?:boolean,wrapEquation?:boolean) => controller.editMathBlock(id, tex,numbered,wrapEquation));
   ipcMain.handle('adc:getState', () => controller.getState());
-  ipcMain.handle('adc:ic',async (_event,c:import('./ic-records').IcCommand)=>{
+  editChannel('adc:ic',async (_event,c:import('./ic-records').IcCommand)=>{
     if(c.action==='record'&&c.browse&&c.input.type==='script'){
       const picked=await dialog.showOpenDialog(mainWindow!,{title:'Save a script version',properties:['openFile']});
       return controller.ic(c,picked.canceled?undefined:picked.filePaths[0]);
@@ -196,7 +207,7 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
     }
     if(!image.isEmpty())return {format:'png' as const,data:image.toPNG()};
   }
-  ipcMain.handle('adc:edit', async (_event, cmd: import('./desktop-session').EditCommand) =>
+  editChannel('adc:edit', async (_event, cmd: import('./desktop-session').EditCommand) =>
   {
     if(cmd.action==='body'&&cmd.content.kind==='image'){
       try {
@@ -304,41 +315,41 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
   );
   ipcMain.handle('adc:openDocument', (_e, docId: DocumentId) => controller.openDocument(docId));
   ipcMain.handle('adc:returnToHome', () => controller.returnToHome());
-  ipcMain.handle(
+  editChannel(
     'adc:insertSection',
     (_e, input: { parentSectionId: SectionId | null; level: SectionLevel; titleText: string; index?: number }) =>
       controller.insertSection(input),
   );
-  ipcMain.handle('adc:updateSectionTitle', (_e, sectionId: SectionId, rawTitle: string, group?:string) =>
+  editChannel('adc:updateSectionTitle', (_e, sectionId: SectionId, rawTitle: string, group?:string) =>
     controller.updateSectionTitle(sectionId, rawTitle,group),
   );
-  ipcMain.handle(
+  editChannel(
     'adc:insertInlineMathInHost',
     (_e, hostId: SectionId | BlockId, field: RichTextFieldKind, textUtf16Offset: number, tex: string) =>
       controller.insertInlineMathInHost(hostId, field, textUtf16Offset, tex),
   );
-  ipcMain.handle(
+  editChannel(
     'adc:insertInlineMathAtSerializedOffset',
     (_e, hostId: SectionId | BlockId, field: RichTextFieldKind, serializedOffset: number, tex: string) =>
       controller.insertInlineMathAtSerializedOffset(hostId, field, serializedOffset, tex),
   );
-  ipcMain.handle(
+  editChannel(
     'adc:insertInlineMathInTitle',
     (_e, sectionId: SectionId, utf16Offset: number, tex: string) =>
       controller.insertInlineMathInTitle(sectionId, utf16Offset, tex),
   );
-  ipcMain.handle(
+  editChannel(
     'adc:reeditInlineMath',
     (_e, hostId: SectionId | BlockId, field: RichTextFieldKind, mathNodeIndex: number, newTex: string) =>
       controller.reeditInlineMath(hostId, field, mathNodeIndex, newTex),
   );
-  ipcMain.handle('adc:insertParagraph', (_e, sectionId: SectionId, text: string, index?: number) =>
+  editChannel('adc:insertParagraph', (_e, sectionId: SectionId, text: string, index?: number) =>
     controller.insertParagraph(sectionId, text, index),
   );
-  ipcMain.handle('adc:insertConclusion', (_e, sectionId: SectionId, text: string, index?: number) =>
+  editChannel('adc:insertConclusion', (_e, sectionId: SectionId, text: string, index?: number) =>
     controller.insertConclusion(sectionId, text, index),
   );
-  ipcMain.handle('adc:insertMathBlock', (_e, sectionId: SectionId, tex: string, index?: number,numbered?:boolean,wrapEquation?:boolean) =>
+  editChannel('adc:insertMathBlock', (_e, sectionId: SectionId, tex: string, index?: number,numbered?:boolean,wrapEquation?:boolean) =>
     controller.insertMathBlock(sectionId, tex, index,numbered,wrapEquation),
   );
   ipcMain.handle(
@@ -360,7 +371,7 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
       :nativeImage.createFromBuffer(drawing.data).toPNG();
     return png?.length?{format:'png',data:png}:null;
   });
-  ipcMain.handle('adc:pasteImage', async (_event, section: SectionId, index: number, data?: Uint8Array) => {
+  editChannel('adc:pasteImage', async (_event, section: SectionId, index: number, data?: Uint8Array) => {
     const failure = (message:string) => ({ok:false, message, state:controller.getState()});
     try {
       const drawing=await pastedDrawing(data);
@@ -368,7 +379,7 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
       return controller.insertImage(section, 'Clipboard-' + Date.now() + '.'+drawing.format, index, drawing.data);
     } catch { return failure('Could not read the clipboard image.'); }
   });
-  ipcMain.handle('adc:insertImage', async (event, sectionId: SectionId, index?: number) => {
+  editChannel('adc:insertImage', async (event, sectionId: SectionId, index?: number) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return controller.insertImage(sectionId);
     const choice = await dialog.showOpenDialog(win, {
@@ -445,10 +456,10 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
         height: Math.max(1, Math.round(height * scale))}) : image).toDataURL();
     } catch { return null; }
   });
-  ipcMain.handle('adc:pasteExcelTable', (_e, sectionId: SectionId, rawTsv: string, index?: number, spans?:import('../contracts').TableBlock['spans']) =>
+  editChannel('adc:pasteExcelTable', (_e, sectionId: SectionId, rawTsv: string, index?: number, spans?:import('../contracts').TableBlock['spans']) =>
     controller.pasteExcelTable(sectionId, rawTsv, index, spans),
   );
-  ipcMain.handle(
+  editChannel(
     'adc:updateTableCellText',
     (_e, blockId: BlockId, rowIndex: number, colIndex: number, nextText: string, group?:string) =>
       controller.updateTableCellText(blockId, rowIndex, colIndex, nextText,group),
@@ -466,8 +477,8 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
     (_e, sectionId: SectionId, blockId: BlockId, isEditingText = false) =>
       controller.deleteBlock(sectionId, blockId, isEditingText),
   );
-  ipcMain.handle('adc:redo', () => controller.redo());
-  ipcMain.handle('adc:undo', (_event,expected) => controller.undo(expected));
+  editChannel('adc:redo', () => controller.redo());
+  editChannel('adc:undo', (_event,expected) => controller.undo(expected));
   ipcMain.handle('adc:commitDraft',(_e,...args:Parameters<DesktopSessionController['commitDraft']>)=>
     controller.commitDraft(...args));
   ipcMain.handle('adc:closeDocument',async(_e,id:string)=>{

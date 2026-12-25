@@ -1,5 +1,6 @@
 import type {ViewBlock} from './contracts.js';
 import {runAction} from './core-commands.js';
+import {patchField} from './render-field.js';
 import {wireImeDraftInput} from './core-drafts.js';
 import {selectTag} from './interaction-block-actions.js';
 import {insertTextTag} from './interaction-insert.js';
@@ -11,16 +12,22 @@ export function mountCode(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docum
   const lang=document.createElement('select');
   lang.setAttribute('aria-label','Code language');
   lang.innerHTML=languageOptions(blk.language??'text');
+  const language=document.createElement('span');
+  language.className='code-language';
   const editor=document.createElement('div');editor.className='source';
   const pre=document.createElement('pre');pre.setAttribute('aria-hidden','true');
   const area=document.createElement('textarea');
   area.setAttribute('aria-label','Source code');area.spellcheck=false;area.wrap='off';area.value=blk.text;
   const paint=()=>{
+    language.textContent=lang.selectedOptions[0]?.textContent??lang.value;
     pre.innerHTML=highlight(area.value,lang.value as Language)+'\n';
     area.style.height=Math.min(480,Math.max(86,area.value.split('\n').length*21+28))+'px';
     pre.scrollTop=area.scrollTop;pre.scrollLeft=area.scrollLeft;
   };
-  wireImeDraftInput(area,'code:'+blk.id,blk.text,(code,group)=>api.edit({action:'code',group,section:owner(),block:blk.id,code,language:lang.value as Language}));
+  const reset=wireImeDraftInput(area,'code:'+blk.id,blk.text,(code,group)=>api.edit({action:'code',group,section:owner(),block:blk.id,code,language:lang.value as Language}));
+  patchField.set(area,(_,next)=>{
+    reset(next.text,undefined,()=>{lang.value=next.language??'text';paint()});
+  });
   lang.onchange=()=>{if(!isBrowseMode())void runAction(()=>api.edit({action:'code',section:owner(),block:blk.id,code:area.value,language:lang.value as Language}))};
   area.oninput=paint;area.onscroll=()=>{pre.scrollTop=area.scrollTop;pre.scrollLeft=area.scrollLeft};
   // Commit selection on click, after a possible group drag has been ruled out.
@@ -41,7 +48,5 @@ export function mountCode(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docum
       void insertTextTag(blk.id);
     }
   };
-  const language=document.createElement('span');
-  language.className='code-language';language.textContent=lang.selectedOptions[0]?.textContent??lang.value;
   editor.append(pre,area);blkEl.append(language,lang,editor);paint();
 }

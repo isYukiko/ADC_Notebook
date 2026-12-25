@@ -73,7 +73,7 @@ export function bindWordCount(){
   document.addEventListener('input',event=>{
     if(!docView?.contains(event.target as Node))return;
     clearTimeout(countTimer);
-    countTimer=window.setTimeout(updateCount,180);
+    countTimer=window.setTimeout(()=>updateCount(true),180);
   });
 }
 

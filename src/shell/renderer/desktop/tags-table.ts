@@ -304,7 +304,7 @@ export function mountTable(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docu
             afterSelection:()=>{
               if(!keepSelection&&interaction.block===blk.id)selectCard(section.id);
               updateChromeFromState(res.state);
-              if(change.op!=='style'&&change.op!=='borders'&&change.op!=='resetColor'&&change.op!=='rule')updateCount();
+              if(change.op!=='style'&&change.op!=='borders'&&change.op!=='resetColor'&&change.op!=='rule')updateCount(true);
               if(!findPanel.hidden)scan(false);
             }
           });

@@ -173,6 +173,18 @@ export class AdcNotebookApp {
     return stack;
   }
 
+  private lastBlock?:{before:WeakRef<Document>;after:WeakRef<Document>;id:BlockId};
+  public changedBlock(before:Document,after:Document){
+    const edit=this.lastBlock;
+    return edit?.before.deref()===before&&edit.after.deref()===after?edit.id:undefined;
+  }
+  private noteBlock(before:Document,after:Document,tx?:TransactionRecord){
+    const op=tx?.operations.length===1?tx.operations[0]:undefined;
+    const id=op?.op==='update_block'?op.blockId:op?.op==='update_inline'?op.hostId as BlockId:undefined;
+    this.lastBlock=id&&before.blocks[id]&&after.blocks[id]?
+      {before:new WeakRef(before),after:new WeakRef(after),id}:undefined;
+  }
+
   public endHistoryGroup(): void {
     const doc = this.workspace.getActiveDocument();
     if (doc) this.undoStacks.get(doc.projectId)?.get(doc.id)?.endGroup();
@@ -245,6 +257,7 @@ export class AdcNotebookApp {
       documents,
       updatedAt: new Date().toISOString(),
     };
+    if(primary.transaction&&!pair)this.noteBlock(proj.documents[nextDoc.id]!,documents[nextDoc.id]!,primary.transaction);
     this.workspace.replaceProject(nextProj);
     this.scheduleAutosave(nextProj);
   }
@@ -334,7 +347,6 @@ export class AdcNotebookApp {
       this.workspace.setSaveStatus(status);this.onSaveStatus?.(id,status);
     }
   }
-
 
   private scheduleAutosave(project: Project): void {
     if(this.recovery){
@@ -692,6 +704,7 @@ export class AdcNotebookApp {
         :pairedRedoError;
     const paired=other?this.getUndoStack(other)[direction](other).document:undefined;
     const next=stack[direction](doc).document;
+    if(!partner)this.noteBlock(doc,next,tx);
     this.publishEdit({document:next},undefined,paired?{document:paired}:undefined,!!tx.tagTransfer);
     return {ok:true,document:next};
   }

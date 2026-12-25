@@ -105,3 +105,9 @@ npm start
 新增交互时，用 `remember(undo, redo)` 成对登记。对拖动、尺寸和样式可使用 `EditorCommands.swap`。只保留受影响的节点和引用。Save Tag 和 Save 共用弹窗保存保护，先占用再等待图片读取。单项保存后保留历史，撤销后需再次保存才会更新已提交内容。
 
 构建后运行 `node --test dist/tests/shell/editor-commands.test.js`。界面回归需覆盖撤销后改写、重新插入已删除字段、快捷键重绑、保存后重开，以及确认框打开时底层记录保持不变。
+
+## Incremental edit replies
+
+The desktop editor sends the project ID, document ID and revision with supported edit commands. `DocumentFrames` keeps one active projection. A one-block edit reuses the other views. Same-size grids can omit untouched rows. A grid with dependent formulas or formatting rules still recalculates when its numeric inputs change. Structural replies include the new section order and reuse blocks by verified identity. A stale base or an unsupported change uses the full snapshot. If the renderer loses its base in transit, it fetches the current snapshot once without replaying the command.
+
+Run `npm run test:p0` for correctness. For timing, run `node tests/shell/edit-latency.cjs` after building with Playwright available, or pass a packaged executable as the first argument. Keep window size, scaling, workload order and machine load consistent. The benchmark uses temporary documents. Compare median `replay` (keydown to the first frame showing the change), `cpuFor6.Layout` (cumulative layout over three undo/redo pairs) and `cell` (draft flush plus geometry read), all in milliseconds. The measurements exclude disk persistence. Timing stays outside the pass/fail suite.

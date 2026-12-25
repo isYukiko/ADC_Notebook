@@ -1,3 +1,4 @@
+import {rebaseDraft} from './draft-rebase.js';
 import {beginEdit} from './editor-commit.js';
 import type {DesktopCommandResultLike, DesktopViewStateLike} from './contracts.js';
 import {refreshFormat} from './core-formats.js';
@@ -26,8 +27,9 @@ export async function commitDraft(documentId:string,section:string,id:string,fie
   const dirty=new Set(base.dirtyDocuments);
   if(result.statusBar.saveStatus==='saved')dirty.delete(documentId);
   else dirty.add(documentId);
-  // A partial draft response does not carry a fresh projection token.
-  return {ok:true,state:{...base,renderTokens:undefined,sections,documents,projects,historyCursor:result.historyCursor,dirtyDocuments:[...dirty],statusBar:result.statusBar,lastError:null,canRedo:false}};
+  const renderTokens={...base.renderTokens};
+  if(result.token===undefined)delete renderTokens[id];else renderTokens[id]=result.token;
+  return {ok:true,state:{...base,renderTokens,sections,documents,projects,historyCursor:result.historyCursor,dirtyDocuments:[...dirty],statusBar:result.statusBar,lastError:null,canRedo:false}};
 }
 
 export function wireImeDraftInput(
@@ -225,7 +227,25 @@ export function wireImeDraftInput(
     if(cell)leaveCell(el);
     if(!composing&&pendingDraftFlushes.get(draftKey)===flush)void flush();
   });
-  return (value:string,newKey?:string)=>{
+  const reset=(value:string,newKey?:string,paint?:()=>void)=>{
+    if(!cell&&pendingDraftFlushes.get(draftKey)===flush){
+      // Never interrupt a live IME candidate. Rebase after its final input
+      // has entered the queue, including when composition was cancelled.
+      if(composing){
+        el.addEventListener('compositionend',()=>reset(value,newKey,paint),{once:true});
+        return;
+      }
+      if(value!==lastCommitted){
+        const live=sample(el);
+        const next=rebaseDraft(lastCommitted,value,queue??[],live);
+        lastCommitted=value;
+        el.value=next.value;
+        el.setSelectionRange(next.start,next.end,live.direction);
+        previous=sample(el);
+      }
+      paint?.();
+      return;
+    }
     binding++;
     invalidateDraft(el);
     if(pendingDraftFlushes.get(draftKey)===flush){
@@ -237,5 +257,7 @@ export function wireImeDraftInput(
     queue=previous=origin=groups=undefined;
     composing=false;
     el.value=lastCommitted=value;
+    paint?.();
   };
+  return reset;
 }

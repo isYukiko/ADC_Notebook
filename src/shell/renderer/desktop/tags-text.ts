@@ -1,5 +1,7 @@
 import type {ViewBlock} from './contracts.js';
 import {focusHeading, focusResult, runAction} from './core-commands.js';
+import {refreshFormat} from './core-formats.js';
+import {patchField} from './render-field.js';
 import {commitDraft, wireImeDraftInput} from './core-drafts.js';
 import {formatsByField} from './core-formats.js';
 import {stored} from './core-preferences.js';
@@ -281,8 +283,11 @@ function wireParagraph(ta:HTMLTextAreaElement,owner:()=>string,block:string){
   });
 }
 
+function syncList(field:HTMLTextAreaElement){
+  field.classList.toggle('list-edit',/^\d{1,9}\. /m.test(field.value));
+}
 function wireOrderedList(field:HTMLTextAreaElement){
-  const refresh=()=>field.classList.toggle('list-edit',/^\d{1,9}\. /m.test(field.value));
+  const refresh=()=>syncList(field);
   refresh();field.addEventListener('input',refresh);
   field.addEventListener('keydown',event=>{
     if(event.isComposing||event.defaultPrevented||event.shiftKey||event.ctrlKey||event.altKey||
@@ -333,7 +338,7 @@ export function mountParagraph(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,
   align(blk);
   ta.placeholder = blk.kind === 'conclusion' ? 'Enter a conclusion...' : 'Enter text, e.g. Gain $A_0$...';
   if(blk.formatRuns)formatsByField.set(ta,blk.formatRuns);
-  wireImeDraftInput(
+  const reset=wireImeDraftInput(
     ta,
     `blk:${blk.id}`,
     blk.text,
@@ -351,6 +356,12 @@ export function mountParagraph(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,
       }
     },
   );
+  patchField.set(ta,(state,next)=>{
+    reset(next.text,undefined,()=>{
+      syncList(ta);
+      refreshFormat.get(ta)!(state);
+    });
+  });
   draftFocus(ta,owner,blk.id);
   if(blk.kind==='paragraph')wireParagraph(ta,owner,blk.id);
   else wireSlash(ta,owner,blk.id);

@@ -9,6 +9,7 @@ import {cancelJump} from './interaction-navigation.js';
 import {editorPoint} from './interaction-point.js';
 import {focusInsertion, restorePoint} from './interaction-restore.js';
 import {paintClipboard, selectCard, syncOutlineSelection} from './interaction-selection.js';
+import {patchLocalField} from './render-field.js';
 import {tableSpace} from './render-layout.js';
 import {formulaBlocks, formulaHtml, mathMeasure, mathSizes, nearbyMath} from './render-math.js';
 import {refreshEquationViews} from './render-refresh.js';
@@ -66,6 +67,15 @@ import {renderTools} from './ui-tools.js';
 let lastOfflineMarkup='';
 
 export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delta?:CellDelta,insertionFocus?:InsertionFocus): void {
+  if(!insertionFocus&&!wheelPreview&&patchLocalField(state,publish)){
+    hideContextMenu();
+    clearTimeout(countTimer);
+    updateCount(true);
+    updateChromeFromState(state);
+    if(!findPanel.hidden)scan(false);
+    if(spread)layoutPages();
+    return;
+  }
   // Only a verified single-table history transaction may skip document layout.
   if(delta&&sessionState.sameView(state)&&TableEditing.selection()?.id===delta.block){
     const node=docView?.querySelector<HTMLElement>('[data-block="'+CSS.escape(delta.block)+'"]');
@@ -75,7 +85,7 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
       hideContextMenu();
       publish();
       updateChromeFromState(state);
-      if(delta.checkResults)updateCount();
+      if(delta.checkResults)updateCount(true);
       if(!findPanel.hidden)scan(false);
       if(spread)layoutPages();
       return;

@@ -6,7 +6,7 @@ export const win = window as WindowWithNotebook;
 
 const maybeApi = win.adcNotebook;
 
-export const api: RendererApi = maybeApi!;
+export const api: RendererApi = {...maybeApi!};
 
 export const t = UiI18n.t;
 

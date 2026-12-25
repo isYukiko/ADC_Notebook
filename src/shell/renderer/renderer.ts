@@ -1,4 +1,5 @@
 /// <reference lib="dom.iterable" />
+import {bindViewChanges} from './desktop/core-changes.js';
 import {bindCoreDrafts} from './desktop/core-draft-queue.js';
 import {bindCoreHistory, bindHistoryButtons} from './desktop/core-history.js';
 import {editorStore} from './desktop/editor-store.js';
@@ -38,6 +39,7 @@ import {bindUiWorkspace} from './desktop/ui-workspace.js';
 
 // Preserve event registration order. Keyboard dispatch and modal focus both use capture.
 if('adcNotebook' in window){
+  bindViewChanges();
   editorStore.attach(renderDocument);
   bindSelectionView(renderProperties);
   initializeLocale();

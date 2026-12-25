@@ -4,8 +4,8 @@ import type {DesktopBlockView,DesktopSectionView} from './desktop-session';
 import {readRecord} from './ic-records';
 import {renderRichTextReadOnly} from '../editor';
 import {mathWrap,render,serialize,type InlineNode as MathInlineNode} from '../math';
-import {calculate} from '../tables/engineering';
-import {renderCellMath,renderTableForPrint} from '../tables';
+import {calculate,calculateCellEdit} from '../tables/engineering';
+import {cellText,renderCellMath,renderTableForPrint} from '../tables';
 import {buildOutlineItems} from '../outline';
 import {computeDocumentCaptions} from '../media';
 
@@ -52,6 +52,37 @@ export class EditorProjection {
   primeMath(block:MathBlock){
     this.renderedBlocks.set(block,this.renderMathHtml(block.tex,block.tags.wrapEquation));
   }
+  cachedTable(block:TableBlock):DesktopBlockView|undefined{
+    return this.stable.get(block)?.view;
+  }
+  // Only the single-cell editTableCells path supplies this hint. An edit can
+  // also clear the original lengths on a merged cell's span.
+  primeCell(previous:TableBlock,next:TableBlock,row:number,col:number){
+    const prior=this.cachedTable(previous);
+    if(!prior?.rows||!prior.cellMath||this.stable.has(next)||previous.id!==next.id||
+      previous.rows.length!==next.rows.length||previous.headers.length!==next.headers.length||
+      previous.cellStyles!==next.cellStyles||previous.tags!==next.tags)return;
+    const text=cellText(next,row,col);
+    if(text===undefined||col>=next.headers.length)return;
+    let rows=prior.rows;
+    if(row!==-1){
+      const updated=rows.slice(),cells=rows[row]!.slice();
+      cells[col]={id:next.rows[row]![col]!.id,text};
+      updated[row]=cells;
+      rows=updated;
+    }
+    const key=row+':'+col,html=renderCellMath(text,true);
+    let cellMath=prior.cellMath;
+    if(html!==cellMath[key]){
+      const previews={...cellMath};
+      if(html)previews[key]=html;
+      else delete previews[key];
+      cellMath=previews;
+    }
+    const computed=calculateCellEdit(previous,next,key,text);
+    const view={...prior,headers:next.headers,rows,spans:next.spans,cellMath,computed};
+    this.stable.set(next,{view,token:++this.nextViewToken});
+  }
   // Blocks are immutable. Reference numbering is document-dependent and must
   // be resolved again on reorder, even when the referencing text is unchanged.
   private renderedCells(table:TableBlock){
@@ -83,6 +114,13 @@ export class EditorProjection {
   draft(doc:Document,project:Project,block:Block){
     const numbered=usesCaptions(block);
     return this.view(block,project,numbered?this.captions(doc):emptyCaptions,false);
+  }
+  // Text-only edits preserve the document's caption order and numbering flags.
+  projectChangedBlock(previous:Document,current:Document,project:Project,block:Block,windowed:boolean,
+    tokens:Record<string,number>):DesktopBlockView{
+    const captions=this.captions(previous);
+    this.numbering.set(current,captions);
+    return this.view(block,project,captions,windowed,tokens);
   }
   sections(doc:Document,project:Project,windowed:boolean,tokens?:Record<string,number>):DesktopSectionView[]{
     const captions=this.captions(doc);

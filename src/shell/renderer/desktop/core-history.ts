@@ -65,6 +65,8 @@ export async function applyHistory(direction:EditorCommands.Direction,expected?:
     let settle:ReturnType<typeof prepareHistoryView>;
     // Capture live geometry only after the reply has passed the ownership check.
     function prepare(){
+      const live=document.activeElement;
+      if(live instanceof HTMLElement&&live.dataset.draftKey&&pendingDraftFlushes.has(live.dataset.draftKey))return;
       const entry=key?viewHistory.get(key):undefined;
       if(direction==='undo'){
         settle=prepareHistoryView(entry?.after,entry?.before);

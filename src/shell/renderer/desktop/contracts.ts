@@ -15,6 +15,7 @@ export type ViewBlock=DesktopViewStateLike['sections'][number]['blocks'][number]
 export type ArchiveAction=import('../../archive-service').ArchiveAction;
 
 export interface RendererApi {
+  changes?:Record<string,(base:import('../../view-change').Base,...args:unknown[])=>Promise<DesktopCommandResultLike|import('../../view-change').Change|null>>;
   archive(action:ArchiveAction,id:string):Promise<import('../../archive-service').ArchiveResult|null>;
   ic(command:import('../../ic-records').IcCommand):Promise<DesktopCommandResultLike>;
   previewScript(id:string,index:number,diff:boolean):Promise<string>;
@@ -70,7 +71,7 @@ export interface RendererApi {
   insertConclusion: (sectionId: string, text: string, index?: number) => Promise<DesktopCommandResultLike>;
   insertMathBlock: (sectionId: string, tex: string, index?: number,numbered?:boolean,wrapEquation?:boolean) => Promise<DesktopCommandResultLike>;
   commitDraft:(doc:string,revision:number,section:string,id:string,field:'body'|'conclusion',value:string,group?:string)=>
-    Promise<DesktopCommandResultLike|{ok:true;block:ViewBlock;revision:number;updatedAt:string;projectRevision:number;projectUpdatedAt:string;historyCursor?:DesktopViewStateLike['historyCursor'];statusBar:DesktopViewStateLike['statusBar']}>;
+    Promise<DesktopCommandResultLike|{ok:true;block:ViewBlock;token?:number;revision:number;updatedAt:string;projectRevision:number;projectUpdatedAt:string;historyCursor?:DesktopViewStateLike['historyCursor'];statusBar:DesktopViewStateLike['statusBar']}>;
   closeDocument:(id:string)=>Promise<DesktopCommandResultLike|null>;
   idleSave:()=>Promise<DesktopCommandResultLike|null>;
   updateBlockInlineText: (

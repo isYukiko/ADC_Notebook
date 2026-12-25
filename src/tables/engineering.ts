@@ -123,11 +123,33 @@ export function validRule(rule:Rule){
     typeof rule.color==='string'&&/^#[a-f\d]{6}$/i.test(rule.color)&&
     [rule.a,rule.b].every(x=>typeof x==='string'&&x.length<=128);
 }
-const cache=new WeakMap<TableBlock,GridResult>();
+const cache=new WeakMap<TableBlock,{result:GridResult;hasFormulasOrRules:boolean}>();
+
+// Called only for a single text edit. Formulas and conditional rules can read
+// ranges anywhere in the grid, including cells that were previously blank.
+export function calculateCellEdit(previous:TableBlock,next:TableBlock,key:string,text:string):GridResult{
+  const prior=cache.get(previous);
+  if(!prior||previous.cellStyles!==next.cellStyles||text.startsWith('=')||prior.result.display[key])
+    return calculate(next);
+  const old=prior.result.numbers[key],value=reading(text,!!next.cellStyles?.[key]?.engineering);
+  if(Object.is(old?.n,value?.n)&&old?.unit===value?.unit){
+    cache.set(next,prior);
+    return prior.result;
+  }
+  if(prior.hasFormulasOrRules)return calculate(next);
+  const numbers={...prior.result.numbers};
+  if(value)numbers[key]=value;
+  else delete numbers[key];
+  const result={...prior.result,numbers};
+  cache.set(next,{result,hasFormulasOrRules:false});
+  return result;
+}
+
 export function calculate(table:TableBlock):GridResult{
-  const cached=cache.get(table);if(cached)return cached;
+  const cached=cache.get(table);if(cached)return cached.result;
   const out:GridResult={numbers:{},display:{},fills:{}};
   const {numbers,display,fills}=out;
+  let hasFormulasOrRules=false;
   const pending=new Set<string>(),done=new Set<string>();
   let budget=500000;
   const tick=()=>{if(--budget<0||pending.size>128)throw Error('#LIMIT!')};
@@ -148,6 +170,7 @@ export function calculate(table:TableBlock):GridResult{
         if(value)numbers[k]=value;
         return value;
       }
+      hasFormulasOrRules=true;
       const v=evaluate(text.slice(1),read,eng,tick);
       numbers[k]=v;display[k]=String(Number(v.n.toPrecision(12)))+(v.unit?' '+v.unit:'');
       return v;
@@ -162,6 +185,7 @@ export function calculate(table:TableBlock):GridResult{
   const extrema=new Map<string,number>();
   for(const [key,s] of Object.entries(table.cellStyles??{})){
     const v=numbers[key],rule=s.rule;
+    if(rule)hasFormulasOrRules=true;
     if(!rule||!v||!validRule(rule))continue;
     const {op,a,b}=rule;
     const threshold=(t:string)=>{
@@ -193,5 +217,5 @@ export function calculate(table:TableBlock):GridResult{
       if(match)fills[key]=rule.color;
     }catch{/* An unavailable or incompatible threshold leaves the original fill. */}
   }
-  cache.set(table,out);return out;
+  cache.set(table,{result:out,hasFormulasOrRules});return out;
 }

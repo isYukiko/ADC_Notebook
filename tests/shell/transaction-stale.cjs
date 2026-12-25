@@ -102,6 +102,45 @@ const {_electron}=require('playwright');
     assert.equal(latest.sections[0].blocks[1].text,'xyz123');
     assert.deepEqual(errors,[]);
     console.log('PASS pending draft preserves later input and caret');
+    // Hold a real incremental reply while the same field receives another
+    // input. The later keystroke must not bring back the undone prefix.
+    async function delayUndo(){
+      await win.evaluate(({webContents})=>{
+        webContents.ipc.handleOnce('adc:undo',(_event,{deltaBase},...args)=>
+          webContents.executeJavaScript(`(async()=>{
+            const reply=await window.adcNotebook.changes.undo(...${JSON.stringify([deltaBase,...args])});
+            if(!reply.patch)throw Error('Expected incremental history');
+            return new Promise(resolve=>{window.releaseUndo=()=>resolve(reply)});
+          })()`));
+      });
+      await press('Control+z');
+      await page.waitForFunction(()=>!!window.releaseUndo);
+    }
+    const release=()=>page.evaluate(()=>{window.releaseUndo();delete window.releaseUndo});
+    const textIs=value=>page.waitForFunction(value=>
+      document.querySelectorAll('#doc-view .paragraph textarea')[1].value===value,value);
+    await press('Home');
+    await page.keyboard.insertText('B');
+    assert.ok(await page.evaluate(()=>window.__adcnFlushDrafts()));
+    await press('End');
+    await delayUndo();
+    await page.keyboard.insertText('C');
+    await release();
+    await textIs('xyz123C');
+    assert.ok(await page.evaluate(()=>window.__adcnFlushDrafts()));
+    assert.deepEqual(await inserted.evaluate(n=>[n===document.activeElement,n.selectionStart,n.selectionEnd]),[true,7,7]);
+    assert.equal(await page.evaluate(async()=>(await window.adcNotebook.getState()).sections[0].blocks[1].text),'xyz123C');
+    await delayUndo();
+    await inserted.dispatchEvent('compositionstart');
+    await release();
+    await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))));
+    assert.equal(await inserted.inputValue(),'xyz123C');
+    await inserted.dispatchEvent('compositionend');
+    await textIs('xyz123');
+    assert.ok(await page.evaluate(()=>window.__adcnFlushDrafts()));
+    assert.equal(await page.evaluate(async()=>(await window.adcNotebook.getState()).sections[0].blocks[1].text),'xyz123');
+    assert.deepEqual(errors,[]);
+    console.log('PASS delayed incremental undo with subsequent input and cancelled composition');
   }finally{
     await app.close();
     fs.rmSync(dir,{recursive:true,force:true});

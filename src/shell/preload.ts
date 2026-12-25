@@ -16,7 +16,32 @@ const shellBridge: AdcShellBridge = {
   ping: () => 'pong',
 };
 
+// A fixed set of existing channels supports compact replies. There is no
+// arbitrary IPC dispatch from the page.
+const changes=Object.fromEntries([
+  'undo',
+  'redo',
+  'edit',
+  'updateTableCellText',
+  'updateSectionTitle',
+  'insertParagraph',
+  'insertSection',
+  'insertMathBlock',
+  'insertConclusion',
+  'editMathBlock',
+  'pasteExcelTable',
+  'insertImage',
+  'pasteImage',
+  'ic',
+  'insertInlineMathInHost',
+  'insertInlineMathAtSerializedOffset',
+  'insertInlineMathInTitle',
+  'reeditInlineMath',
+  'addGroup'
+].map(name=>[name,(base:import('./view-change').Base,...args:unknown[])=>
+  ipcRenderer.invoke('adc:'+name,{deltaBase:base},...args)]));
 const notebookBridge = {
+  changes,
   search:(q:string)=>ipcRenderer.invoke('adc:search',q),
   saveTemplate:(name:string)=>ipcRenderer.invoke('adc:saveTemplate',name),
   listTemplates:()=>ipcRenderer.invoke('adc:listTemplates'),

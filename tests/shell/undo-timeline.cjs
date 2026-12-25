@@ -55,7 +55,10 @@ const {_electron}=require('playwright');
     await page.keyboard.type('C');
     await press('Control+a');await press('Control+b');await formatted(true);
     await press('End');await page.keyboard.type('DEF');
+    const liveEditor=await inserted.elementHandle();
     await press('Control+z');await waitText('ABC');
+    assert.ok(await liveEditor.evaluate(e=>e.isConnected&&e===document.activeElement));
+    await liveEditor.dispose();
     assert.deepEqual(await caret(),[3,3]);
     await formatted(true);
     await page.click('#btn-undo');await formatted(false);
@@ -214,6 +217,25 @@ const {_electron}=require('playwright');
     await check(dest,true);
     assert.deepEqual((await state()).dirtyDocuments,[]);
     console.log('PASS paired cut save confirmation, cancel, reopen, undo from target and redo from source');
+
+    await page.evaluate(async()=>{
+      const api=window.adcNotebook;
+      await api.createDocument('Code changes');
+      const h=await api.insertSection({parentSectionId:null,level:1,titleText:'Code'});
+      await api.edit({action:'code',section:h.state.sections[0].id,language:'python',code:'a=1'});
+      await window.__adcnRenderFromMain();
+    });
+    if(await page.locator('#adcn[data-browse]').count())await page.click('#btn-browse');
+    const language=page.locator('.code select[aria-label="Code language"]');
+    await language.evaluate(s=>{s.value='matlab';s.dispatchEvent(new Event('change',{bubbles:true}))});
+    const checkLanguage=value=>page.waitForFunction(value=>{
+      const s=document.querySelector('.code select[aria-label="Code language"]');
+      return s?.value===value&&s.selectedOptions[0]?.textContent===document.querySelector('.code-language')?.textContent;
+    },value);
+    await checkLanguage('matlab');
+    await page.click('#btn-undo');await checkLanguage('python');
+    await page.click('#btn-redo');await checkLanguage('matlab');
+    console.log('PASS retained text editor and code language label through undo and redo');
     assert.deepEqual(errors,[]);
   }finally{
     await app.close();
