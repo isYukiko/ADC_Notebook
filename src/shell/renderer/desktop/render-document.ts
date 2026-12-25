@@ -150,6 +150,7 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
 
   const firstLoad=!sessionState.currentState;
   const home=state.layout.activeView==='home'||!state.activeDocumentId;
+  const openingDocument=!home&&!!docView&&!sameDoc;
   if(home){
     unlockedDocs.clear();
     sessionState.setBrowseMode(true);
@@ -272,6 +273,9 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
       if(!docView.querySelector(':scope > .end'))button(docView,icon('Plus')+t('Add content'),appendText,'dim end');
       if(structureChanged||renderStateFlags.lastFilter||folded.size||tagFilter.size)applyFold();
       updateCount(true);
+      // Measure the new document with its final browse styles and field locks.
+      // Applying them later forces another layout when restoring the scroll position.
+      if(openingDocument)syncBrowseMode();
       if(!retain||spread||viewZoom<100||layoutFrame||zoomChanged)layoutPages();
       if(state.activeDocumentId&&!openedThisSession.has(state.activeDocumentId)){
         openedThisSession.add(state.activeDocumentId);
@@ -283,7 +287,7 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
       else el('properties').textContent=t('Select a section or block.');
   }
   paintClipboard();
-  syncBrowseMode(retain?mounted:undefined);
+  if(!openingDocument)syncBrowseMode(retain?mounted:undefined);
   updateChromeFromState(state);
   if(sameDoc){
     pane.scrollTop=scrollTop;
