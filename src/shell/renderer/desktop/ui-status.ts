@@ -200,9 +200,16 @@ export function bindErrorNotice(){
   });
 }
 
-export const documentMode=document.createElement('span');
+function createModeIndicator(){
+  const badge=document.createElement('span');
+  badge.className='editor-mode';
+  badge.hidden=true;
+  badge.setAttribute('role','status');
+  return badge;
+}
 
-export const extensionMode=documentMode.cloneNode() as HTMLElement;
+export const documentMode=createModeIndicator();
+export const extensionMode=createModeIndicator();
 
 const tableDimensions=document.createElement('span');
 
@@ -225,9 +232,6 @@ export function updateTableDimensions(){
 }
 
 export function attachStatusIndicators(){
-  documentMode.className='editor-mode';
-  documentMode.hidden=true;
-  documentMode.setAttribute('role','status');
   statusBarEl?.before(documentMode);
   tableDimensions.id='table-dimensions';
   tableDimensions.hidden=true;
