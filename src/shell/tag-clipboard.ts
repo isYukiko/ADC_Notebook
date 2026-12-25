@@ -146,7 +146,7 @@ export function reshapeText(doc:Document,ids:string[],action:'mergeText'|'splitT
   return change.finish(randomUUID() as TransactionRecord['id'],merge?'Merge Text Tags':'Split by Paragraph');
 }
 
-export function pasteTags(project:Project,target:Document,clip:TagClip,at?:string,after?:string|null,drop?:{index:number}|{heading:true}){
+export function pasteTags(project:Project,target:Document,clip:TagClip,at?:string,after?:string|null,drop?:{index:number;front?:boolean}|{heading:true}){
   const {source,cut,entries}=clip;
   const same=source.id===target.id&&source.projectId===project.id;
   if(cut&&source.projectId!==project.id)throw Error('Cut and paste within the same project. The original tags are unchanged.');
@@ -176,7 +176,7 @@ export function pasteTags(project:Project,target:Document,clip:TagClip,at?:strin
   while(anchor&&anchor.level+maxDepth-1>4)anchor=change.doc.sections[anchor.parentSectionId!];
   const parent=anchor?.parentSectionId??null;
   const siblings=parent?change.doc.sections[parent]!.childSectionIds:change.doc.rootSectionIds;
-  let next=anchor?siblings.indexOf(anchor.id)+1:siblings.length;
+  let next=drop&&'index' in drop&&drop.front?0:anchor?siblings.indexOf(anchor.id)+1:siblings.length;
   let dest=root?.id,position=after===null ? 0 :
     after ? root!.blockIds.indexOf(after as BlockId)+1 : root?.blockIds.length??0;
   if (drop && 'index' in drop) position=drop.index;
@@ -219,12 +219,16 @@ export function pasteTags(project:Project,target:Document,clip:TagClip,at?:strin
 /** A drag uses a private selection, leaving any existing clipboard intact. */
 export function dragBlocks(project:Project, doc:Document, ids:string[], section:string, index:number, copy:boolean) {
   const target=doc.sections[section as SectionId];
-  if (!target || !Number.isInteger(index) || index<0 || index>target.blockIds.length)
+  const first=doc.rootSectionIds[0];
+  const front=!target&&section==='intro-'+doc.id&&(!first||!doc.sections[first]?.preamble);
+  if ((!target&&!front)||!Number.isInteger(index)||index<0||index>(target?.blockIds.length??0))
     throw Error('Drop on a valid section.');
   const clip=collectTags(doc,ids,!copy);
   const selected=new Set(ids);
   if (clip.entries.some(e=>!e.block))
     throw Error('Select only content blocks.');
+  // Create a missing preamble in the same transaction as the move or copy.
+  if(!target)return pasteTags(project,doc,clip,undefined,undefined,{index,front:true});
   // The pointer describes a gap in the original list, before removal.
   if (!copy) {
     const kept=target.blockIds.filter(id=>!selected.has(id));

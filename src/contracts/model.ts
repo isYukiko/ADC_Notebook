@@ -59,8 +59,13 @@ export interface BaseBlock {
   readonly updatedAt: IsoTimestamp;
 }
 
+export function paragraphAlignment(block:ParagraphBlock){
+  return block.alignment==='right'?'right':block.alignment==='center'||block.centered?'center':undefined;
+}
+
 export interface ParagraphBlock extends BaseBlock {
-  readonly centered?: boolean;
+  readonly alignment?: 'center' | 'right';
+  readonly centered?: boolean; // Legacy paragraph format.
   readonly kind: 'paragraph';
   readonly nodes: readonly InlineNode[];
 }

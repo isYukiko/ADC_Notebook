@@ -1,3 +1,4 @@
+import {paragraphAlignment} from '../contracts/model';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
@@ -659,7 +660,8 @@ export function writeWord(
           const lines = splitParagraphLines(b.nodes);
           const hasOrdered = lines.some((l) => l[0]?.kind === 'text' && /^\d{1,9}\. /.test(l[0].text));
           const hasBullet = lines.some((l) => l[0]?.kind === 'text' && /^• /.test(l[0].text));
-          if (!b.centered && (hasOrdered || hasBullet)) {
+          const alignment=paragraphAlignment(b);
+          if (!alignment && (hasOrdered || hasBullet)) {
             let activeOrderedId: number | null = null;
             for (const line of lines) {
               const firstText = line[0]?.kind === 'text' ? line[0].text : '';
@@ -693,7 +695,7 @@ export function writeWord(
               }
             }
           } else {
-            const pPr = b.centered ? '<w:jc w:val="center"/>' : '';
+            const pPr = alignment ? '<w:jc w:val="'+alignment+'"/>' : '';
             bodyParts.push(tagParagraphs(lines, pPr, line => inlineNodesToXml(line, captions, {color:'000000'})));
           }
           break;

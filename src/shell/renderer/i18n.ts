@@ -517,7 +517,7 @@ namespace UiI18n {
     // Nav & format bar
     setTitle('new-tab', t('New Document Options'), true);
     setTitle('text-size', t('Font Size'), true);
-    setTitle('center-text', t('Center Text'), true);
+    setTitle('center-text', t('Text Alignment'), true);
     const fmtTitles: Record<string, string> = {
       bold: 'Bold (Ctrl+B)',
       italic: 'Italic (Ctrl+I)',

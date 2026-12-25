@@ -372,6 +372,27 @@ test('replace spans styles and groups title, code and table changes as one undo'
   assert.deepEqual(s.undo().state.sections[0]!.blocks,blocks);
 });
 
+test('right aligned Text survives undo, redo, save and export',async t=>{
+  const {s,dir,section,doc}=await setup(t);
+  const block=s.insertParagraph(section,'Aligned').state.sections[0]!.blocks[0]!.id;
+  const align=(alignment:'left'|'center'|'right')=>s.edit({action:'alignText',section,block,alignment});
+  assert.ok((await align('center')).ok);
+  assert.ok((await align('right')).ok);
+  assert.equal(s.undo().state.sections[0]!.blocks[0]!.alignment,'center');
+  assert.equal(s.redo().state.sections[0]!.blocks[0]!.alignment,'right');
+  assert.ok((await s.saveNow()).ok);
+  await s.reopenLibrary();
+  assert.equal(s.openDocument(doc).state.sections[0]!.blocks[0]!.alignment,'right');
+  const {document,project}=s.getActiveDocumentAndProject()!;
+  assert.match(renderDocumentForPrint(document,project).html,/text-indent:0;text-align:right/);
+  const word=path.join(dir,'right.docx'),md=path.join(dir,'right.md');
+  writeWord(document,project,word,()=>null);
+  assert.match((await wordParts(word)).get('word/document.xml')!.toString(),/<w:jc w:val="right"/);
+  writeMarkdown(document,project,md,()=>null);
+  const imported=await s.importMarkdown(md);
+  assert.equal(imported.state.sections.flatMap(sec=>sec.blocks)[0]!.alignment,'right');
+});
+
 test('centered Text keeps alignment, line breaks and math through undo, redo, save and Markdown round trip',async t=>{
   const {s,dir,section,doc}=await setup(t);
   const source='Gain $x$\nPhase <br> & noise';

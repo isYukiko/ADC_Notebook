@@ -107,6 +107,7 @@ namespace EditorInput {
 
   type Options={
     panel:HTMLDialogElement;
+    overlayKey:(event:KeyboardEvent)=>boolean;
     bindings:()=>ReadonlyMap<string,string>;
     commands:()=>readonly string[];
     paste:()=>void;
@@ -151,6 +152,10 @@ namespace EditorInput {
       }
       if(event.key==='Enter'&&!event.repeat)enterTarget=undefined;
       if(event.key!=='Enter'||event.repeat||event.isComposing||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)resetEnter();
+      // Floating controls own physical keys before remapping or cell capture.
+      if(options.overlayKey(event)){
+        resetEnter();consume(event);return;
+      }
       route(event);
     },true);
     // Translate only changed bindings before table capture and focused controls run.

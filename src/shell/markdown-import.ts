@@ -214,10 +214,10 @@ export function readMarkdown(file:string,project:Project,filesDir:string){
       add({...base(),kind:'paragraph',nodes:[{kind:'text',text:raw}]});continue;
     }
     // Match our exported text wrapper only after handling aligned images.
-    const centered=line.match(/^<p align="center">(.*)<\/p>$/);
-    if(centered){
+    const aligned=line.match(/^<p align="(center|right)">(.*)<\/p>$/);
+    if(aligned){
       flush();
-      add({...base(),kind:'paragraph',centered:true,nodes:inline(centered[1]!.replace(/<br\s*\/?>/gi,'\n'),'body')});
+      add({...base(),kind:'paragraph',alignment:aligned[1] as "right"|"center",nodes:inline(aligned[2]!.replace(/<br\s*\/?>/gi,'\n'),'body')});
       continue;
     }
     paragraph.push(raw.trimEnd());

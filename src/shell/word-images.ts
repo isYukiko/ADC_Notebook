@@ -4,12 +4,34 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
-import {all,child,xml,type Xml} from './word-package';
+import {all,child,xml,readOfficeParts,type Xml} from './word-package';
 
 const MAX_IMAGE_BYTES=32*1024*1024;
 
 function nativePhoto(data:Buffer){
   return data.subarray(0,8).toString('hex')==='89504e470d0a1a0a'||data.subarray(0,3).toString('hex')==='ffd8ff';
+}
+
+// Office can wrap a downsampled bitmap in SVG. Only take the embedded
+// original for a single unmodified picture, never a crop or a composite.
+export async function officePicture(bytes:Buffer){
+  if(bytes.length<4||bytes.length>MAX_IMAGE_BYTES||bytes.readUInt32LE(0)!==0x04034b50)return;
+  const parts=await readOfficeParts(bytes,/^clipboard\/(?:drawings\/drawing\d+\.xml|media\/[^/]+)$/i);
+  const drawings=[...parts.keys()].filter(k=>k.startsWith('clipboard/drawings/'));
+  const media=[...parts.keys()].filter(k=>k.startsWith('clipboard/media/'));
+  if(drawings.length!==1||media.length!==1)return;
+  const data=parts.get(media[0]!)!;
+  if(!nativePhoto(data))return;
+  const root=xml(parts.get(drawings[0]!));
+  const pictures=all(root,'a:pic');
+  if(pictures.length!==1||all(root,'a:blip').length!==1)return;
+  const pic=pictures[0]!;
+  if(all(pic,'a:prstGeom')[0]?.attr.prst!=='rect')return;
+  if(['a:sp','a:grpSp','a:cxnSp','a:custGeom','a:tile','a:effectLst','a:ln','asvg:svgBlip'].some(tag=>all(root,tag).length))return;
+  if(all(root,'a:xfrm').some(n=>n.attr.rot||n.attr.flipH||n.attr.flipV))return;
+  if(['a:srcRect','a:fillRect'].some(tag=>all(pic,tag).some(n=>Object.values(n.attr).some(v=>Number(v)!==0))))return;
+  if(all(pic,'a:blip')[0]!.children.some(n=>n.tag!=='a:extLst'))return;
+  return {format:data[0]===137?'png' as const:'jpg' as const,data};
 }
 
 function isGzip(data:Buffer){
@@ -112,7 +134,19 @@ export async function emfPreview(bytes:Buffer){
   if(png)remember(bytes,png);
   return png;
 }
-export async function visioDrawing(){
+export function writeVector(format:'svg'|'emf',original:Buffer,png:Buffer){
+  if(original.length>MAX_IMAGE_BYTES||png.length>2*MAX_IMAGE_BYTES)return Promise.resolve(false);
+  return new Promise<boolean>(resolve=>{
+    const child=spawn(path.join(__dirname,'visio-reader.exe'),[format],{windowsHide:true,timeout:10000,stdio:['pipe','ignore','ignore']});
+    child.on('error',()=>resolve(false));
+    child.on('close',code=>resolve(code===0));
+    child.stdin.on('error',()=>resolve(false));
+    const lengths=Buffer.alloc(8);
+    lengths.writeUInt32LE(original.length);lengths.writeUInt32LE(png.length,4);
+    child.stdin.write(lengths);child.stdin.write(original);child.stdin.end(png);
+  });
+}
+export async function clipboardDrawing(){
   const helper=path.join(__dirname,'visio-reader.exe');
   const result=await new Promise<Buffer|undefined>(resolve=>{
     execFile(helper,[],{windowsHide:true,timeout:10000,maxBuffer:2*MAX_IMAGE_BYTES+4,encoding:'buffer'},

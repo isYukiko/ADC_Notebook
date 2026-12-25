@@ -31,6 +31,10 @@ body{margin:0;background:#f5f7fa}body #adcn{border:0;border-radius:0;height:100d
 #adcn aside.right{border:0;border-left:1px solid var(--line);width:23%;min-width:212px;padding:15px}
 #adcn .tit{display:flex;align-items:center;justify-content:space-between;font-size:14px;font-weight:650;margin-bottom:13px}
 #adcn .tit button{padding:4px}
+#adcn #pane-left:not([hidden]){display:flex;flex-direction:column;overflow:hidden;padding:0}
+#adcn #pane-left>.tit{flex:none;margin:0;padding:15px 11px 13px}
+#adcn #sidebar-scroll{flex:1;min-height:0;overflow:auto;padding:0 11px 15px}
+@container(max-width:710px){#adcn #pane-left:not([hidden]){max-height:40dvh}#adcn #sidebar-scroll{flex:auto}}
 #adcn .sep{border-top:1px solid var(--line);margin:18px 0}
 #adcn #home-view:has(#new-doc-menu)>div>.row{flex-wrap:wrap;row-gap:8px}
 #adcn #create-doc{width:min(530px,94%)}
@@ -273,6 +277,7 @@ body{margin:0;background:#f5f7fa}body #adcn{border:0;border-radius:0;height:100d
 #adcn .adcn-block-item{position:relative;line-height:1.85;font-size:15px;--block-gap:9px;margin:var(--block-gap) 0;min-height:29px}
 #adcn .adcn-block-item.conclusion{border-left:3px solid #b14886;padding:9px 12px;background:#fbf6fb;border-radius:4px}
 #adcn .adcn-block-item.conclusion:before{content:"Conclusion";display:block;font-size:12px;color:#a33e79;font-weight:600}
+#adcn input.adcn-title-input{scroll-margin-block:16px}
 #adcn input.adcn-title-input,#adcn textarea.adcn-textarea{padding:0 3px;border:none;background:#f3f8ff;outline:1px solid #bad5ff;font:inherit;line-height:inherit}
 #adcn textarea.adcn-textarea{field-sizing:content;resize:none;min-height:29px;position:absolute;pointer-events:none;opacity:0;height:1px;overflow:hidden}
 #adcn textarea.adcn-textarea:focus{position:relative;pointer-events:auto;opacity:1;height:auto;overflow:auto}
@@ -293,9 +298,7 @@ body{margin:0;background:#f5f7fa}body #adcn{border:0;border-radius:0;height:100d
   content-visibility:auto;contain-intrinsic-block-size:auto 28px
 }
 #adcn #pane-center:has(>#doc-view.large-doc:not(.spread)){overflow-anchor:auto}
-#adcn #doc-view.large-doc:not(.spread) .table .cell-preview:has(.katex){
-  content-visibility:auto;contain-intrinsic-size:auto 85px auto 28px
-}
+/* Keep table math at its measured height. Estimated cells shift rows after insert and undo. */
 #adcn .adcn-block-item.math{text-align:center}
 #adcn .adcn-block-item.math.windowed-math{contain:layout style;padding-block:9px}
 #adcn label.equation-number-option{display:flex;align-items:center;gap:8px;cursor:pointer}
@@ -351,6 +354,9 @@ body{margin:0;background:#f5f7fa}body #adcn{border:0;border-radius:0;height:100d
 #adcn .context button:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
 #adcn .context button.danger{color:#be3544}
 #adcn .context button.danger:hover{background:#fff1f3;color:#ab2134}
+#adcn dialog .actions button.danger{color:#b42336;background:#fff1f3;border:1px solid #f5b9c1;box-shadow:none}
+#adcn dialog .actions button.danger:hover{color:#981a2b;background:#ffe1e6;border-color:#eb94a1}
+#adcn dialog .actions button.danger:active{background:#ffd0d8}
 #adcn .context button:disabled{opacity:.45;cursor:default;color:var(--sub);background:transparent}
 #adcn #properties label{display:block;margin:13px 0;font-size:13px}
 #adcn #properties :is(input:not([type=checkbox]),select){margin-top:5px}
@@ -457,6 +463,10 @@ body.sheet-dragging #adcn *{user-select:none}
 #adcn .adcn-block-item.math{--accent:var(--tool-tag-math,#7853c7)}
 #adcn .adcn-block-item.paragraph{--accent:var(--tool-tag-paragraph,#537091)}
 #adcn .adcn-block-item.picked{outline:2px solid #79aaf5;outline-offset:1px;background:#eef6ff}
+#adcn:not([data-browse]):has(footer .editor-mode[data-mode="Selected"]:not([hidden])) .adcn-block-item.picked:is(.paragraph,.conclusion,.math,.image,.code) {
+  cursor:var(--hand-open);
+  & :is(.adcn-rich-preview,.image-slot,textarea){cursor:inherit}
+}
 #adcn .adcn-block-item.table.picked:not(.table-tag-picked){outline:none;background:transparent;box-shadow:none}
 /* Join the hit area without moving text or changing drop geometry. */
 #adcn .paragraph.picked + .paragraph.picked::before{
@@ -491,6 +501,7 @@ body.sheet-dragging #adcn *{user-select:none}
 #adcn .paint-tool path{stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;fill:none}
 #adcn .paint-tool rect{fill:var(--paint);stroke:#172e5133;stroke-width:.8}
 #adcn .paint-tool:is([data-format=background],[data-tool=fill])[aria-pressed=false] rect{stroke:var(--sub);stroke-width:1.2}
+#adcn :popover-open button[data-key-active]{outline:2px solid var(--blue);outline-offset:1px}
 #adcn .paint-tool[aria-pressed=mixed] rect{stroke:currentColor;stroke-width:2;stroke-dasharray:3 2}
 #adcn .context .insert-count{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 10px 8px;border-bottom:1px solid var(--line);margin-bottom:4px;color:var(--sub)}
 #adcn .context .insert-count input{width:78px;padding:4px 6px;font-size:13px}
@@ -602,7 +613,7 @@ body.sheet-dragging #adcn *{user-select:none}
 #adcn .table .size-frame[data-align=right] .size-corner{left:0;right:auto;cursor:nesw-resize}
 #adcn .media-align{display:flex;gap:4px;margin:6px 0}
 #adcn .media-align button{display:flex;justify-content:center;flex:1;padding:6px;border-radius:7px;color:var(--sub)}
-#adcn .media-align button[aria-pressed=true]{background:#deecff;color:#155bcc;box-shadow:inset 0 0 0 1px #9cbff9}
+#adcn .media-align button[data-align]{flex:none;width:32px;height:32px;align-items:center;color:var(--fg)}
 #adcn .size-controls .outline+.label{margin-top:14px}
 #adcn .image .size-frame.sized,#adcn .image .size-frame.sized img{max-width:none}
 #adcn .table .size-frame.sized{width:max-content}

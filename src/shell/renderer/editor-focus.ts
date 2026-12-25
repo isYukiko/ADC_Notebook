@@ -21,11 +21,18 @@ namespace EditorFocus {
   // A textarea with no separate preview (Code or an Extension field) must
   // not receive the caret on the first click. Keep keyboard focus and drag
   // selection native once the user is editing.
-  export function selectBeforeEdit(field:HTMLTextAreaElement,select:()=>void){
+  export function selectBeforeEdit(field:HTMLTextAreaElement,select?:()=>void){
     field.addEventListener('mousedown',event=>{
-      if(event.button!==0||event.detail>1||field===document.activeElement||field.readOnly)return;
+      if(event.button!==0)return;
+      // A modified Code click belongs to the Tag selection, even in browse mode.
+      if(!select&&(event.ctrlKey||event.shiftKey||event.metaKey)&&
+         (field.readOnly||field!==document.activeElement)){
+        event.preventDefault();
+        return;
+      }
+      if(event.detail>1||field===document.activeElement||field.readOnly)return;
       event.preventDefault();
-      select();
+      select?.();
     });
   }
 
@@ -38,17 +45,24 @@ namespace EditorFocus {
 
   export function create(panel:HTMLDialogElement,main:EditorCommands.Interaction,
       paint:(mode:EditorCommands.Mode,nested:boolean)=>void){
-    let session:Nested|undefined;
-    const nested=()=>panel.open&&session?.host.isConnected?session:undefined;
-    function current(){
-      const child=nested();
-      return child?{scope:'extension' as const,state:child.state}:
-        {scope:'document' as const,state:main};
+    // Equations share focus tracking but keep their own native dialog shortcuts.
+    type Session=Nested|{host:HTMLTextAreaElement;state:EditorCommands.SelectionMachine<HTMLElement>};
+    let session:Session|undefined;
+    const activeSession=()=>panel.open&&session?.host.isConnected?session:undefined;
+    function nested(){
+      const child=activeSession();
+      return child&&'dispatch' in child?child:undefined;
+    }
+    function attachEquation(input:HTMLTextAreaElement){
+      const state=new EditorCommands.SelectionMachine<HTMLElement>();
+      state.replace([input]);
+      attach({host:input,state});
+      if(document.activeElement===input)focusIn(input);
     }
     // Focus events are inputs to the machine. Neither keyboard dispatch nor
     // the status indicator needs to reconstruct a mode from DOM styling.
     function focusIn(field:HTMLElement){
-      const child=nested();
+      const child=activeSession();
       if(child){
         const tag=child.state.single;
         if(tag&&textEditor(field)&&(tag.contains(field)||field.id==='sim-name'))
@@ -66,11 +80,11 @@ namespace EditorFocus {
       pending=true;
       queueMicrotask(()=>{
         pending=false;
-        const {scope,state}=current();
-        paint(state.mode,scope==='extension');
+        const child=activeSession();
+        paint((child?.state??main).mode,!!child&&'dispatch' in child);
       });
     }
-    function attach(child:Nested){
+    function attach(child:Session){
       session=child;
       panel.addEventListener('close',()=>{
         if(session===child)session=undefined;
@@ -91,6 +105,6 @@ namespace EditorFocus {
       if(session&&selection&&!selection.isCollapsed)selection.removeAllRanges();
       requestModeUpdate();
     },true);
-    return {attach,nested,focusIn,requestModeUpdate};
+    return {attach,attachEquation,nested,focusIn,requestModeUpdate};
   }
 }

@@ -7,6 +7,7 @@ import * as zlib from 'node:zlib';
 import {DesktopSessionController} from '../../src/shell/desktop-session';
 import {texToOmml} from '../../src/print/tex-omml';
 import {writeWord} from '../../src/print/word';
+import {officePicture} from '../../src/shell/word-images';
 import {wordParts,xml,all,child} from '../../src/shell/word-package';
 
 const crc32=require('buffer-crc32') as {unsigned(data:Buffer):number};
@@ -50,6 +51,20 @@ function makeStoredZip(entries:Record<string,Buffer>):Buffer{
   eocd.writeUInt32LE(offset,16);
   return Buffer.concat([...locals,cd,eocd]);
 }
+
+test('Office clipboard preserves single image bytes and respects cropped or composite artwork',async()=>{
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+uoAAAAASUVORK5CYII=','base64');
+  const sample=(extra='',more='')=>officePicture(makeStoredZip({
+    'clipboard/drawings/drawing1.xml':Buffer.from(
+      '<a:graphic><a:pic><a:blip/><a:prstGeom prst="rect"/>'+extra+'</a:pic>'+more+'</a:graphic>'),
+    'clipboard/media/image1.png':png,
+  }));
+  assert.deepEqual(await sample(),{format:'png',data:png});
+  assert.equal(await sample('<a:srcRect l="50000"/>'),undefined);
+  assert.equal(await sample('<a:xfrm rot="5400000"/>'),undefined);
+  assert.equal(await sample('','<a:sp/>'),undefined);
+  assert.equal(await sample('','<a:pic/>'),undefined);
+});
 
 test('Word import preserves headings, formatting, Office math, merged cells and managed images on reopen',async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'adc-word-'));

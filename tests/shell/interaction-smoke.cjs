@@ -26,6 +26,104 @@ const create=async name=>{
  assert.equal((await state()).sections.length,0);
 };
 const verify=async()=>{await wait(450);const sec=(await state()).sections;assert.equal(sec.length,1);assert.equal(sec[0].number,'');assert.equal(sec[0].blocks.length,1);assert.equal(await p.locator('.adcn-outline-item').count(),0);assert.ok(await p.locator('.paragraph textarea').evaluate(n=>document.activeElement===n))};
+{
+ // An open palette must own native, remapped and destructive keys.
+ await p.evaluate(()=>localStorage.setItem('adc:shortcuts:v1',JSON.stringify({'Ctrl+Shift+X':'Ctrl+Alt+K'})));
+ await p.reload();
+ await wait(800);
+ await create('Keyboard overlay priority');
+await p.evaluate(async()=>{const a=window.adcNotebook,h=await a.insertSection({parentSectionId:null,level:1,titleText:'Test'});
+ const id=h.state.sections[0].id;
+ await a.insertParagraph(id,'Alignment');
+ await a.pasteExcelTable(id,'Name\tValue\nGain\t12');
+ await window.__adcnRenderFromMain()});
+ await wait(400);
+const ta=p.locator('.paragraph textarea').first(), cell=p.locator('.adcn-table [data-address="0:1"]').first();
+
+const key=async s=>{await p.keyboard.press(s);
+ await wait(250)};
+
+
+await cell.click();
+ await wait();
+const pick=p.locator('#paint-options'),selected=()=>p.locator('.cell-picked').evaluateAll(ns=>ns.map(n=>n.dataset.address));
+await key('Control+Alt+k');
+ const saved=(await state()).sections;
+await p.locator('#cell-bar [data-tool=fill]').click({button:'right'});
+ await wait();
+for(const k of ['Delete','Backspace','Control+Alt+k','Control+Shift+c','Control+z','ArrowLeft','ArrowDown','1'])await key(k);
+assert.ok(await pick.isVisible());
+ assert.deepEqual(await selected(),['0:1']);
+ assert.deepEqual((await state()).sections,saved);
+await key('Escape');
+ assert.ok(!await pick.isVisible());
+ assert.deepEqual(await selected(),['0:1']);
+console.log('cell shielding OK');
+await p.locator('#cell-bar [data-tool=color]').click({button:'right'});
+ await key('ArrowRight');
+ await key('Enter');
+ assert.ok(!await pick.isVisible());
+ assert.equal((await state()).sections[0].blocks[1].cellStyles['0:1'].color,'#c00000');console.log('palette navigation OK');
+await cell.click({button:'right'});
+ await wait();
+ await key('ArrowDown');
+ await key('Delete');
+ await key('Escape');
+ assert.equal(await cell.locator('textarea').inputValue(),'12');console.log('menu OK');
+await ta.focus();
+ await key('Control+a');
+ await p.locator('#ink').click({button:'right'});
+ await wait();for(const k of ['Delete','Control+Alt+k','ArrowLeft','Control+b','Backspace','A'])await key(k);
+assert.equal(await ta.inputValue(),'Alignment');
+ assert.ok(await pick.isVisible());
+ await key('Escape');
+ assert.deepEqual(await ta.evaluate(n=>[n.selectionStart,n.selectionEnd]),[0,9]);
+ assert.equal(await p.locator('[data-format=strike]').getAttribute('aria-pressed'),'false');
+ await key('Control+Alt+k');
+ assert.equal(await p.locator('[data-format=strike]').getAttribute('aria-pressed'),'true');console.log('body shielding and remap OK');
+ await key('Escape');
+{await click('#tools-tab');
+ await click('[data-tag="tag-sim"]');
+const field=p.locator('form.simulation-panel [data-allow-images=true] textarea').first();
+await field.dblclick();
+ await wait();
+await field.evaluate(el=>{const d=new DataTransfer(),c=document.createElement('canvas');return new Promise(r=>c.toBlob(b=>{d.items.add(new File([b],'sample.png',{type:'image/png'}));el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}));r()}))});
+await wait(550);
+ await click('form.simulation-panel .sim-shot img');
+
+
+const check=async expected=>{
+ const frame=p.locator('form.simulation-panel .sim-shot'),btn=p.locator('.sim-image-controls .media-align button');
+ 
+ assert.equal(await frame.getAttribute('data-align'),expected);
+ assert.equal(await btn.count(),1);
+ assert.equal(await btn.getAttribute('data-align'),expected);
+};
+await click('.sim-image-controls .media-align button');
+ await check('right');
+ await key('Control+z');
+ await check('center');
+ await key('Control+y');
+ await check('right');
+await click('.sim-undo');
+ await check('center');
+ await click('.sim-redo');
+ await check('right');
+await click('.sim-save-layout');
+ await wait();
+ await p.locator('.sim-layout-editor input').fill('Layout');
+ await key('Backspace');
+ assert.equal(await p.locator('.sim-layout-editor input').inputValue(),'Layou');
+ await key('Escape');
+ await check('right');
+await click('#panel-actions .solid');
+ await wait(400);
+ assert.ok((await state()).sections.flatMap(s=>s.blocks).some(b=>b.record?.screenshots?.[0]?.alignment==='right'))
+}
+await p.evaluate(()=>localStorage.removeItem('adc:shortcuts:v1'));
+ await p.reload();
+ await wait(800);
+}
 await create('plain');await click('[data-tag="tag-paragraph"]');await verify();
 
 await p.keyboard.insertText('A');await p.evaluate(()=>document.activeElement.blur());await wait(450);
@@ -54,6 +152,200 @@ await tap(0,'tag-gutter');await tap(1,'tag-gutter',['Shift']);await drag(true);c
 await p.keyboard.press('Control+z');await p.keyboard.press('Control+s');await wait(550);assert.equal(await order(),'ABCD');
 await p.reload();await wait(850);assert.equal(await order(),'ABCD');assert.equal(await count(),0);
 // Tools should borrow focus only while a picker is open.
+{
+ await create('Markdown heading placement');
+ await p.evaluate(async()=>{
+  const a=window.adcNotebook;
+  let parentSectionId=null;
+  for(const [level,titleText] of [[1,'Root'],[2,'Before'],[3,'Nested'],[1,'End']]){
+   const h=await a.insertSection({parentSectionId:level===1?null:parentSectionId,level,titleText});
+   parentSectionId=h.state.sections.at(-1).id;
+   if(level===2){await a.insertParagraph(parentSectionId,'Lead');await a.insertParagraph(parentSectionId,'');}
+   await a.insertParagraph(parentSectionId,titleText+' body');
+  }
+  await window.__adcnRenderFromMain();
+ });await wait();
+ const order=async()=> (await state()).sections.map(s=>[s.number,s.titleText,...s.blocks.map(b=>b.text)]);
+ const field=p.locator('.paragraph textarea').nth(2);
+ await field.focus();await p.keyboard.type('## ');await wait(500);
+ const expected=[['1','Root','Root body'],['1.1','Before','Lead'],['1.2','','Before body'],['1.2.1','Nested','Nested body'],['2','End','End body']];
+ assert.deepEqual(await order(),expected);
+ assert.ok(await p.locator('.adcn-title-input').nth(2).evaluate(n=>n===document.activeElement));
+ await p.keyboard.press('Control+z');await wait(350);
+ assert.deepEqual(await order(),[['1','Root','Root body'],['1.1','Before','Lead','##','Before body'],['1.1.1','Nested','Nested body'],['2','End','End body']]);
+ assert.ok(await field.evaluate(n=>n===document.activeElement&&n.selectionStart===2));
+ await p.keyboard.press('Control+y');await wait(350);assert.deepEqual(await order(),expected);
+ console.log('Markdown heading placement PASS');
+}
+{
+ await create('Markdown heading focus');
+ await p.evaluate(async()=>{
+   const a=window.adcNotebook;
+   const h=await a.insertSection({parentSectionId:null,level:1,titleText:'Root'});
+   const id=h.state.sections[0].id;
+   await a.insertParagraph(id,'Before\n'.repeat(60));
+   await a.insertParagraph(id,'');
+   await a.insertParagraph(id,'After\n'.repeat(60));
+   await window.__adcnRenderFromMain();
+ });await wait();
+ const field=p.locator('.paragraph textarea').nth(1);
+ await field.focus();await p.keyboard.type('##');await wait();
+ await p.locator('#pane-center').evaluate(n=>n.scrollTop=0);await wait();
+ await p.keyboard.press('Space');await wait(550);
+ const title=p.locator('.adcn-title-input').nth(1);
+ assert.equal(await p.locator('footer .editor-mode').innerText(),'Editing');
+ assert.ok(await title.evaluate(n=>{
+   const b=n.getBoundingClientRect(),pane=document.querySelector('#pane-center').getBoundingClientRect();
+   return n===document.activeElement&&b.height>0&&b.top>=pane.top&&b.bottom<=pane.bottom;
+ }));
+ await p.keyboard.type('New heading');assert.equal(await title.inputValue(),'New heading');
+ await p.evaluate(()=>window.__adcnFlushDrafts());
+ console.log('Markdown heading focus PASS');
+}
+{
+ await create('Heading Enter');
+ await p.evaluate(async()=>{
+   const a=window.adcNotebook;
+   let parentSectionId=null;
+   for(let level=1;level<=4;level++){
+     const h=await a.insertSection({parentSectionId,level,titleText:'H'+level});
+     parentSectionId=h.state.sections.at(-1).id;
+     await a.insertParagraph(parentSectionId,'Body '+level);
+   }
+   await window.__adcnRenderFromMain();
+ });await wait();
+ const press=async k=>{await p.keyboard.press(k);await wait(320)};
+ const cards=p.locator('#doc-view .adcn-section-card');
+ const edit=async i=>{
+   await cards.nth(i).locator('.adcn-title-preview').dblclick();await wait();
+   await press('End');await p.keyboard.insertText(' edited');await press('Enter');
+ };
+
+ const check=async(i,inserted)=>{
+   const body=cards.nth(i).locator('textarea');
+   const values=await body.evaluateAll(ns=>ns.map(n=>n.value));
+   const original='Body '+(i+1);
+   assert.deepEqual(values,inserted?['',original]:[original]);
+   assert.equal((await state()).sections[i].titleText,'H'+(i+1)+' edited');
+   assert.ok(await (inserted?body.first():cards.nth(i).locator('.adcn-title-input')).evaluate(n=>document.activeElement===n));
+ };
+ for(let i=0;i<4;i++){
+   await edit(i);await check(i,true);
+   await press('Control+z');await check(i,false);
+   await press('Control+y');await check(i,true);
+   await click('#btn-undo');await check(i,false);
+   console.log('H'+(i+1)+' ENTER PASS');
+ }
+}
+{
+ await create('Insertion history');
+ await p.evaluate(async()=>{
+   const a=window.adcNotebook;
+   const h=await a.insertSection({parentSectionId:null,level:1,titleText:'Head'});
+   const id=h.state.sections[0].id;
+   await a.insertParagraph(id,'Alpha');await a.insertParagraph(id,'Omega');
+   await a.insertSection({parentSectionId:id,level:2,titleText:'Old child'});
+   await window.__adcnRenderFromMain();
+ });await wait();
+ const press=async k=>{await p.keyboard.press(k);await wait(270)};
+ const order=async()=> (await state()).sections.flatMap(s=>[s.titleText,...s.blocks.map(b=>b.text||b.kind)]);
+ const base=['Head','Alpha','Omega','Old child'];
+ const mode=()=>p.locator('footer .editor-mode').innerText();
+ const tool=id=>p.locator('#toolbox-list [data-tag="'+id+'"]');
+ const verify=async(expected,selected)=>{
+   await wait(300);
+   const check=async()=>{
+     assert.deepEqual(await order(),expected);
+     assert.equal(await mode(),'Editing');
+     return p.evaluate(()=>[document.activeElement.dataset.draftKey,document.activeElement.selectionStart,document.activeElement.selectionEnd]);
+   };
+   const focused=await check();assert.ok(focused[0]);
+   await press('Control+z');assert.deepEqual(await order(),base);
+   if(selected)assert.ok(await p.locator(selected).count());
+   await press('Control+y');assert.deepEqual(await check(),focused);
+   await press('Control+z');assert.deepEqual(await order(),base);
+ };
+ for(const kind of ['paragraph','conclusion']){
+   await click('.paragraph .tag-gutter');await click('#tools-tab');await tool('tag-'+kind).click();
+   await verify(['Head','Alpha',kind,'Omega','Old child'],'.paragraph.picked');
+   await press('Escape');await click('#tools-tab');
+   const src=tool('tag-'+kind);await src.scrollIntoViewIfNeeded();
+   const b=await src.boundingBox(),dst=await p.locator('.paragraph').nth(1).boundingBox();
+   await p.mouse.move(b.x+12,b.y+12);await p.mouse.down();
+   await p.mouse.move(dst.x+45,dst.y+1,{steps:16});await wait(100);await p.mouse.up();
+   await verify(['Head','Alpha',kind,'Omega','Old child']);
+ }
+ for(const [label,kind] of [['Subheading','New section'],['Text','paragraph'],['Conclusion','conclusion']]){
+   await p.locator('.adcn-section-card > .tag-gutter').first().click({button:'right'});await wait();
+   const opt=s=>p.locator('button:visible').filter({hasText:new RegExp('^'+s+'$')}).last();
+   if(!await opt('Insert Tag').count()){await opt('Tag Actions').hover();await wait(350)}
+   await opt('Insert Tag').hover();await wait(350);await opt(label).click();
+   await verify(['Head',kind,'Alpha','Omega','Old child']);
+ }
+ console.log('Insertion history PASS');
+}
+{
+ await create('Insert via code and slash');
+ await p.evaluate(async()=>{
+  const a=window.adcNotebook,h=await a.insertSection({parentSectionId:null,level:1,titleText:'Head'});
+  const section=h.state.sections[0].id;await a.edit({action:'code',section,language:'python',code:'a=1'});
+  await a.insertParagraph(section,'Tail');await window.__adcnRenderFromMain();
+ });await wait();
+ const press=async k=>{await p.keyboard.press(k);await wait(350)};
+ const code=p.locator('.code textarea').first();
+ await code.focus();await press('Control+End');await p.keyboard.insertText('\n'+String.fromCharCode(96).repeat(3));await press('Enter');
+ const order=async()=> (await state()).sections[0].blocks.map(b=>b.text||b.kind);
+ const after=await order();assert.deepEqual(after.slice(1),['paragraph','Tail']);
+ await press('Control+z');assert.deepEqual(await order(),[after[0],'Tail']);assert.ok(await code.evaluate(n=>n===document.activeElement));
+ await press('Control+y');assert.deepEqual(await order(),after);
+ await press('/');await click('#quick-tags [data-tag="tag-paragraph"]');await wait(300);
+ assert.deepEqual(await order(),[after[0],'paragraph','paragraph','Tail']);
+ await press('Control+z');assert.deepEqual(await order(),after);
+ await press('Control+y');assert.equal(await p.locator('.paragraph textarea').nth(1).evaluate(n=>n===document.activeElement),true);
+ await p.keyboard.insertText('abc');await press('Control+z');assert.equal(await p.locator('.paragraph textarea').nth(1).inputValue(),'');
+ await p.evaluate(()=>window.__adcnFlushDrafts());
+ console.log('Code end, slash and native undo PASS');
+}
+{
+ await create('Tag undo boundaries');
+ await p.evaluate(async()=>{
+   const a=window.adcNotebook;
+   const h=await a.insertSection({parentSectionId:null,level:1,titleText:'Head'});
+   await a.insertParagraph(h.state.sections[0].id,'Keep');await window.__adcnRenderFromMain();
+ });await wait();
+ const press=async k=>{await p.keyboard.press(k);await wait(240)};
+ const count=()=>p.locator('#doc-view .adcn-block-item,#doc-view .adcn-section-card').count();
+ const value=()=>p.evaluate(()=>document.activeElement.value);
+ const undo=()=>press('Control+z'),redo=()=>press('Control+y');
+ for(const kind of ['tag-paragraph','tag-conclusion','tag-code','sec-h2']){
+   await click('.paragraph > .tag-gutter');await click('#tools-tab');await click('[data-tag="'+kind+'"]');
+   if(kind==='tag-code')await click('#panel-actions .solid');
+   const start=await value();assert.equal(await count(),3);
+   await press('Escape');await press('Enter');await undo();
+   assert.equal(await count(),2,kind+' re-enter undo');await redo();assert.equal(await value(),start);
+   for(const delay of [0,900]){
+     await p.keyboard.insertText('xyz');if(delay)await wait(delay);
+     await undo();assert.equal(await value(),start,kind+' text undo');
+     await undo();assert.equal(await count(),2,kind+' tag undo '+delay);
+     await redo();assert.equal(await value(),start);
+     await redo();assert.equal(await value(),'xyz',kind+' text redo '+delay);
+     await undo();assert.equal(await value(),start);
+     await click('#btn-undo');assert.equal(await count(),2,kind+' toolbar undo');
+     await redo();
+   }
+   await undo();assert.equal(await count(),2);
+ }
+ await click('.paragraph > .tag-gutter');await press('Alt+Enter');
+ await p.keyboard.insertText('one');await wait(850);
+ await p.keyboard.insertText(' two');await wait(850);
+ await undo();assert.equal(await value(),'one');
+ await undo();assert.equal(await value(),'');
+ await undo();assert.equal(await count(),2);
+ await redo();await p.keyboard.insertText('Keep this');await press('Control+a');await press('Backspace');
+ await undo();assert.equal(await value(),'Keep this');assert.equal(await count(),3);
+ await p.evaluate(()=>window.__adcnFlushDrafts());
+ console.log('Tag undo boundaries PASS');
+}
 {
  await create('Heading paste');
 await p.evaluate(async()=>{const a=window.adcNotebook;for(const [name,texts] of [['First',['Alpha','Beta']],['Last',['Gamma','Delta']]]){
@@ -208,6 +500,32 @@ console.log('Heading paste PASS');
  await p.mouse.move(dst.x+50,dst.y+2,{steps:18});await wait(100);await p.mouse.up();await wait(450);
  assert.deepEqual(await order(),['','Alpha','','','table','','Omega','']);
  console.log('Tools insertion by mode PASS');
+}
+for(const how of ['gap','closed','body']){
+ await create('Adjacent '+how);
+ await p.evaluate(async how=>{
+ const a=window.adcNotebook,h=await a.insertSection({parentSectionId:null,level:1,titleText:'Top'});
+ const parentSectionId=h.state.sections[0].id;
+ const r=await a.insertSection({parentSectionId,level:2,titleText:'First'});
+ if(how==='body'||how==='closed')await a.insertParagraph(r.state.sections[1].id,'Existing');
+ await a.insertSection({parentSectionId,level:2,titleText:'Second'});
+ await window.__adcnRenderFromMain()},how);await wait(350);
+ const titles=p.locator('#doc-view .adcn-title-preview');
+ if(how==='closed'){await titles.nth(1).locator('.adcn-section-num').click();await wait()}
+
+ await click('#tools-tab');
+ const src=await p.locator('#toolbox-list [data-tag="tag-paragraph"]').boundingBox();
+ const b=await titles.nth(2).boundingBox();
+ await p.mouse.move(src.x+10,src.y+10);await p.mouse.down();
+ await p.mouse.move(b.x+50,b.y-3,{steps:15});await wait(90);
+ assert.ok(await p.locator('#doc-view .adcn-section-card').nth(1).evaluate(n=>n.dataset.drop==='after'||!!n.querySelector('[data-drop=after]')));
+ await p.mouse.up();
+ await wait(480);const counts=(await state()).sections.map(s=>s.blocks.length);const old=Number(how==='closed'||how==='body');
+ assert.deepEqual(counts,[0,old+1,0],how);
+ assert.equal(await p.locator('#doc-view .paragraph:visible').count(),old+1);
+ await p.keyboard.press('Control+z');await wait(350);
+ assert.deepEqual((await state()).sections.map(s=>s.blocks.length),[0,old,0],how+' undo');
+ console.log('Adjacent heading drop',how,'PASS');
 }
 {
  await create('Panel focus handoff');
@@ -472,6 +790,66 @@ await p.locator('.adcn-table [data-address="0:1"]').first().click();await k('Arr
  console.log('Cell formatting focus and F2 conflict PASS');
 }
 {
+ await create('Document block reuse');
+ await p.evaluate(async()=>{
+   const a=window.adcNotebook;
+   const section=(await a.insertSection({parentSectionId:null,level:1,titleText:'Setup'})).state.sections[0].id;
+   for(let i=0;i<18;i++)await a.insertParagraph(section,'Intro '+i);
+   await a.insertMathBlock(section,'a^2+b^2=c^2');
+   await a.insertParagraph(section,'Anchor');
+   await a.insertParagraph(section,'After');
+   await a.insertMathBlock(section,'V_{ref}=2.5');
+   await a.pasteExcelTable(section,Array(160).fill('1\t2\t=A2+B2\t4\t5\t6\t7\t8\t9').join('\n'));
+   const end=(await a.insertSection({parentSectionId:null,level:1,titleText:'Outputs'})).state.sections.at(-1).id;
+   await a.insertMathBlock(end,'x=y');
+   for(let i=0;i<56;i++)await a.insertParagraph(end,'Text '+i);
+   await window.__adcnRenderFromMain();
+ });
+ await wait(500);
+ const anchor=p.locator('.paragraph').nth(18);
+ const press=async k=>{await p.keyboard.press(k);await wait(450)};
+ await anchor.evaluate(n=>n.scrollIntoView({block:'center'}));await wait(350);
+ await anchor.click();await wait();
+ const probe=await anchor.evaluateHandle(n=>{
+   const nodes=Array.from(document.querySelectorAll('#doc-view .adcn-block-item,.adcn-table textarea,.adcn-outline-item,#doc-tag-list button'));
+   const y=n.getBoundingClientRect().top;
+   let peak=0,frame;
+   function read(){peak=Math.max(peak,Math.abs(n.getBoundingClientRect().top-y));frame=requestAnimationFrame(read)}
+   read();
+   return {nodes,peak:()=>peak,stop:()=>cancelAnimationFrame(frame)};
+ });
+ const check=async (size,level=2)=>{
+   assert.equal(await p.locator('#doc-view .adcn-block-item').count(),size);
+   assert.equal(await p.locator('.adcn-outline-item').count(),level);
+   assert.equal(await p.locator('.adcn-table textarea').count(),1440);
+   assert.equal(await probe.evaluate(o=>o.nodes.filter(n=>!n.isConnected).length),0);
+   const drift=await probe.evaluate(o=>o.peak());
+   assert.ok(drift<2,'Anchor moved '+drift+'px');
+ };
+ await check(80);
+ await press('Alt+Enter');await check(81);
+ await press('Control+z');await check(80);
+ await press('Control+y');await check(81);
+ await press('Escape');await press('Escape');
+ await p.locator('.paragraph').nth(19).locator('.tag-gutter').click();await press('Delete');await check(80);
+ await press('Control+z');await check(81);
+ await press('Escape');await press('Escape');await anchor.click();
+ await click('#tools-tab');await click('[data-tag="sec-h2"]');await wait(400);await check(81,3);
+ await press('Control+z');await check(81);
+ await press('Control+y');await check(81,3);
+ await probe.evaluate(o=>o.stop());await probe.dispose();
+ const moved=p.locator('.adcn-section-card').nth(1);
+ const cell=moved.locator('[data-address="50:2"]');
+ await cell.evaluate(n=>n.scrollIntoView({block:'center'}));await wait();await cell.click();
+ await press('Control+b');assert.equal(await cell.evaluate(n=>n.style.fontWeight),'700');
+ await press('Control+z');assert.notEqual(await cell.evaluate(n=>n.style.fontWeight),'700');
+ const field=moved.locator('.paragraph textarea').first();
+ await field.focus();await press('Control+a');await p.keyboard.insertText('Migrated');await press('Escape');await press('Control+s');
+ assert.equal((await state()).sections[1].blocks[0].text,'Migrated');
+ console.log('Document node reuse, scroll and moved edits PASS');
+}
+
+{
 await create('Fill scroll');
 await p.evaluate(async()=>{const a=window.adcNotebook,h=await a.insertSection({parentSectionId:null,level:1,titleText:'Setup'}),id=h.state.sections[0].id;await a.insertParagraph(id,'Intro\n'.repeat(42));await a.pasteExcelTable(id,Array.from({length:51},(_,i)=>[...Array(12).fill('X'),i===28?'Long Label Description With Several Words':String(i),String(i+2),'X','Y'].join('\t')).join('\n'));await window.__adcnRenderFromMain()});
 await wait(600);
@@ -539,6 +917,345 @@ assert.equal(await pane.locator('.table-scroll-space').count(),0);
 console.log('Bottom cell deletion PASS');
 }
 {
+await create('DAC row scroll');
+const fields=['signal','VDD','Long description of a clocked signal. '.repeat(3),'0','source','0','0','0'];
+const N=160;
+await p.evaluate(async({fields,N})=>{
+ const a=window.adcNotebook,h=await a.insertSection({parentSectionId:null,level:1,titleText:'DAC'}),id=h.state.sections[0].id;
+ const res=await a.pasteExcelTable(id,Array(N).fill(fields.join('\t')).join('\n'));
+ const block=res.state.sections[0].blocks.at(-1).id;
+ for(const [keys,change] of [[['0:0'],{op:'insert',side:'left',count:1}],[Array.from({length:N},(_,i)=>(i-1)+':0'),{op:'merge'}]]){
+  const out=await a.edit({action:'cells',section:id,block,keys,change});if(!out.ok)throw Error(out.message);
+ }
+ const sized=await a.edit({action:'resize',section:id,block:res.state.sections[0].blocks.at(-1).id,size:{kind:'table',columnWidthsPx:[52,75,62,183,55,66,53,52,53],rowHeightsPx:Array(N).fill(244)}});
+ if(!sized.ok)throw Error(sized.message);if(!(await a.saveNow()).ok)throw Error('save');await window.__adcnRenderFromMain();
+},{fields,N});
+await wait(450);
+const pane=p.locator('#pane-center'),box=await pane.boundingBox();
+const cell=(r,j)=>p.locator('[data-address="'+r+':'+j+'"]').first();
+await cell(4,3).evaluate(n=>n.scrollIntoView({block:'center'}));await wait(250);
+const rowBox=await cell(4,3).boundingBox();console.log('table',rowBox,'pane',box.height);
+assert.deepEqual(await p.locator('.adcn-table tr').nth(5).locator('textarea').evaluateAll(a=>a.map(n=>n.value)),fields);
+assert.equal(await cell(-1,0).evaluate(n=>n.rowSpan),N);assert.equal(await p.locator('.adcn-table [data-col="0"]').count(),1);
+
+for(const delta of [0,2400,-1650]){
+ const x=(await cell(4,4).boundingBox()).x+12,y=box.y+box.height/2;
+ await p.mouse.move(x,y);
+ if(delta){await p.mouse.wheel(0,delta);await wait(350)}
+ await p.mouse.click(x,y);
+ const target=p.locator('.cell-picked').first();
+ assert.equal(await target.locator('textarea').inputValue(),'0');
+ assert.ok(await p.isChecked('#size-protect'));
+ const handle=await target.elementHandle(),top=(await handle.boundingBox()).y;
+ await p.mouse.click(x,y,{button:'right'});
+ await p.getByText('Insert',{exact:true}).filter({visible:true}).first().hover();await wait(350);
+ await p.getByText('Row Below',{exact:true}).filter({visible:true}).first().click();await wait(500);
+ for(const count of [N+1,N]){
+   if(count===N){await p.keyboard.press('Control+z');await wait(450)}
+   assert.equal(await cell(-1,0).evaluate(n=>n.rowSpan),count);
+   assert.equal(await p.locator('#table-dimensions').innerText(),`Rows ${count} · Columns 9`);
+   assert.ok(Math.abs((await handle.boundingBox()).y-top)<2);
+ }
+ assert.ok(await handle.evaluate(n=>n===document.activeElement&&n.classList.contains('cell-picked')));
+ await handle.dispose();
+}
+console.log('Locked merged column PASS');
+}
+{
+ await create('Wheel after row undo');
+ await p.evaluate(async()=>{
+   const a=window.adcNotebook;
+   const id=(await a.insertSection({parentSectionId:null,level:1,titleText:'Setup'})).state.sections[0].id;
+   for(let i=0;i<85;i++)await a.insertParagraph(id,'Intro '+i);
+   const rows=Array.from({length:240},(_,i)=>[String(i),i%2?'x':'$\\frac{1}{1+\\frac{x}{z}}$','Y'].join('\t'));
+   await a.pasteExcelTable(id,rows.join('\n'));await window.__adcnRenderFromMain();
+ });
+ await p.waitForSelector('#doc-view.large-doc .cell-preview .katex',{state:'attached'});
+ const pane=p.locator('#pane-center');
+ const cell=r=>p.locator('[data-address="'+r+':1"]').first();
+ let row=60;
+ await cell(row).evaluate(n=>n.scrollIntoView({block:'center'}));await wait(400);
+ for(const delta of [0,1620,1920,-1250]){
+   if(delta){
+     const b=await pane.boundingBox(),x=b.x+b.width/2,y=b.y+b.height/2;
+     await p.mouse.move(x,y);await p.mouse.wheel(0,delta);await wait(450);
+     const old=await cell(row).boundingBox();
+     assert.ok(old.y+old.height<b.y||old.y>b.y+b.height);
+     row=await p.evaluate(y=>Number(Array.from(document.querySelectorAll('td[data-col="1"]')).find(n=>{
+       const r=n.getBoundingClientRect();return r.top<=y&&r.bottom>y;
+     })?.dataset.row),y);
+   }
+   const n=cell(row),before=(await n.boundingBox()).y;
+   const original=await n.evaluateHandle(el=>Array.from(el.closest('table').querySelectorAll('textarea')));
+   const retained=()=>original.evaluate(nodes=>nodes.filter(el=>el.isConnected).length);
+   await n.click();
+   assert.ok(Math.abs((await n.boundingBox()).y-before)<2,'First selection shifted the cell');
+   await n.click({button:'right'});
+   await p.getByText('Insert',{exact:true}).filter({visible:true}).first().hover();await wait(350);
+   await p.getByText('Row Below',{exact:true}).filter({visible:true}).first().click();await wait(550);
+   assert.equal(await p.locator('.adcn-table tr').count(),241);
+   assert.equal(await retained(),720,'Row command replaced existing editors');
+   assert.ok(Math.abs((await n.boundingBox()).y-before)<2,'Row Below moved the source after wheel');
+   await p.keyboard.press('Control+z');await wait(450);
+   assert.equal(await p.locator('.adcn-table tr').count(),240);
+   assert.equal(await retained(),720,'Row command replaced existing editors');
+   assert.ok(Math.abs((await n.boundingBox()).y-before)<2,'Undo moved the source after wheel');
+   assert.ok(await n.evaluate(el=>el===document.activeElement&&el.classList.contains('cell-picked')));
+   await original.dispose();
+ }
+ console.log('Wheel after row undo PASS');
+}
+{
+ await create('Table refresh');
+ await p.evaluate(async()=>{
+   const a=window.adcNotebook;
+   const id=(await a.insertSection({parentSectionId:null,level:1,titleText:'Refresh'})).state.sections[0].id;
+   await a.pasteExcelTable(id,'A\tB\tC\n2\t4\t=A2+B2\n8\t9\t$A_0$');
+   await window.__adcnRenderFromMain();
+ });
+ const cell=p.locator('[data-address="0:0"]').first();
+ const result=p.locator('[data-address="0:2"] .cell-preview').first();
+ const untouched=await p.locator('[data-address="1:2"] .katex').first().elementHandle();
+ const key=async k=>{await p.keyboard.press(k);await wait(300)};
+ const dimensions=async(rows,cols)=>assert.equal(await p.locator('#table-dimensions').innerText(),`Rows ${rows} · Columns ${cols}`);
+ await click('.adcn-block-item.table .tag-gutter');await dimensions(3,3);
+ await key('Escape');assert.ok(await p.locator('#table-dimensions').isHidden());
+ assert.ok(await p.locator('#document-counts').isVisible());
+ await cell.click();await wait();await dimensions(3,3);
+ assert.ok(await p.locator('#cell-stats').isVisible());
+ for(const [k,bold] of [['Control+b',true],['Control+z',false],['Control+y',true]]){
+   await key(k);
+   assert.equal(await cell.evaluate(n=>n.style.fontWeight==='700'),bold);
+   assert.ok(await cell.evaluate(n=>n===document.activeElement&&n.classList.contains('cell-picked')));
+   assert.ok(await p.locator('#cell-bar').isVisible());
+ }
+ await p.locator('#cell-bar select').first().selectOption('16');await wait(350);
+ await click('#cell-bar [data-tool="borders"]');
+ await cell.evaluate(n=>{
+   const data=new DataTransfer();data.setData('text/plain','7');
+   n.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+ });
+ await wait(400);assert.equal(await result.innerText(),'11');
+ await key('Control+z');assert.equal(await result.innerText(),'6');
+ await key('Control+y');assert.equal(await result.innerText(),'11');
+ await key('F2');await key('Control+a');await p.keyboard.insertText('2');await key('Escape');await wait(400);
+ assert.equal(await result.innerText(),'6');
+ assert.ok(await untouched.evaluate(n=>n.isConnected),'Unchanged formula was replaced');
+ await untouched.dispose();
+ await key('F2');await key('Control+a');await p.keyboard.insertText('12');await key('Escape');await wait(400);
+ assert.equal(await result.innerText(),'16');
+ await cell.click({button:'right'});
+ await p.getByText('More',{exact:true}).filter({visible:true}).first().hover();await wait(350);
+ await p.getByText('Transpose Table',{exact:true}).filter({visible:true}).first().click();await wait(450);
+ assert.equal(await p.locator('[data-address="-1:1"] textarea').first().inputValue(),'12');
+ assert.ok(await p.locator('[data-address="-1:1"]').first().evaluate(n=>n.classList.contains('cell-picked')));
+ await key('Control+z');
+ assert.equal(await cell.locator('textarea').inputValue(),'12');
+ await wait(350);
+ assert.equal(await result.innerText(),'16');
+ const shifted=await result.locator('..').locator('textarea').elementHandle();
+ const command=async (parent,label)=>{
+   await cell.click({button:'right'});
+   await p.getByText(parent,{exact:true}).filter({visible:true}).first().hover();await wait(350);
+   await p.getByText(label,{exact:true}).filter({visible:true}).first().click();await wait(420);
+ };
+ const address=async pos=>assert.equal(await shifted.evaluate(n=>n.isConnected&&n.parentElement.dataset.address),pos);
+ await command('Insert','Column Right');await address('0:3');await dimensions(3,4);
+ await key('Control+z');await address('0:2');await dimensions(3,3);
+ await key('Control+y');await address('0:3');
+ await command('Delete','Delete Columns');await address('0:2');
+ await key('Control+z');await address('0:3');
+ await command('Insert','Row Above');await address('1:3');await dimensions(4,4);
+ assert.ok((await shifted.getAttribute('data-draft-key')).endsWith(':1:3'));
+ await command('Delete','Delete Rows');await address('0:3');await dimensions(3,4);
+ await p.locator('[data-address="0:3"]').first().dblclick();
+ await key('Control+a');await p.keyboard.insertText('Edited');await key('Escape');await wait(400);
+ const grid=(await state()).sections[0].blocks.find(b=>b.kind==='table');
+ assert.equal(grid.rows[0][3].text,'Edited');
+ await shifted.dispose();
+ console.log('Table refresh PASS');
+}
+{
+ await create('Dirty cell dependencies');
+ await p.evaluate(async()=>{
+   const a=window.adcNotebook;
+   const section=(await a.insertSection({parentSectionId:null,level:1,titleText:'Results'})).state.sections[0].id;
+   const res=await a.pasteExcelTable(section,'A\tB\tC\tD\n2\t4\t=A2+B2\t=C2*2\n8\t9\t10\t11');
+   const block=res.state.sections[0].blocks.at(-1).id;
+   const rule={op:'>',a:'15',b:'',color:'#ff0000'};
+   const out=await a.edit({action:'cells',section,block,keys:['0:3'],change:{op:'rule',rule}});
+   if(!out.ok||out.dirtyCells?.join()!=='0:3')throw Error('Missing rule delta');
+   await window.__adcnRenderFromMain();
+ });
+ const at=k=>p.locator('[data-address="'+k+'"]').first();
+ const check=async (value,red)=>{
+   await wait(450);
+   assert.equal(await at('0:3').locator('.cell-preview').innerText(),value);
+   assert.equal(await at('0:3').evaluate(n=>n.style.backgroundColor==='rgb(255, 0, 0)'),red);
+ };
+ await at('0:0').click();
+ await at('0:0').evaluate(n=>{
+   const data=new DataTransfer();data.setData('text/plain','7\t5');
+   n.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+ });
+ await check('24',true);
+ await p.keyboard.press('Control+z');await check('12',false);
+ await p.keyboard.press('Control+y');await check('24',true);
+ await p.keyboard.press('Delete');await check('#VALUE!',false);
+ await p.keyboard.press('Control+z');await check('24',true);
+ const edge=()=>at('0:1').evaluate(n=>n.style.borderLeftStyle);
+ await click('#cell-bar [data-tool="borders"]');
+ if(await edge()!=='none')await click('#cell-bar [data-tool="borders"]');
+ assert.equal(await edge(),'none');
+ await p.keyboard.press('Control+z');await wait(400);assert.notEqual(await edge(),'none');
+ await p.keyboard.press('Control+y');await wait(400);assert.equal(await edge(),'none');
+ console.log('Dirty cell dependencies PASS');
+}
+{
+await create('Long range');
+await p.evaluate(async()=>{const a=window.adcNotebook,h=await a.insertSection({parentSectionId:null,level:1,titleText:'Setup'}),id=h.state.sections[0].id;await a.insertParagraph(id,'Intro\n'.repeat(30));await a.pasteExcelTable(id,Array.from({length:125},(_,i)=>[String(i),i===12?'Long Label Description With Several Words '.repeat(3):String(i),'Y'].join('\t')).join('\n'));await window.__adcnRenderFromMain()});
+await wait(500);
+const c=(r,j=1)=>p.locator('[data-address="'+r+':'+j+'"]').first();
+const pane=p.locator('#pane-center');
+const center=async(r,j)=>{await c(r,j).evaluate(n=>n.scrollIntoView({block:'center'}));await wait(220)};
+const y=async(r,j=1)=>(await c(r,j).boundingBox()).y;
+const stable=async(before,r,j=1)=>{
+ const delta=(await y(r,j))-before;
+ assert.ok(Math.abs(delta)<2,'Visible cell moved '+delta+'px');
+};
+const clipboard=async r=>{
+ const before=await y(r);
+ for(const key of ['Control+c','Delete','Control+v']){
+   await p.keyboard.press(key);await wait(450);await stable(before,r);
+   assert.equal((await c(11).locator('textarea').inputValue()).length===0,key==='Delete');
+ }
+};
+const drag=async(a,b,j,fill)=>{
+ await center(a,j);await c(a,j).click();await wait(150);
+ const z=await (fill?p.locator('.cell-fill'):c(a,j)).boundingBox();
+ await p.mouse.move(z.x+z.width/2,z.y+z.height/2);await p.mouse.down();await p.mouse.move(z.x+z.width/2,z.y+z.height/2+25);
+ await center(b,j);
+ const to=await c(b,j).boundingBox();await p.mouse.move(to.x+to.width/2,to.y+to.height/2+35);await p.mouse.move(to.x+to.width/2,to.y+to.height/2);
+ const before=await y(b,j);await p.mouse.up();await wait(500);await stable(before,b,j);
+ assert.equal(await p.locator('.cell-picked').count(),Math.abs(a-b)+1);
+};
+await drag(11,50,1,false);await clipboard(50);
+await drag(11,50,1,true);await clipboard(50);
+await drag(100,55,0,true);
+await center(11);await c(11).click();await pane.evaluate(n=>{n.scrollTop+=document.querySelector('[data-address="11:1"]').getBoundingClientRect().bottom-n.getBoundingClientRect().top-12});await wait(220);
+await clipboard(12);
+console.log('Cross-screen and clipped range PASS');
+const track=async(name,fn,r=50)=>{
+ const before=await y(r,0);await fn();await wait(450);
+ assert.ok(Math.abs(await y(r,0)-before)<2,name+' moved the visible row');
+};
+const menu=(group,label,r=50)=>async()=>{
+ await c(r).click({button:'right'});await wait();
+ await p.getByText(group,{exact:true}).filter({visible:true}).first().hover();await wait(350);
+ await p.getByText(label,{exact:true}).filter({visible:true}).first().click();
+};
+await drag(11,50,1,false);
+await track('font',()=>p.locator('#cell-bar select').first().selectOption('24'));
+for(const [name,key] of [['undo','Control+z'],['redo','Control+y'],['bold','Control+b']]){
+ await center(50,1);await track(name,()=>p.keyboard.press(key));
+}
+for(const name of ['borders','merge','split']){
+ await center(50,0);await track(name,()=>click('#cell-bar [data-tool="'+name+'"]'));
+}
+await drag(50,11,1,false);await track('reverse font',()=>p.locator('#cell-bar select').first().selectOption('12'),11);
+await drag(11,50,1,false);await track('insert',menu('Insert','40 Rows Above'));
+for(const [key,count] of [['Control+z',40],['Control+y',1]]){
+ await track('insert '+key,()=>p.keyboard.press(key));
+ assert.equal(await p.locator('.cell-picked').count(),count);
+}
+await drag(11,50,1,false);await track('delete',menu('Delete','Delete Rows'));
+await center(11,1);await c(11).click();await wait();
+await c(11).evaluate(n=>{
+ const pane=document.querySelector('#pane-center');
+ pane.scrollTop+=n.getBoundingClientRect().top-pane.getBoundingClientRect().top+20;
+});
+await wait();
+const clippedTop=await y(11),paneTop=(await pane.boundingBox()).y;
+assert.ok(clippedTop<paneTop&&clippedTop+(await c(11).boundingBox()).height>paneTop+6);
+for(const label of ['Row Above','Row Below']){
+ const box=await c(11).boundingBox();
+ // Locator.click would scroll the clipped source into view before opening the menu.
+ await p.mouse.click(box.x+box.width/2,paneTop+6,{button:'right'});
+ await p.getByText('Insert',{exact:true}).filter({visible:true}).first().hover();await wait(350);
+ await p.getByText(label,{exact:true}).filter({visible:true}).first().click();await wait(400);
+ assert.equal(await p.locator('.adcn-table tr').count(),126);
+ await stable(clippedTop,11);
+ await p.keyboard.press('Control+z');await wait(450);
+ await stable(clippedTop,11);
+}
+await center(24,1);await c(24).click();await wait();
+const original=await c(24).locator('textarea').inputValue();
+const originY=await y(24);
+await menu('Insert','Row Above',24)();await wait(400);
+assert.equal(await c(25).locator('textarea').inputValue(),original);
+await c(25).click();
+for(const key of ['Control+z','Control+y','Control+z']){
+ await p.keyboard.press(key);await wait(450);
+ assert.equal(await p.locator('.cell-picked').count(),1);
+ assert.ok(await c(24).evaluate(n=>n===document.activeElement&&n.classList.contains('cell-picked')),key+' selected the wrong row');
+ assert.equal(await c(24).locator('textarea').inputValue(),key==='Control+y'?'':original);
+ await stable(originY,24);
+}
+await center(123,1);await c(123).click();await wait();
+const prev=await y(123);
+await menu('Insert','Row Below',123)();await wait(400);
+for(const [key,r] of [['Control+z',123],['Control+y',124],['Control+z',123]]){
+ await p.keyboard.press(key);await wait(450);
+ assert.equal(await p.locator('.adcn-table tr').count(),r+2);
+ assert.ok(await c(r).evaluate(n=>n===document.activeElement&&n.classList.contains('cell-picked')));
+ await stable(prev,123);
+}
+await drag(84,123,1,false);
+await menu('Insert','40 Rows Below',123)();await wait(450);
+await pane.evaluate(n=>n.scrollTop=n.scrollHeight);await wait();
+await p.keyboard.press('Control+z');await wait(450);
+assert.equal(await p.locator('.cell-picked').count(),40);
+const last=await y(123),box=await pane.boundingBox();
+assert.ok(last>=box.y&&last<box.y+box.height,'Undo left a blank viewport');
+console.log('Cross-screen commands PASS');
+}
+{
+
+ await create('Cell scroll stability');
+ await p.evaluate(async()=>{
+   const a=window.adcNotebook,h=await a.insertSection({parentSectionId:null,level:1,titleText:'Setup'});
+   const id=h.state.sections[0].id;
+   await a.insertParagraph(id,'Intro\n'.repeat(42));
+   await a.pasteExcelTable(id,Array.from({length:51},(_,i)=>[String(i),'X','Y'].join('\t')).join('\n'));
+   await window.__adcnRenderFromMain();
+ });
+ const cell=r=>p.locator('[data-address="'+r+':0"]').first();
+ for(const spread of [false,true]){
+   await p.keyboard.press('Control+0');await wait(300);
+   if(spread)await p.evaluate(()=>{for(let i=0;i<7;i++)window.dispatchEvent(new WheelEvent('wheel',{deltaY:100,ctrlKey:true,cancelable:true}))});
+   await wait(500);
+   assert.equal(await p.locator('#doc-view.spread').count(),Number(spread));
+   const source=cell(27);
+   await source.evaluate(n=>n.scrollIntoView({block:'center'}));await wait();await source.click();await wait();
+   const y=(await source.boundingBox()).y;
+   const check=async name=>{
+     await wait(400);
+     const delta=(await source.boundingBox()).y-y;
+     console.log(spread?'spread':'single',name,delta);
+     assert.ok(Math.abs(delta)<2,name+' moved the source cell');
+   };
+   for(const key of ['Control+c','Delete','Control+v']){
+     await p.keyboard.press(key);await check(key);
+     assert.equal(await source.locator('textarea').inputValue(),key==='Delete'?'':'28');
+   }
+   const handle=await p.locator('.cell-fill').boundingBox(),end=await cell(30).boundingBox();
+   await p.mouse.move(handle.x+handle.width/2,handle.y+handle.height/2);
+   await p.mouse.down();await p.mouse.move(end.x+end.width/2,end.y+end.height/2,{steps:12});await p.mouse.up();
+   await check('fill');assert.equal(await p.locator('.cell-picked').count(),4);
+ }
+ await p.keyboard.press('Control+0');await wait(300);
+}
+{
  await create('Table viewport');
 await p.evaluate(async()=>{const a=window.adcNotebook,h=await a.insertSection({parentSectionId:null,level:1,titleText:'Setup'}),id=h.state.sections[0].id;await a.insertParagraph(id,'Intro\n'.repeat(42));await a.pasteExcelTable(id,Array.from({length:51},(_,i)=>[...Array(12).fill('X'),i>=25&&i<=28||i===51?'Long Label Name':String(i),String(i+2),'X','Y'].join('\t')).join('\n'));await window.__adcnRenderFromMain()});
 await wait(600);
@@ -546,11 +1263,24 @@ const c=(r,j=12)=>p.locator('[data-address="'+r+':'+j+'"]').first();
 
 const source=c(27);
 const prep=async()=>{await source.evaluate(n=>n.scrollIntoView({block:'center'}));await wait(200);await source.click();await c(24).click({modifiers:['Shift']});await wait(180)};
-const probe=async(name,fn)=>{const y=(await source.boundingBox()).y;await fn();await wait(550);assert.ok(Math.abs((await source.boundingBox()).y-y)<2,name+' moved the source cell')};
+const probe=async(name,fn)=>{
+ const visible=await source.evaluate(n=>{
+   const r=n.getBoundingClientRect(),pane=document.querySelector('#pane-center').getBoundingClientRect();
+   return r.top<pane.bottom&&r.bottom>pane.top;
+ });
+ const anchor=visible?source:c(24);
+ assert.ok(await anchor.evaluate(n=>{
+   const r=n.getBoundingClientRect(),pane=document.querySelector('#pane-center').getBoundingClientRect();
+   return r.top<pane.bottom&&r.bottom>pane.top;
+ }),name+' anchor outside viewport');
+ const y=(await anchor.boundingBox()).y;await fn();await wait(550);
+ assert.ok(Math.abs((await anchor.boundingBox()).y-y)<2,name+' moved the visible cell');
+};
 const size=async v=>p.locator('#cell-bar select').first().selectOption(v);
 await prep();await probe('size',()=>size('16'));await probe('undo',()=>p.keyboard.press('Control+z'));await probe('redo',()=>p.keyboard.press('Control+y'));
 await prep();await probe('borders',()=>click('#cell-bar [data-tool="borders"]'));
-await prep();await probe('paste',()=>p.evaluate(()=>{const d=new DataTransfer();d.setData('text/plain','one\ntwo\nthree\nfour');document.activeElement.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}))}));
+await prep();
+await probe('paste',()=>p.evaluate(()=>{const d=new DataTransfer();d.setData('text/plain','one\ntwo\nthree\nfour');document.activeElement.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}))}));
 await c(24).click();await source.click({modifiers:['Shift']});
 for(const key of ['merge','split']){
  const y=(await c(24).boundingBox()).y;
@@ -787,6 +1517,97 @@ await k('Enter');assert.ok(await form.isVisible());await field.click();assert.ok
  await p.keyboard.press('Escape');await wait();
 }
 {
+ await create('Files navigation');
+ await p.evaluate(async()=>{
+   const a=window.adcNotebook;
+   const s=(await a.insertSection({parentSectionId:null,level:1,titleText:'First'})).state.sections[0].id;
+   const c=document.createElement('canvas');c.width=140;c.height=65;
+   const data=new Uint8Array(await (await new Promise(r=>c.toBlob(r))).arrayBuffer());
+   await a.pasteImage(s,0,data);
+   await a.insertParagraph(s,'Many lines\n'.repeat(80));
+   const child=(await a.insertSection({parentSectionId:s,level:2,titleText:'Child'})).state.sections.at(-1).id;
+   await a.pasteImage(child,0,data);
+   await window.__adcnRenderFromMain();
+ });await wait();
+ const entries=p.locator('#files-list .file-entry:visible');
+ const pics=p.locator('#doc-view .adcn-block-item.image');
+ await click('.outline-fold');assert.ok(await pics.last().isHidden());
+ await click('#files-tab');assert.equal(await entries.count(),2);
+ const filter=async kind=>{
+  await click('#tag-filter');await click('.tag-choice[data-kind="'+kind+'"]');await p.keyboard.press('Escape');await wait();
+ };
+ await filter('paragraph');assert.equal(await entries.count(),0);
+ assert.equal(await p.locator('#files-list').innerText(),'No matching files');
+ await filter('');await filter('image');assert.equal(await entries.count(),2);
+ await entries.last().click();await wait(1050);
+ const selected=async i=>{
+   assert.equal(await entries.nth(i).getAttribute('aria-pressed'),'true');
+   assert.ok(await pics.nth(i).evaluate(n=>{const b=n.getBoundingClientRect(),p=document.querySelector('#pane-center').getBoundingClientRect();return n.classList.contains('picked')&&b.top<p.bottom&&b.bottom>p.top}));
+   assert.equal(await p.locator('footer .editor-mode').innerText(),'Selected');
+ };
+ await selected(1);assert.ok(await p.locator('#tag-filter.sel').isVisible());
+ await filter('');await entries.first().click();await wait(1100);await selected(0);
+ await p.keyboard.press('ArrowDown');await wait();assert.ok(await p.locator('.adcn-block-item.paragraph.picked').isVisible());
+ await p.keyboard.press('ArrowUp');await wait();assert.equal(await entries.first().getAttribute('aria-pressed'),'true');
+ await p.keyboard.press('Escape');await wait();assert.equal(await entries.first().getAttribute('aria-pressed'),'false');
+ await entries.last().click();await wait(1200);await selected(1);
+ console.log('Files navigation PASS');
+}
+{
+ await create('Selected drag');
+ await p.evaluate(async()=>{
+ const a=window.adcNotebook;
+ const s=(await a.insertSection({parentSectionId:null,level:1,titleText:'Cursor'})).state.sections[0].id;
+ await a.insertParagraph(s,'Text');await a.insertConclusion(s,'Result');await a.insertMathBlock(s,'x^2');await a.edit({action:'code',section:s,language:'python',code:'gain=77'});
+ const canvas=document.createElement('canvas');canvas.width=100;canvas.height=50;
+ await a.pasteImage(s,0,new Uint8Array(await (await new Promise(r=>canvas.toBlob(r))).arrayBuffer()));
+ await window.__adcnRenderFromMain();
+ });await wait();
+ 
+ const kinds={conclusion:'.adcn-rich-preview',paragraph:'.adcn-rich-preview',math:'.katex',image:'img',code:'textarea'};
+ const root=k=>'.adcn-block-item.'+k;
+ const content=k=>p.locator(root(k)+' '+kinds[k]).first();
+ const order=async()=>(await state()).sections[0].blocks.map(b=>b.kind);
+ const move=async(k,copy=false)=>{
+  const src=await content(k).boundingBox(),dst=await p.locator('.adcn-block-item').last().boundingBox();
+  if(copy)await p.keyboard.down('Control');
+  await p.mouse.move(src.x+src.width/2,src.y+src.height/2);await p.mouse.down();
+  await p.mouse.move(dst.x+dst.width/2,dst.y+dst.height-2,{steps:10});
+  assert.ok(await p.evaluate(()=>document.body.classList.contains('sheet-dragging')),k);
+  await p.mouse.up();if(copy)await p.keyboard.up('Control');await wait(400);
+ };
+ const hand=await p.locator('.adcn-title-preview.sheet-drag').first().evaluate(n=>getComputedStyle(n).cursor);
+ for(let i=0;i<Object.keys(kinds).length;i++){
+  const before=await order(),k=before[0];
+  await click(root(k)+' .tag-gutter');assert.ok(await content(k).evaluate((n,hand)=>getComputedStyle(n).cursor===hand,hand));
+  await move(k);
+  assert.deepEqual(await order(),[...before.slice(1),k]);
+ }
+ for(const k of ['paragraph','conclusion','code']){
+  await click(root(k)+' .tag-gutter');await content(k).dblclick();await wait();
+  assert.equal(await p.locator('footer .editor-mode').getAttribute('data-mode'),'Editing');
+  await p.keyboard.press('Escape');await wait();
+ }
+ const picked=async()=>p.locator('.adcn-block-item.picked').evaluateAll(nodes=>nodes.map(n=>n.dataset.kind));
+ await click(root('paragraph')+' .tag-gutter');
+ await content('code').click({modifiers:['Shift']});
+ const orderNow=await order();
+ assert.deepEqual(await picked(),orderNow.slice(orderNow.indexOf('paragraph'),orderNow.indexOf('code')+1));
+ await click(root('paragraph')+' .tag-gutter');
+ for(const expected of [['paragraph','code'],['paragraph'],['paragraph','code']]){
+   await content('code').click({modifiers:['Control']});
+   assert.deepEqual(await picked(),expected);
+ }
+ const before=await order();await move('code',true);
+ assert.deepEqual(await order(),before.concat(before.filter(k=>['code','paragraph'].includes(k))));
+ await click('#btn-browse');
+ await click(root('paragraph')+' .tag-gutter');
+ await content('code').click({modifiers:['Control']});
+ assert.deepEqual(await picked(),['paragraph','code']);
+ await click('#btn-browse');
+ console.log('Selected content drag PASS');
+}
+{
  await create('Crop image');
  await p.evaluate(async()=>{
    const api=window.adcNotebook;
@@ -820,6 +1641,9 @@ await k('Enter');assert.ok(await form.isVisible());await field.click();assert.ok
    await p.mouse.up();await wait(350);
  };
  await img.click();await mode('Selected');assert.equal(await grip.getAttribute('aria-label'),'Resize image');
+ const copiedSize=()=>app.evaluate(({clipboard})=>clipboard.readImage().getSize());
+ await key('Control+c');
+ assert.deepEqual(await copiedSize(),{width:320,height:180});
  assert.ok(await p.isChecked('#size-protect'));assert.ok(await p.isDisabled('#size-width'));assert.ok(!await grip.isVisible());
  await key('Enter');await mode('Editing');assert.equal(await grip.getAttribute('aria-label'),'Crop image');
  await key('Delete');await mode('Editing');assert.equal(await img.count(),1);
@@ -828,6 +1652,9 @@ await k('Enter');assert.ok(await form.isVisible());await field.click();assert.ok
  assert.equal(cropped.widthPx,240);assert.equal(cropped.heightPx,135);
  assert.equal(await img.evaluate(n=>n.offsetWidth),320);assert.equal(await clip.evaluate(n=>n.offsetWidth),240);
  await key('Escape');await mode('Selected');
+ await img.click({button:'right'});
+ await p.getByText('Copy Image',{exact:true}).last().click();await wait(350);
+ assert.deepEqual(await copiedSize(),{width:240,height:135});
  await key('Control+z');assert.ok(!(await size())?.crop);
  await key('Control+y');assert.deepEqual(await size(),cropped);
  await img.dblclick();await mode('Editing');
@@ -871,10 +1698,12 @@ await k('Enter');assert.ok(await form.isVisible());await field.click();assert.ok
 }
 {
  await create('Equation focus');
+ const status=async mode=>assert.equal(await p.locator('footer .editor-mode:visible').innerText(),mode);
  const tex=p.locator('#tex'),ok=p.locator('#panel-actions .solid'),cancel=p.locator('#panel-actions [data-close]');
  const key=async k=>{await p.keyboard.press(k);await wait(80)};
  const focused=async node=>assert.ok(await node.evaluate(n=>n===document.activeElement));
  await click('#tools-tab');await click('[data-tag="tag-math"]');
+ await status('Editing');
  assert.equal(await tex.evaluate(n=>getComputedStyle(n).resize),'vertical');
  await key('Escape');await focused(cancel);await key('Escape');await tex.waitFor({state:'hidden'});
  await click('#tools-tab');await click('[data-tag="tag-math"]');
@@ -892,12 +1721,12 @@ await k('Enter');assert.ok(await form.isVisible());await field.click();assert.ok
  await key('Enter');await wait(400);
  const math=p.locator('#doc-view .adcn-block-item.math').first();
  await math.click();assert.ok(await math.evaluate(n=>n.classList.contains('picked')));
- await key('Enter');await focused(tex);assert.equal(await tex.inputValue(),'x+2');
- await tex.fill('x+3');await key('Escape');await focused(cancel);assert.equal(await ok.textContent(),'Save');
- await key('ArrowUp');await focused(tex);await p.keyboard.type('4');assert.equal(await tex.inputValue(),'x+34');
+ await key('Enter');await focused(tex);await status('Editing');assert.equal(await tex.inputValue(),'x+2');
+ await tex.fill('x+3');await key('Escape');await focused(cancel);await status('Selected');assert.equal(await ok.textContent(),'Save');
+ await key('ArrowUp');await focused(tex);await status('Editing');await p.keyboard.type('4');assert.equal(await tex.inputValue(),'x+34');
  await key('Escape');await focused(cancel);await key('ArrowDown');await focused(ok);
  await key('Escape');await tex.waitFor({state:'hidden'});
- assert.ok(await math.evaluate(n=>n.classList.contains('picked')));
+ assert.ok(await math.evaluate(n=>n.classList.contains('picked')));await status('Selected');
  await math.dblclick();assert.equal(await tex.inputValue(),'x+2');
  await tex.fill('x^{');await key('Enter');await focused(tex);assert.ok(await ok.isDisabled());
  await tex.fill('x+5');await key('Enter');await tex.waitFor({state:'hidden'});await wait(320);
@@ -1157,5 +1986,16 @@ await k('Control+z');
  assert.equal(await p.locator('.ic-record.picked').count(),1);
 }
 assert.deepEqual(errors,[]);console.log('PASS')
-}finally{await app.close()}
+}finally{
+ // Close only this isolated fixture library, preserving the normal save path.
+ await app.evaluate(({dialog})=>{
+   const show=dialog.showMessageBox.bind(dialog);
+   dialog.showMessageBox=(parent,options)=>{
+     if(options?.title==='Unsaved Changes'&&['Save','Save All'].includes(options.buttons?.[0]))
+       return Promise.resolve({response:0,checkboxChecked:false});
+     return show(parent,options);
+   };
+ });
+ await app.close();
+}
 })().catch(e=>{console.error(e);process.exitCode=1})

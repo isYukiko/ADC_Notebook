@@ -1,3 +1,4 @@
+import {paragraphAlignment} from '../contracts/model';
 import {EditorProjection,formatRuns,serializeNodes} from './editor-projection';
 import type {readWord} from './word-import';
 import type {readMarkdown} from './markdown-import';
@@ -7,15 +8,15 @@ import {collectTags,pasteTags,dragBlocks,deleteTags,reshapeText,type TagClip} fr
 import {splitsReference} from '../editor/equation-refs';
 import {formatRange,retainStyles,sliceNodes,type Format} from '../editor/text-format';
 import {createRecord,readRecord,type IcCommand,type RecordInput} from './ic-records';
-import {insertSectionWithTx,moveSectionWithTx} from '../outline';
+import {moveSectionWithTx} from '../outline';
 import {previewManagedVersion,diffManagedScriptVersions} from '../files';
 import { ProjectBin } from './project-bin';
-import { dragHeading } from '../outline/drag-heading';
+import { dragHeading, splitAtParagraph } from '../outline/drag-heading';
 import { applyDocumentPatch } from '../outline/transaction-undo';
 import type { MediaAlignment, DocumentPatch, TagMetadata, ScriptLanguage } from '../contracts';
 export type BodyContent =
   | {kind:'heading'; level:SectionLevel; title:string}
-  | {kind:'image'; data:Uint8Array;format?:'png'|'svg'|'emf'}
+  | {kind:'image'; data:Uint8Array;format?:'png'|'jpg'|'svg'|'emf'}
   | {kind:'math'; tex:string;numbered?:boolean}
   | {kind:'table'; tsv:string;spans?:TableBlock['spans']}
   | {kind:'code'; language:ScriptLanguage; code:string};
@@ -30,6 +31,7 @@ export type EditCommand =
   | DocumentAction
   | {action:'forgetLocation';folder:string}
   | {action:'centerText';section:string;block:string}
+  | {action:'alignText';section:string;block:string;alignment:MediaAlignment}
   | {action:'alignMedia';section:string;block:string;alignment:MediaAlignment}
   | {action:'resize';section:string;block:string;size:MediaSize|null}
   | {action:'deleteTags';documentId:string;ids:string[];headingOnly?:string[]}
@@ -153,10 +155,11 @@ export interface DesktopSectionView {
 
 export interface DesktopViewState {
   readonly windowed:boolean;
+  readonly renderTokens?:Readonly<Record<string,number>>;
   readonly deletedDocuments:readonly {id:string;name:string}[];
   readonly unavailableFolders:readonly string[];
   readonly tagClipboard?:{count:number;cut:boolean;source:string;ids:string[]};
-  readonly files:string[];
+  readonly files:{block:string;kind:string;name:string}[];
   readonly libraryRoot: string;
   readonly offlineOnly: boolean;
   readonly readOnly: boolean;
@@ -178,6 +181,8 @@ export interface DesktopViewState {
 }
 
 export interface DesktopCommandResult {
+  /** Transient renderer hint for an unchanged grid, never part of project data. */
+  readonly dirtyCells?:string[];
   readonly insertedTags?:string[];
   readonly ok: boolean;
   readonly code?: string;
@@ -362,7 +367,9 @@ export class DesktopSessionController {
   // A blank sheet has no stored section. Use a document-scoped destination for
   // open dialogs and create the unnumbered preamble only with the first blocks.
   private insertionTarget(doc:Document,id:SectionId){
-    if(doc.rootSectionIds.length||id!=='intro-'+doc.id)return doc.sections[id];
+    if(doc.sections[id]||id!=='intro-'+doc.id)return doc.sections[id];
+    const first=doc.rootSectionIds[0];
+    if(first&&doc.sections[first]?.preamble)return undefined;
     return {id,documentId:doc.id,level:1 as const,parentSectionId:null,preamble:true,title:[],
       childSectionIds:[],blockIds:[] as BlockId[],revision:1,tags:{labels:[]}};
   }
@@ -450,10 +457,18 @@ export class DesktopSessionController {
           .filter((d): d is DesktopDocumentTab => d !== null)
       : [];
 
-    const sections=activeDoc&&activeProj?this.projection.sections(activeDoc,activeProj,windowed):[];
+    const renderTokens:Record<string,number>=Object.create(null);
+    const sections=activeDoc&&activeProj?this.projection.sections(activeDoc,activeProj,windowed,renderTokens):[];
 
+    const files:DesktopViewState['files']=[];
+    if(activeDoc&&activeProj)for(const section of sections)for(const view of section.blocks){
+      const block=activeDoc.blocks[view.id];
+      if(!block||!('fileId' in block))continue;
+      const file=activeProj.files[block.fileId];
+      if(file)files.push({block:view.id,kind:view.record?.type??view.kind,name:file.displayName});
+    }
     return {
-      files:activeDoc&&activeProj?Object.values(activeDoc.blocks).flatMap(b=>'fileId' in b && activeProj.files[b.fileId]?[activeProj.files[b.fileId]!.displayName]:[]):[],
+      files,
       deletedDocuments:(activeProj?.deletedDocuments??[]).map(({id,name})=>({id,name})),
       unavailableFolders:this.folders.unavailable,
       libraryRoot: this.libraryRoot,
@@ -467,7 +482,7 @@ export class DesktopSessionController {
       activeDocumentId: activeDoc?.id ?? null,
       documents,
       outline:activeDoc?this.projection.outline(activeDoc).filter(item=>item.number):[],
-      sections,
+      sections,renderTokens,
       toolboxTags: BUILTIN_TOOLBOX_TAGS,
       layout,
       statusBar,windowed,dirtyDocuments:draft?.ids??[],
@@ -883,18 +898,14 @@ export class DesktopSessionController {
         if(level>(section.preamble?1:section.level+1)||level<1||level>4)return this.failResult('LEVEL','Create the parent heading first.');
         const parsed=parseRichTextInput(title,'title');
         if(parsed.hasErrors)return this.failResult('INVALID','Use inline math in headings.');
-        let anchor=section;
-        while(anchor.parentSectionId&&anchor.level>level)anchor=doc.sections[anchor.parentSectionId!]!;
-        const child=level>anchor.level;
-        const parentSectionId=child?anchor.id:anchor.parentSectionId;
-        const siblings=parentSectionId?doc.sections[parentSectionId]!.childSectionIds:doc.rootSectionIds;
         destination=this.nextId('sec') as SectionId;
-        const res=insertSectionWithTx(doc,ctx.project.id,{sectionId:destination,parentSectionId,
-          index:child?0:siblings.indexOf(anchor.id)+1,level,title:promote?block.nodes:parsed.nodes});
-        if(!res.ok)return this.failResult(res.code,res.message);
-        operations.push(...res.transaction.operations);
-        inverseOperations.push(...res.transaction.inverseOperations);
-        if(promote)operations.push({op:'section_tags',sectionId:destination,tags:block.tags});
+        const ordered=splitAtParagraph(doc,block.id,{
+          id:destination,documentId:doc.id,parentSectionId:null,level,
+          title:promote?block.nodes:parsed.nodes,revision:1,blockIds:[],childSectionIds:[],
+          tags:promote?block.tags:{labels:[]}
+        },()=>this.nextId('section') as SectionId);
+        operations.push({op:'reorder_headings',sections:ordered.sections,rootSectionIds:ordered.rootSectionIds});
+        inverseOperations.push({op:'reorder_headings',sections:doc.sections,rootSectionIds:doc.rootSectionIds});
         break;
       }
       case 'table': {
@@ -924,7 +935,7 @@ export class DesktopSessionController {
       }
       default:return this.failResult('INVALID','Unsupported content.');
     }
-    // Reverse the split and any section moves before removing the new heading.
+    // Undo the paragraph split before restoring the original outline.
     function insert(sectionId:SectionId,index:number,value:Block){
       operations.push({op:'insert_block',sectionId,index,block:value});
       inverseOperations.unshift({op:'delete_block',sectionId,index,blockId:value.id,removedBlock:value});
@@ -943,10 +954,6 @@ export class DesktopSessionController {
         ?{...tags,numberEquation:content.numbered}:tags});
     }
     if(suffix)insert(destination,pos++,{...(prefix?createParagraphBlock(this.nextId('blk-p') as BlockId,''):retained),nodes:sliceNodes(block.nodes,source.length-serializeNodes(after.nodes).length,Infinity)});
-    if(heading)for(const blockId of section.blockIds.slice(index+1)){
-      operations.push({op:'move_block',blockId,fromSectionId:section.id,fromIndex,toSectionId:destination,toIndex:pos});
-      inverseOperations.unshift({op:'move_block',blockId,fromSectionId:destination,fromIndex:pos++,toSectionId:section.id,toIndex:fromIndex});
-    }
     const next={...operations.reduce(applyDocumentPatch,doc),revision:doc.revision+1,updatedAt:timestamp};
     this.app.commitEdit(next,{id:this.nextId('tx') as TransactionRecord['id'],projectId:ctx.project.id,
       documentId:doc.id,targetId:destination,baseRevision:doc.revision,resultRevision:next.revision,
@@ -974,7 +981,11 @@ export class DesktopSessionController {
     if(c.action==='cells'){
       if(block?.kind!=='table')return this.failResult('INVALID','Select a table.');
       try{
-        return this.replaceBlock(ctx,block,changeCells(block,c.keys,c.change),'Edit table selection');
+        const dirty=new Set<string>();
+        const next=changeCells(block,c.keys,c.change,dirty);
+        const result=this.replaceBlock(ctx,block,next,'Edit table selection');
+        return result.ok&&dirty.size&&next.rows.length===block.rows.length&&next.headers.length===block.headers.length
+          ?{...result,dirtyCells:[...dirty]}:result;
       }catch(err){return this.failResult('INVALID',(err as Error).message)}
     }
     if(c.action==='convert'){
@@ -998,11 +1009,13 @@ export class DesktopSessionController {
       }
       return this.replaceBlock(ctx,block,{...base,kind:c.kind,nodes:block.nodes},'Change tag type');
     }
-    if(c.action==='centerText'){
+    if(c.action==='centerText'||c.action==='alignText'){
       if(block?.kind!=='paragraph'||!section.blockIds.includes(block.id))
         return this.failResult('INVALID','Select a text block.');
-      return this.replaceBlock(ctx,block,{...block,centered:!block.centered,revision:block.revision+1,updatedAt:timestamp},
-        'Center text');
+      const value=c.action==='alignText'?c.alignment:paragraphAlignment(block)==='center'?'left':'center';
+      if(!['left','center','right'].includes(value))return this.failResult('INVALID','Invalid alignment.');
+      return this.replaceBlock(ctx,block,{...block,centered:undefined,alignment:value==='left'?undefined:value,
+        revision:block.revision+1,updatedAt:timestamp},'Align text');
     }
     if(c.action==='alignMedia'){
       if(!block||!section.blockIds.includes(block.id)||block.kind!=='image'||

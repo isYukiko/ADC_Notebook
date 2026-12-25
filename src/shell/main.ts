@@ -172,19 +172,26 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
   ipcMain.handle('adc:previewScript',(_event,id:BlockId,index:number,diff:boolean)=>controller.previewScript(id,index,diff));
   ipcMain.handle('adc:paste',event=>event.sender.paste());
   async function pastedDrawing(data?:Uint8Array){
-    const {isSvg,visioDrawing}=await import('./word-images');
+    const {isSvg,clipboardDrawing,officePicture}=await import('./word-images');
     const bytes=data?Buffer.from(data):undefined;
     if(bytes&&bytes[0]!==137&&bytes[0]!==255&&isSvg(bytes))return {format:'svg' as const,data:bytes};
-    if(!bytes&&clipboard.availableFormats().includes('image/svg+xml')){
-      const svg=Buffer.from(clipboard.read('image/svg+xml'));
+    const image=bytes?nativeImage.createFromBuffer(bytes):clipboard.readImage();
+    // Chromium exposes Office drawings as PNG files even when Windows holds the original.
+    const sameImage=()=>clipboard.readImage().toPNG().equals(image.toPNG());
+    const documentId=controller.getActiveDocumentAndProject()?.document.id;
+    if(process.platform==='win32'&&clipboard.has('Art::GVML ClipFormat')&&(!bytes||sameImage())){
+      const original=await officePicture(clipboard.readBuffer('Art::GVML ClipFormat')).catch(()=>undefined);
+      if(documentId!==controller.getActiveDocumentAndProject()?.document.id)throw Error('Document changed');
+      if(original&&sameImage())return original;
+    }
+    if(clipboard.availableFormats().includes('image/svg+xml')&&(!bytes||sameImage())){
+      const svg=clipboard.readBuffer('image/svg+xml');
       if(isSvg(svg))return {format:'svg' as const,data:svg};
     }
-    const image=bytes?nativeImage.createFromBuffer(bytes):clipboard.readImage();
-    if(process.platform==='win32'&&['Visio 15.0 Shapes','Visio 11.0 Shapes','Visio 16.0 Shapes'].some(f=>clipboard.has(f))){
-      const documentId=controller.getState().activeDocumentId;
-      const emf=await visioDrawing().catch(()=>undefined);
-      if(documentId!==controller.getState().activeDocumentId)throw Error('Document changed');
-      if(emf&&clipboard.readImage().toPNG().equals(image.toPNG()))return {format:'emf' as const,data:emf};
+    if(process.platform==='win32'){
+      const emf=await clipboardDrawing().catch(()=>undefined);
+      if(documentId!==controller.getActiveDocumentAndProject()?.document.id)throw Error('Document changed');
+      if(emf&&sameImage())return {format:'emf' as const,data:emf};
     }
     if(!image.isEmpty())return {format:'png' as const,data:image.toPNG()};
   }
@@ -341,6 +348,17 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
   ipcMain.handle('adc:updateConclusion', (_e, blockId: BlockId, text: string) =>
     controller.updateConclusion(blockId, text),
   );
+  // Extension screenshots and their export paths require PNG. Resolve the
+  // original through the same clipboard pipeline as document images first.
+  ipcMain.handle('adc:extensionImage',async (_event,data:Uint8Array)=>{
+    const drawing=await pastedDrawing(data);
+    if(!drawing)return null;
+    if(drawing.format==='svg'||drawing.format==='png')return drawing;
+    const png=drawing.format==='emf'
+      ?await (await import('./word-images')).emfPreview(drawing.data)
+      :nativeImage.createFromBuffer(drawing.data).toPNG();
+    return png?.length?{format:'png',data:png}:null;
+  });
   ipcMain.handle('adc:pasteImage', async (_event, section: SectionId, index: number, data?: Uint8Array) => {
     const failure = (message:string) => ({ok:false, message, state:controller.getState()});
     try {
@@ -383,6 +401,24 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
       });
       return result.canceled?undefined:result.filePath;
     }));
+  ipcMain.handle('adc:copyImage',async (_event,doc:DocumentId,id:BlockId,preview?:Uint8Array,cropped=false)=>{
+    try{
+      const file=controller.imagePath(doc,id);
+      if(!file)return false;
+      const original=await fs.promises.readFile(file);
+      const vector=/\.svg$/i.test(file)?'svg':/\.emf$/i.test(file)?'emf':undefined;
+      const png=preview?Buffer.from(preview):vector==='emf'?await (await import('./word-images')).emfPreview(original):original;
+      if(!png)return false;
+      const image=nativeImage.createFromBuffer(png);
+      if(image.isEmpty())return false;
+      if(!cropped&&vector&&process.platform==='win32'){
+        const {writeVector,isSvg}=await import('./word-images');
+        if((vector==='emf'||isSvg(original))&&await writeVector(vector,original,png))return true;
+      }
+      clipboard.writeImage(image);
+      return true;
+    }catch{return false}
+  });
   ipcMain.handle('adc:readImage', async (_event, docId: DocumentId, blockId?: BlockId) => {
     try {
       const file = controller.imagePath(docId, blockId);
@@ -752,6 +788,33 @@ async function runRealUiRegression(
         throw new Error('Idle autosave stole focus from paragraph textarea');
       }
 
+      return { phase1: 'ok', titleAfterTwoFormulas: h2TitleInput.value };
+    })()
+  `)) as { phase1: string; titleAfterTwoFormulas: string };
+
+  // Focused edits must reach recovery without changing the saved project.
+  const projectsDir = path.join(libraryRoot, 'ADC_UI', 'projects');
+  const projFiles = fs.readdirSync(projectsDir).filter(f=>f.endsWith('.json'));
+  const diskContent = fs.readFileSync(path.join(projectsDir, projFiles[0]!), 'utf8');
+  const recoveryDir=path.join(libraryRoot,'recovery');
+  if(diskContent.includes('自动保存中文测试')||!fs.readdirSync(recoveryDir).some(f=>
+    f.endsWith('.json')&&fs.readFileSync(path.join(recoveryDir,f),'utf8').includes('自动保存中文测试')))
+    throw Error('Idle edits must be isolated in the recovery copy.');
+
+  // Phase 2: formatting, save/redo, table, reopen and PDF export.
+  const phase2 = (await win.webContents.executeJavaScript(`
+    (async () => {
+      const waitTick = (ms = 120) => new Promise((r) => setTimeout(r, ms));
+      const waitFrames = () =>
+        new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const setVal = (el, val) => {
+        el.value = val;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+
+      // Verify recovery on disk before any explicit Save can consume it.
+      let paraTextarea=document.querySelector('.adcn-block-item.paragraph textarea');
+      if(document.activeElement!==paraTextarea)throw Error('Lost focus during recovery verification');
       paraTextarea.setSelectionRange(1,4,'backward');
       for(const pressed of ['true','false']){
         await waitTick();
@@ -781,30 +844,6 @@ async function runRealUiRegression(
       if(restored.value!==original+' redo')throw new Error('Redo failed after Save');
       document.execCommand('undo');
       if(restored.value!==original)throw new Error('Could not undo restored text');
-
-      return { phase1: 'ok', titleAfterTwoFormulas: h2TitleInput.value };
-    })()
-  `)) as { phase1: string; titleAfterTwoFormulas: string };
-
-  // Focused edits must reach recovery without changing the saved project.
-  const projectsDir = path.join(libraryRoot, 'ADC_UI', 'projects');
-  const projFiles = fs.readdirSync(projectsDir).filter(f=>f.endsWith('.json'));
-  const diskContent = fs.readFileSync(path.join(projectsDir, projFiles[0]!), 'utf8');
-  const recoveryDir=path.join(libraryRoot,'recovery');
-  if(diskContent.includes('自动保存中文测试')||!fs.readdirSync(recoveryDir).some(f=>
-    f.endsWith('.json')&&fs.readFileSync(path.join(recoveryDir,f),'utf8').includes('自动保存中文测试')))
-    throw Error('Idle edits must be isolated in the recovery copy.');
-
-  // Phase 2: conclusion, Excel paste, cell edit, global Save & Reopen, Export PDF, and frame-synced screenshot
-  const phase2 = (await win.webContents.executeJavaScript(`
-    (async () => {
-      const waitTick = (ms = 120) => new Promise((r) => setTimeout(r, ms));
-      const waitFrames = () =>
-        new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      const setVal = (el, val) => {
-        el.value = val;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-      };
 
       const menuItem = label => {
         const item=Array.from(document.querySelectorAll('#adcn-context-menu button')).find(b=>b.textContent===label);
@@ -912,6 +951,8 @@ async function runRealUiRegression(
       graphics.putImageData(pixels,0,0);
       const blob=await new Promise(resolve=>canvas.toBlob(resolve));
       const last=(await window.adcNotebook.getState()).sections.at(-1);
+      const equation=await window.adcNotebook.insertMathBlock(last.id,'x^2+y^2=z^2');
+      if(!equation.ok)throw Error('Could not create display equation');
       const image=await window.adcNotebook.pasteImage(last.id,last.blocks.length,new Uint8Array(await blob.arrayBuffer()));
       if(blob.size<1600000||!image.ok)throw Error('Could not create the large PDF test image.');
       await window.__adcnRenderFromMain();
@@ -932,9 +973,17 @@ async function runRealUiRegression(
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
       await waitTick(100);
       if (document.querySelectorAll('.adcn-block-item').length !== countBeforeDel) throw new Error('Delete removed block in Browse Mode');
-      document.querySelector('.adcn-block-item.math')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-      if (document.getElementById('panel')?.open) throw new Error('Math editor opened in Browse Mode');
-      if (document.getElementById('adcn')?.hasAttribute('data-browse')) throw new Error('Math double-click did not exit Browse Mode');
+      const math=document.querySelector('.adcn-block-item.math');
+      if(!math?.querySelector('.katex'))throw Error('Display equation did not render');
+      math.click();
+      if(document.getElementById('panel').open||!document.getElementById('adcn').hasAttribute('data-browse'))
+        throw Error('Single click edited equation in Browse Mode');
+      math.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
+      if(document.getElementById('adcn').hasAttribute('data-browse'))throw Error('Math double-click did not exit Browse Mode');
+      const editPanel=document.getElementById('panel');
+      if(!editPanel.open||editPanel.querySelector('#tex')?.value!=='x^2+y^2=z^2')throw Error('Wrong equation editor after browse exit');
+      editPanel.close();
+      await waitTick();
       browseBtn.click();
       await waitTick(100);
       if (!document.getElementById('adcn')?.hasAttribute('data-browse')) throw new Error('Browse Mode did not resume');
@@ -945,7 +994,9 @@ async function runRealUiRegression(
       if (document.getElementById('adcn')?.hasAttribute('data-browse')) throw new Error('Browse Mode did not exit');
       if (browseParaTa?.readOnly) throw new Error('Paragraph remained readOnly after exiting Browse Mode');
       browseParaPreview?.click();
-      if (document.activeElement !== browseParaTa) throw new Error('Paragraph did not become editable after exiting Browse Mode');
+      if(document.activeElement===browseParaTa||!browsePara.classList.contains('picked'))throw Error('Single click should select text');
+      browseParaPreview.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true}));
+      if(document.activeElement!==browseParaTa)throw Error('Double click should edit text');
       browseParaTa.blur();
       // Verify preset formula insertion inside Insert/Edit equation is undoable via native Ctrl+Z undo stack.
       document.querySelector('#toolbox-list [data-tag="tag-math"]')?.click();

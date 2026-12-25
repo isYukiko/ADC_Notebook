@@ -1,3 +1,4 @@
+import {paragraphAlignment} from '../contracts/model';
 import {imageHtml} from './image-crop';
 import {computeDocumentCaptions} from '../media';
 import {renderReferences,type Captions} from '../editor/equation-refs';
@@ -35,7 +36,8 @@ export function writeMarkdown(doc:Document,project:Project,target:string,imagePa
       switch(b.kind){
         case 'paragraph':{
           const text=rich(b.nodes,captions);
-          if(b.centered)lines.push('<p align="center">'+text.replace(/\n/g,'<br>')+'</p>');
+          const alignment=paragraphAlignment(b);
+          if(alignment)lines.push('<p align="'+alignment+'">'+text.replace(/\n/g,'<br>')+'</p>');
           else lines.push(/^\d{1,9}\. /m.test(text)?text:text.replace(/\n/g,'  \n'));
           break;
         }
