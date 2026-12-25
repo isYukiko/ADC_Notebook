@@ -10,21 +10,60 @@ const transactions:typeof EditorTransaction=runInNewContext(source('editor-trans
 
 test('commit records selection before rendering and settles before recording redo',()=>{
   const log:string[]=[];
-  const commit=transactions.create<{ok:boolean;state:number},number,string>({
-    current:()=>'doc',
+  const begin=transactions.create<number,string,number,string>({
+    begin:()=>1,accept:()=>true,
     record:(point,state)=>{log.push('record '+point);return state>0},
-    render:()=>log.push('render'),
+    render:(_,hint)=>log.push('render '+hint),
+    patch:()=>log.push('publish'),
     finish:(_,after)=>log.push('after '+after)
   });
   const result={ok:true,state:1};
-  assert.equal(commit(result,'A',{},'other'),false);
-  assert.equal(commit({...result,ok:false},'A'),false);
-  assert.equal(log.length,0);
-  commit(result,'A',{prepare:()=>log.push('prepare'),settle:()=>log.push('settle'),after:'B'},'doc');
-  assert.deepEqual(log,['record A','prepare','render','settle','after B']);
+  const commit=begin();
+  assert.equal(commit(result,{before:'A',after:'B',render:'B',
+    prepare:()=>log.push('prepare'),settle:()=>log.push('settle')}),true);
+  assert.deepEqual(log,['record A','prepare','render B','settle','after B']);
   log.length=0;
-  commit({...result,state:0},'A',{patch:()=>log.push('patch')});
-  assert.deepEqual(log,['record A','patch']);
+  assert.equal(commit(result,{before:'A'}),false);
+  begin()({...result,state:0},{before:'A',patch:()=>log.push('patch'),settle:()=>log.push('focus')});
+  assert.deepEqual(log,['record A','publish','patch','focus']);
+});
+
+test('late replies never prepare history, restore focus or move the viewport',()=>{
+  const log:string[]=[];
+  let generation=1;
+  const begin=transactions.create<number,string,number,undefined>({
+    begin:()=>generation,
+    accept:(owner,_,mode)=>owner===generation||mode==='transition',
+    record:()=>{log.push('history');return true},
+    render:()=>log.push('render'),patch:()=>log.push('patch'),finish:()=>log.push('redo')
+  });
+  const edit=begin(),transition=begin('transition');
+  const result={ok:true,state:1};
+  generation++;
+  const plan=()=>{
+    log.push('resolve');
+    return {before:'caret',prepare:()=>log.push('prepare'),settle:()=>log.push('focus')};
+  };
+  assert.equal(edit(result,plan,{stale:()=>log.push('retire')}),false);
+  assert.equal(begin()({...result,ok:false},plan,{error:()=>{log.push('error')}}),false);
+  assert.equal(begin()(result,()=>false),false);
+  assert.deepEqual(log,['retire','error']);
+  assert.equal(transition(result),true);
+  assert.deepEqual(log,['retire','error','render']);
+});
+
+test('failed commits allow explicit rollback without consuming undo or redo',()=>{
+  const log:string[]=[];
+  const begin=transactions.create<number,string,number,undefined>({
+    begin:()=>1,accept:()=>true,
+    record:()=>assert.fail('recorded a failed edit'),finish:()=>assert.fail('recorded redo'),
+    render:()=>log.push('render'),patch:()=>log.push('patch')
+  });
+  for(const refresh of ['patch','render'] as const){
+    assert.equal(begin()({ok:false,state:0},{before:'A',prepare:()=>assert.fail(),settle:()=>assert.fail()},
+      {error:()=>({refresh,settle:()=>log.push('rollback')})}),false);
+  }
+  assert.deepEqual(log,['patch','rollback','render','rollback']);
 });
 
 test('content, heading and cut anchors keep the same gap across levels',()=>{

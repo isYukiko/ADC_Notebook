@@ -40,6 +40,9 @@ function check(edges:Map<string,string[]>){
       assert.notEqual(target,'renderer.ts',name+' imports the startup entry');
       if(target==='desktop/render-document.ts')
         assert.equal(name,'renderer.ts',name+' bypasses the editor store');
+      if(target==='desktop/editor-store.ts')
+        assert.ok(['renderer.ts','desktop/runtime.ts','desktop/editor-commit.ts'].includes(name),
+          name+' must commit through editor-commit.ts');
       if(name==='desktop/runtime.ts')
         assert.equal(target,'desktop/editor-store.ts','Runtime imports '+target);
       if(name==='desktop/editor-store.ts'||name==='desktop/contracts.ts')
@@ -53,6 +56,7 @@ test('renderer dependencies are acyclic and only the entry connects document ren
   check(edges);
   assert.ok(edges.get('renderer.ts')?.includes('desktop/render-document.ts'));
   assert.ok(edges.get('desktop/runtime.ts')?.includes('desktop/editor-store.ts'));
+  assert.ok(edges.get('desktop/editor-commit.ts')?.includes('desktop/editor-store.ts'));
   assert.ok(edges.has('desktop/contracts.ts'));
 });
 
@@ -75,6 +79,7 @@ test('the guard blocks reverse imports even without a cycle',()=>{
   for(const [source,target] of [
     ['desktop/editor-store.ts','desktop/ui-status.ts'],
     ['desktop/runtime.ts','desktop/core-commands.ts'],
+    ['desktop/core-history.ts','desktop/editor-store.ts'],
     ['desktop/tags-table.ts','desktop/render-document.ts'],
     ['desktop/ui-tools.ts','renderer.ts']
   ] as const){

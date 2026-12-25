@@ -27,7 +27,11 @@ export const {leaveField}=EditorFocus;
 
 export const {chord,documentCommand,plainDelete}=EditorInput;
 
-export const sessionState=editorStore;
+// Feature modules can read the current view and update chrome. All command
+// responses go through editor-commit, including local patches and rollbacks.
+export const sessionState:Pick<typeof editorStore,
+  'currentState'|'generation'|'sameView'|'browseMode'|'extraStatusNote'|
+  'setBrowseMode'|'setStatusNote'|'setZoom'|'setSaveStatus'|'repaint'>=editorStore;
 
 export const unlockedDocs = new Set<string>();
 

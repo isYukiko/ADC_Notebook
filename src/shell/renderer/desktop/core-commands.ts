@@ -1,8 +1,8 @@
 import type {DesktopCommandResultLike, DesktopViewStateLike} from './contracts.js';
 import {draftsReady} from './core-draft-queue.js';
-import {rememberAfter, rememberBefore} from './core-history-log.js';
+import {beginEdit, type CommitEdit} from './editor-commit.js';
 import {folded, tagFilter} from './core-view-state.js';
-import {type CellDelta, type InsertionFocus, renderState} from './editor-store.js';
+import type {CellDelta, InsertionFocus} from './editor-store.js';
 import {selectCanvasTag} from './interaction-navigation.js';
 import {type EditorPoint, editorPoint, tagPoint} from './interaction-point.js';
 import {resumePanel} from './interaction-restore.js';
@@ -18,6 +18,7 @@ export type ActionResult=DesktopCommandResultLike & {
   insertionFocus?:InsertionFocus;
   selectInserted?:string;
   prepare?:()=>void;
+  settle?:()=>void;
 };
 
 type InsertOrigin={origin?:EditorPoint;panel?:{index?:number}};
@@ -41,14 +42,17 @@ export function insertedField(result:DesktopCommandResultLike,section:string,ind
 export async function updateWorkspace(action:()=>Promise<DesktopCommandResultLike>){
   const generation=sessionState.generation;
   if(!await draftsReady()||generation!==sessionState.generation)return;
-  const request=sessionState.begin();
+  const commit=beginEdit();
   const res=await action();
-  if(!sessionState.accept(request,res.state))return;
-  if(!res.ok){updateChromeFromState(res.state);if(res.message&&!res.state.lastError)tip(res.message);return}
-  const state=res.state;
-  sessionState.patch(state);
-  syncSidebars(state,state.layout.activeView==='home');
-  updateChromeFromState(state);
+  commit(res,{patch:()=>{
+    syncSidebars(res.state,res.state.layout.activeView==='home');
+    updateChromeFromState(res.state);
+  }},{error:()=>reportFailure(res)});
+}
+
+function reportFailure(res:DesktopCommandResultLike){
+  updateChromeFromState(res.state);
+  if(res.message&&!res.state.lastError)tip(res.message);
 }
 
 // Only a successful insert consumes the anchor and reveals its destination.
@@ -71,13 +75,6 @@ export function insertFromPanel(section:string,index:number|undefined,action:()=
   return runAction(action,section,true,{panel:{index},origin:panelState.panelReturn});
 }
 
-export const commitEdit=EditorTransaction.create<ActionResult,DesktopViewStateLike,EditorPoint>({
-  current:()=>sessionState.currentState?.activeDocumentId,
-  record:rememberBefore,
-  render:res=>renderState(res.state,res.cellDelta,res.insertionFocus),
-  finish:rememberAfter
-});
-
 export function runAction(actionFn:()=>Promise<ActionResult>,insertSection?:string,record=true,
     insertion?:InsertOrigin){
   return execute('local',actionFn,record,insertSection,insertion);
@@ -94,25 +91,21 @@ async function execute(mode:'local'|'transition',actionFn:()=>Promise<ActionResu
   if(!await draftsReady()||generation!==sessionState.generation)return false;
   sessionState.setStatusNote('');
   const point=record?(insertion?.origin??editorPoint()):undefined;
-  const request=sessionState.begin();
-  const res = await actionFn();
-  if(!sessionState.accept(request,res.state,mode))return false;
-  if(!res.ok){
-    updateChromeFromState(res.state);
-    if(res.message&&!res.state.lastError)tip(res.message);
-    return false;
-  }
-  commitAction(res,insertSection,point,insertion);
-  return true;
+  const commit=beginEdit(mode);
+  const res=await actionFn();
+  return commitAction(commit,res,insertSection,point,insertion);
 }
 
-export function commitAction(res:ActionResult,insertSection?:string,point?:EditorPoint,insertion?:InsertOrigin){
-  commitEdit(res,point,{
+export function commitAction(commit:CommitEdit,res:ActionResult,insertSection?:string,point?:EditorPoint,insertion?:InsertOrigin,
+    error=()=>reportFailure(res)){
+  return commit(res,{
+    before:point,render:res,
     prepare:()=>{
       res.prepare?.();
       if(insertSection)revealInsertion(res.state,insertSection);
     },
     settle:()=>{
+      res.settle?.();
       if(res.selectInserted&&!isBrowseMode()){
         const node=documentBlocks.get(res.selectInserted);
         if(node)selectCanvasTag(node);
@@ -123,5 +116,5 @@ export function commitAction(res:ActionResult,insertSection?:string,point?:Edito
         if(id)resumePanel(tagPoint(res.state,id),false);
       }
     }
-  });
+  },{error});
 }

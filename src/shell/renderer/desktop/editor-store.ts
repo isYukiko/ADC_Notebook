@@ -72,6 +72,8 @@ export class EditorStore {
     this.#publish(next);
   }
 
+  repaint(){if(this.#current)this.present(this.#current)}
+
   attach(render:Render){
     if(this.#render)throw new Error('Renderer already attached');
     this.#render=render;
@@ -91,4 +93,3 @@ export class EditorStore {
 }
 
 export const editorStore=new EditorStore();
-export const renderState=(next:Snapshot,delta?:CellDelta,focus?:InsertionFocus)=>editorStore.present(next,delta,focus);

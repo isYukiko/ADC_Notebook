@@ -1,4 +1,4 @@
-import {commitEdit} from './core-commands.js';
+import {beginEdit} from './editor-commit.js';
 import {draftsReady} from './core-draft-queue.js';
 import {shortcutHints} from './core-shortcuts.js';
 import {wireSheetDrag} from './interaction-drag-source.js';
@@ -43,15 +43,13 @@ export function selectInserted(ids?:string[]){
 export async function reshapeTextTags(documentId:string,ids:string[],merge:boolean){
   if(isDocReadOnly()||!await draftsReady()||sessionState.currentState?.activeDocumentId!==documentId)return;
   const point=editorPoint();
-  const request=sessionState.begin();
+  const commit=beginEdit();
   const result=await api.edit({action:merge?'mergeText':'splitText',documentId,ids});
-  if(!sessionState.accept(request,result.state))return;
-  if(sessionState.currentState?.activeDocumentId!==documentId)return;
-  if(!result.ok){tip(result.message??'Could not update Text tags.');return}
-  commitEdit(result,point,{
+  commit(result,{
+    before:point,
     prepare:()=>{clearSelection();interaction.block=ids[0]!},
     settle:()=>selectInserted([ids[0]!])
-  },documentId);
+  },{error:()=>tip(result.message??'Could not update Text tags.')});
 }
 
 export async function dropBlocks(ids:string[],section:string,before:string|null,copy:boolean){
@@ -64,11 +62,10 @@ export async function dropBlocks(ids:string[],section:string,before:string|null,
   const index=EditorCommands.insertionIndex(blocks,before);
   if(index<0)return;
   const point=editorPoint();
-  const request=sessionState.begin();
+  const commit=beginEdit();
   const result=await api.edit({action:'dragBlocks',ids,section,index,copy});
-  if(!sessionState.accept(request,result.state))return;
-  if(!result.ok){tip(result.message??'Cannot drop here.');return}
-  commitEdit(result,point,{settle:()=>selectInserted(result.insertedTags)},doc);
+  commit(result,{before:point,settle:()=>selectInserted(result.insertedTags)},
+    {error:()=>tip(result.message??'Cannot drop here.')});
 }
 
 export function pickTag(node:HTMLElement,section:string,block?:string){

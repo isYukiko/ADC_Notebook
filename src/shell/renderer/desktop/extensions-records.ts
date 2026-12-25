@@ -1,5 +1,6 @@
 import type {Input, ViewBlock} from './contracts.js';
-import {type ActionResult, commitEdit, revealInsertion} from './core-commands.js';
+import {beginEdit, type CommitEdit} from './editor-commit.js';
+import {type ActionResult, revealInsertion} from './core-commands.js';
 import {draftsReady} from './core-draft-queue.js';
 import {stored} from './core-preferences.js';
 import {simulationPanel} from './extensions-editor.js';
@@ -39,14 +40,15 @@ export function recordForm(section:string,input:Input,index?:number,block?:ViewB
   details.append(form);
   const gate=EditorCommands.saveGate();
   let origin=panelState.panelReturn;
-  function commitRecordView(result:ActionResult,updated:ViewBlock|undefined,close:boolean){
+  function commitRecordView(commit:CommitEdit,result:ActionResult,updated:ViewBlock|undefined,close:boolean){
     const after=updated&&type==='sim'?tagPoint(result.state,updated.id):undefined;
-    if(!commitEdit(result,after?origin:undefined,{
+    if(!commit(result,{
+      before:after?origin:undefined,
       prepare:()=>{
         if(!block)revealInsertion(result.state,section);
         if(close)panel.close();
       },after
-    },origin?.doc))return false;
+    },{error:()=>tip(result.message??(close?'Check input.':'Could not save tag.'))}))return false;
     if(after)origin=after;
     return true;
   }
@@ -62,13 +64,11 @@ export function recordForm(section:string,input:Input,index?:number,block?:ViewB
     writeRecord(()=>session.saveSelected(target,async draft=>{
       const before=new Set(sessionState.currentState?.sections.find(x=>x.id===section)?.blocks.map(x=>x.id));
       if(!await draftsReady()||!form.isConnected||!panel.open)return;
-      const request=sessionState.begin();
+      const commit=beginEdit();
       const result=await api.ic({action:'record',section,index,block:block?.id,input:{...draft,extensionName:input.extensionName,extensionStyle:input.extensionStyle},browse:false});
-      if(!sessionState.accept(request,result.state))return;
-      if(!result.ok){tip(result.message??'Could not save tag.');return}
       const blocks=result.state.sections.find(x=>x.id===section)?.blocks;
       const updated=blocks?.find(x=>block?x.id===block.id:!before.has(x.id)&&x.record?.type==='sim');
-      if(!commitRecordView(result,updated,false))return;
+      if(!commitRecordView(commit,result,updated,false))return;
       if(!updated?.record){tip('Reopen Simulation to continue editing.');panel.close();return}
       block=updated;
       return updated.record;
@@ -130,13 +130,11 @@ export function recordForm(section:string,input:Input,index?:number,block?:ViewB
     if(type==='pvt')values.Results=Array.from(form.querySelectorAll('tbody tr')).map(tr=>Array.from(tr.querySelectorAll('input')).map(el=>el.value).join('\t')).filter(line=>line.trim()).join('\n');
     if(!browse&&['file','script'].includes(type)&&!values.Path?.trim()){tip('Enter a path or import a file.');return}
     if(!await draftsReady())return;
-    const request=sessionState.begin();
+    const commit=beginEdit();
     const result=await api.ic({action:'record',section,index,block:block?.id,input:{type,fields:values,...simulation,extensionName:input.extensionName,extensionStyle:input.extensionStyle},browse});
-    if(!sessionState.accept(request,result.state))return;
     if(result.code==='CANCELED')return;
-    if(!result.ok){tip(result.message??'Check input.');return}
     const updated=block??result.state.sections.find(s=>s.id===section)?.blocks.at(index??-1);
-    if(commitRecordView(result,updated,true)&&!block&&type==='sim')block=updated;
+    if(commitRecordView(commit,result,updated,true)&&!block&&type==='sim')block=updated;
   };
   const save=(browse=false)=>writeRecord(()=>commitRecord(browse));
   if(editor){

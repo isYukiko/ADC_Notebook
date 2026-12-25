@@ -1,6 +1,6 @@
 import type {DesktopViewStateLike} from './contracts.js';
 import {renderButton, savingEquations} from './core-view-state.js';
-import {renderState} from './editor-store.js';
+import {beginEdit} from './editor-commit.js';
 import {
   equationHtml,
   formulaBlocks,
@@ -39,27 +39,25 @@ export async function resaveEquations(id:string){
   savingEquations.add(id);
   renderButton.disabled=true;
   try{
-    const request=sessionState.begin();
+    const commit=beginEdit();
     const result=await api.resaveEquations(id);
-    if(!sessionState.accept(request,result.state))return;
-    if(sessionState.currentState?.activeDocumentId!==id||sessionState.currentState.layout.activeView!=='document'||result.state.activeDocumentId!==id)return;
-    if(!result.ok){updateChromeFromState(result.state);if(!result.state.lastError)tip(result.message??'Could not re-render document.');return}
-    const state=result.state;
-    sessionState.patch(state);
-    refreshEquationViews(state);
-    updateChromeFromState(state);
-    {
-      const count=result.saved??0;
-      tip(pick('Equations refreshed: '+count,'已刷新公式：'+count)+(result.skipped?pick(' · Skipped: ',' · 跳过：')+result.skipped:''));
-    }
+    if(sessionState.currentState?.activeDocumentId!==id||sessionState.currentState.layout.activeView!=='document')return;
+    if(!commit(result,{patch:()=>{
+      refreshEquationViews(result.state);
+      updateChromeFromState(result.state);
+    }},{error:()=>{
+      updateChromeFromState(result.state);
+      if(!result.state.lastError)tip(result.message??'Could not re-render document.');
+    }}))return;
+    const count=result.saved??0;
+    tip(pick('Equations refreshed: '+count,'已刷新公式：'+count)+(result.skipped?pick(' · Skipped: ',' · 跳过：')+result.skipped:''));
   }catch{tip('Could not re-render document.')}
   finally{savingEquations.delete(id);renderButton.disabled=isBrowseMode()||savingEquations.has(sessionState.currentState?.activeDocumentId??'')}
 }
 
 export async function refreshAndRender(): Promise<void> {
-  const request=sessionState.begin();
-  const state = await api.getState();
-  if(sessionState.accept(request,state,'transition'))renderState(state);
+  const commit=beginEdit('transition');
+  commit({ok:true,state:await api.getState()});
 }
 
 export function exposeDesktopHooks(){

@@ -52,73 +52,73 @@ function replayDocument(direction:EditorCommands.Direction){
 }
 
 export async function applyHistory(direction:EditorCommands.Direction,expected?:{documentId:string;revision:number}){
-  const selection=TableEditing.selection();
-  const doc=sessionState.currentState?.activeDocumentId;
-  const grid=selection&&docView?.querySelector<HTMLTableElement>('[data-block="'+CSS.escape(selection.id)+'"] .adcn-table');
-  const finish=grid?beginTableRefresh(grid,selection?.anchor,selection):undefined;
-  let previous:EditorPoint|undefined;
-  let resume:EditorPoint|undefined;
-  let restoreText:TextRedo[]|undefined;
-  const pane=el('pane-center');
-  let viewport:ReturnType<typeof ViewportController.capture>|undefined;
-  const applied=await runAction(async()=>{
+  await runAction(async()=>{
     const point=editorPoint();
+    const doc=sessionState.currentState?.activeDocumentId;
     const result=direction==='undo'?await api.undo(expected):await api.redo();
     const cursor=result.state.historyCursor;
     const tx=direction==='undo'?cursor?.redo:cursor?.undo;
-    if(result.ok&&tx&&doc&&doc===result.state.activeDocumentId){
-      const entry=viewHistory.get(historyKey(result.state,tx));
-      if(entry){
-        previous=direction==='undo'?entry.after:entry.before;
-        if(direction==='undo'){
-          entry.after??=point;
-          if(point?.mode==='Editing'&&point.untouched&&textRedos.at(-1)?.key===point.key)
-            entry.textRedo=textRedos.slice();
-          resume=entry.before;
-        }else {
-          resume=entry.after;
-          restoreText=entry.textRedo;
-          delete entry.textRedo;
+    const matched=tx&&sessionState.currentState?.historyCursor?.[direction]===tx;
+    const key=matched?historyKey(result.state,tx):undefined;
+    const cellDelta=key?cellHistory.get(key):undefined;
+    let previous:EditorPoint|undefined,resume:EditorPoint|undefined;
+    let restoreText:TextRedo[]|undefined;
+    let selection:ReturnType<typeof TableEditing.selection>;
+    let finish:ReturnType<typeof beginTableRefresh>|undefined;
+    let viewport:ReturnType<typeof ViewportController.capture>|undefined;
+    const pane=el('pane-center');
+    // Stale IPC replies must never consume native redo or change the return point.
+    function prepare(){
+      selection=TableEditing.selection();
+      const grid=selection&&docView?.querySelector<HTMLTableElement>('[data-block="'+CSS.escape(selection.id)+'"] .adcn-table');
+      if(grid)finish=beginTableRefresh(grid,selection?.anchor,selection);
+      const entry=key&&viewHistory.get(key);
+      if(!entry)return;
+      previous=direction==='undo'?entry.after:entry.before;
+      if(direction==='undo'){
+        entry.after??=point;
+        if(point?.mode==='Editing'&&point.untouched&&textRedos.at(-1)?.key===point.key)
+          entry.textRedo=textRedos.slice();
+        resume=entry.before;
+      }else{
+        resume=entry.after;
+        restoreText=entry.textRedo;
+        delete entry.textRedo;
+      }
+      if(resume&&!selection)viewport=ViewportController.capture(pane,spread);
+    }
+    function settle(){
+      if(resume&&!selection){
+        // History owns the selection and caret, never a later user scroll.
+        restorePoint(resume,false);
+        if(viewport&&doc===sessionState.currentState?.activeDocumentId){
+          ViewportController.preserve(pane,ViewportController.historyView(viewport,previous,resume));
         }
+        if(restoreText?.length&&redoTarget(restoreText.at(-1)!)){
+          textRedos.push(...restoreText);updateRedo();
+        }
+        return;
       }
+      if(!selection||doc!==sessionState.currentState?.activeDocumentId||isBrowseMode())return;
+      const table=docView?.querySelector<HTMLTableElement>('[data-block="'+CSS.escape(selection.id)+'"] .adcn-table');
+      if(!table||table.closest('[hidden]'))return;
+      // Re-selecting the same content after inserting above changes its row
+      // address. Replay the transaction's selection, not the shifted live keys.
+      const from=previous?.mode==='Selected'?previous.cells:undefined;
+      const to=resume?.mode==='Selected'?resume.cells:undefined;
+      if(!finish)return;
+      if(from?.id===selection.id&&to?.id===selection.id&&previous&&resume){
+        const last=table.rows.length-2;
+        finish(table,{keys:to.keys,point:to,history:{from:previous.top,to:resume.top},
+          remap:key=>{
+            const [row,col]=key.split(':');
+            return Math.min(Number(row),last)+':'+col;
+          }
+        });
+      }else finish(table,{keys:selection.keys,point:selection,keepSelection:!!TableEditing.selection()});
     }
-    // Capture immediately before render. Rows added above the viewport
-    // can move the visible content even when scrollTop is unchanged.
-    if(resume&&!selection&&doc===sessionState.currentState?.activeDocumentId)
-      viewport=ViewportController.capture(pane,spread);
-    const cellDelta=result.ok&&tx&&doc&&doc===result.state.activeDocumentId&&
-      sessionState.currentState?.historyCursor?.[direction]===tx?cellHistory.get(historyKey(result.state,tx)):undefined;
-    return cellDelta?{...result,cellDelta}:result;
+    return {...result,cellDelta,prepare,settle};
   },undefined,false);
-  if(!applied)return;
-  if(resume&&!selection){
-    // History owns the selection and caret, never a later user scroll.
-    restorePoint(resume,false);
-    if(viewport&&doc===sessionState.currentState?.activeDocumentId){
-      ViewportController.preserve(pane,ViewportController.historyView(viewport,previous,resume));
-    }
-    if(restoreText?.length&&redoTarget(restoreText.at(-1)!)){
-      textRedos.push(...restoreText);updateRedo();
-    }
-    return;
-  }
-  if(!selection||doc!==sessionState.currentState?.activeDocumentId||isBrowseMode())return;
-  const table=docView?.querySelector<HTMLTableElement>('[data-block="'+CSS.escape(selection.id)+'"] .adcn-table');
-  if(!table||table.closest('[hidden]'))return;
-  // Re-selecting the same content after inserting above changes its row
-  // address. Replay the transaction's selection, not the shifted live keys.
-  const from=previous?.mode==='Selected'?previous.cells:undefined;
-  const to=resume?.mode==='Selected'?resume.cells:undefined;
-  if(!finish)return;
-  if(from?.id===selection.id&&to?.id===selection.id&&previous&&resume){
-    const last=table.rows.length-2;
-    finish(table,{keys:to.keys,point:to,history:{from:previous.top,to:resume.top},
-      remap:key=>{
-        const [row,col]=key.split(':');
-        return Math.min(Number(row),last)+':'+col;
-      }
-    });
-  }else finish(table,{keys:selection.keys,point:selection,keepSelection:!!TableEditing.selection()});
 }
 
 // Formatting changes marks in document history without changing textarea

@@ -1,3 +1,4 @@
+import {beginEdit} from './editor-commit.js';
 import type {Command, MediaSize, ViewBlock} from './contracts.js';
 import {commitAction} from './core-commands.js';
 import {draftsReady} from './core-draft-queue.js';
@@ -209,26 +210,29 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
     const latest=()=>pendingDraftFlushes.get(key)===flush;
     const commit=async()=>{
       if(table&&!current())return;
-      const request=sessionState.begin();
+      const commitView=beginEdit();
       const result=await api.edit(command);
-      if(!sessionState.accept(request,result.state))return;
-      if(table||!result.ok){
-        const next=result.state.sections.find(s=>s.id===command.section)?.blocks.find(b=>b.id===block.id);
+      const applyLayout=()=>{
+        if(!node.isConnected)return false;
         if(table){
-          if(!current()||result.state.activeDocumentId!==documentId||
-             result.state.activeProjectId!==projectId||next?.kind!=='table')return;
-          // Keep intermediate acknowledgements for rollback, never paint them over a newer drag.
+          const next=result.state.sections.find(s=>s.id===command.section)?.blocks.find(b=>b.id===block.id);
+          if(!current()||next?.kind!=='table')return false;
+          // Keep the last acknowledged size for rollback without repainting an earlier drag.
           block=next;
-          if(!latest())return;
+          if(!latest())return false;
           onTableSize?.(next.size);
         }
-        if(!result.ok){
-          if(command.action==='resize')restoreSize(next?.size);
-          else{alignment=next?.alignment;paintAlignment()}
-          tip(result.message??'Could not update layout.');
-        }
-      }
-      if(node.isConnected){sessionState.patch(result.state);updateChromeFromState(result.state)}
+        return true;
+      };
+      const paint=()=>updateChromeFromState(result.state);
+      commitView(result,()=>applyLayout()?{patch:paint}:false,{error:()=>{
+        if(!applyLayout())return;
+        const next=result.state.sections.find(s=>s.id===command.section)?.blocks.find(b=>b.id===block.id);
+        if(command.action==='resize')restoreSize(next?.size);
+        else{alignment=next?.alignment;paintAlignment()}
+        tip(result.message??'Could not update layout.');
+        return {refresh:'patch',settle:paint};
+      }});
     };
     queue=queue.catch(()=>{}).then(commit);
     const flush=()=>queue;
@@ -657,14 +661,12 @@ export function showImageSlot(section:string,index:number){
     try{
       const data=file?new Uint8Array(await file.arrayBuffer()):undefined;
       if(!await draftsReady()||!slot.isConnected)return;
-      const request=sessionState.begin();
+      const commitView=beginEdit();
       const result=browse?await api.insertImage(section,index):await api.pasteImage(section,index,data);
-      if(!sessionState.accept(request,result.state))return;
-      if(!slot.isConnected)return;
-      if(!result.ok){tip(result.message??'Unable to insert image.');return}
-      if(result.code==='CANCELED')return;
-      interaction.block=result.state.sections.find(s=>s.id===section)?.blocks[index]?.id??null;
-      commitAction(result,section,origin);
+      if(!slot.isConnected||result.code==='CANCELED')return;
+      commitAction(commitView,{...result,prepare:()=>{
+        interaction.block=result.state.sections.find(s=>s.id===section)?.blocks[index]?.id??null;
+      }},section,origin,undefined,()=>tip(result.message??'Unable to insert image.'));
     }catch{tip('Could not insert the image. Try again.')}
     finally{busy=false;if(slot.isConnected)slot.focus({preventScroll:true})}
   };

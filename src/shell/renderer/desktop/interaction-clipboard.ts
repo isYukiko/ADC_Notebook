@@ -1,4 +1,4 @@
-import {commitEdit} from './core-commands.js';
+import {beginEdit} from './editor-commit.js';
 import {draftsReady} from './core-draft-queue.js';
 import {reshapeTextTags, selectInserted} from './interaction-block-actions.js';
 import {selectionInsertionPoint} from './interaction-insert.js';
@@ -32,19 +32,19 @@ export async function tagCommand(command:'copy'|'cut'|'paste'|'cancel',target?:H
   try{
     if(!await draftsReady()||doc!==sessionState.currentState?.activeDocumentId)return;
     const point=command==='paste'?editorPoint():undefined;
-    const request=sessionState.begin();
+    const commit=beginEdit();
     const res=await api.edit(command==='paste'?{action:'pasteTags',at:gap?.section?.id,after:gap?.after}:
       command==='cancel'?{action:'cancelCut'}:{action:'collectTags',ids,cut:command==='cut'});
-    if(!sessionState.accept(request,res.state))return;
-    if(!res.ok){tip(res.message??'Cannot transfer tags.');return}
+    const error=()=>tip(res.message??'Cannot transfer tags.');
     if(command==='paste'){
-      if(!commitEdit(res,point,{
+      if(!commit(res,{
+        before:point,
         prepare:()=>(document.activeElement as HTMLElement)?.blur(),
         settle:()=>selectInserted(res.insertedTags)
-      },doc))return;
+      },{error}))return;
       tip('Tags pasted · Ctrl+Z to undo');
     }else{
-      sessionState.patch(res.state);paintClipboard();
+      if(!commit(res,{patch:paintClipboard},{error}))return;
       if(command==='copy'&&doc&&ids.length===1&&picked[0]?.classList.contains('image')){
         const block=res.state.sections.find(s=>s.id===picked[0]!.closest<HTMLElement>('[data-section]')?.dataset.section)?.blocks.find(b=>b.id===ids[0]);
         if(!block||!await copyImage(doc,block)){tip('Tag copied. Could not copy the image to Windows.');return}

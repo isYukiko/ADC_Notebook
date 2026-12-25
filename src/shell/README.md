@@ -73,8 +73,8 @@ npm start
 #### 依赖与状态边界
 
 - `contracts.ts` 描述视图数据。`editor-store.ts` 集中持有当前快照、浏览模式和附加状态提示。两者都不引入运行时依赖。`runtime.ts` 提供窗口桥和共享 DOM 引用，通过 `sessionState` 访问同一个 store。
-- 发出异步命令前用 `begin()` 记录请求顺序，返回后先用 `accept()` 核对，再更新选区、历史或 DOM。普通编辑使用 `runAction`，项目操作和文档导航使用 `runTransition`。返回原标签页后，离开前发出的局部响应也会失效。
-- 保存或切换侧栏可保留原版本号。切换文档、放弃草稿及恢复允许用权威快照替换当前版本。局部更新通过 `patch()` 保留输入框和表格节点，完整刷新通过 `renderState()` 先捕获旧视口，再发布新快照。缩放和保存反馈分别用 `setZoom()` 和 `setSaveStatus()`。
+- 普通编辑使用 `runAction`，项目操作和文档导航使用 `runTransition`。需要保留原节点的交互在 IPC 前调用 `beginEdit()`，返回后调用它生成的一次性提交函数。只有 `editor-commit.ts` 能直接校验回复和提交快照。返回原标签页后，离开前发出的局部响应也会失效。
+- 保存或切换侧栏可保留原版本号。切换文档、放弃草稿及恢复允许用权威快照替换当前版本。局部更新用 `patch` 保留输入框和表格节点，完整刷新先捕获旧视口，再发布新快照。缩放和保存反馈分别用 `setZoom()` 和 `setSaveStatus()`。
 - `core-history-log.ts` 保存事务对应的选区，`core-history.ts` 协调撤销重做。`core-draft-queue.ts` 处理草稿刷新。写入历史的命令无需导入撤销按钮和键盘处理逻辑。
 
 运行 `npm run test:architecture` 可单独检查桌面依赖图和状态边界。检查使用本地 esbuild 的运行时依赖，包含再导出、静态路径的动态导入和 require，忽略纯类型引用。出现循环时测试打印闭合路径。优先下移共享数据或由上层传入明确回调。测试已纳入 `npm test`、`npm run test:p0` 和 `npm run test:all`。
@@ -84,7 +84,8 @@ npm start
 ### 编辑命令与回归
 
 - `editor-commands.ts` 维护三态选区、可逆操作记录和保存互斥。正文用 ID 标识选区，Extension 用当前弹窗内的元素标识选区。读取选区使用只读集合，修改通过状态机方法完成。
-- `editor-transaction.ts` 协调编辑提交。先记录选区，再执行渲染或局部更新，最后恢复焦点并登记重做状态。跨异步操作传入原文档 ID，避免过期响应覆盖当前文档。表格和正文格式更新保留原有节点。
+- `editor-transaction.ts` 先检查回复归属和顺序，再记录原选区、执行 `prepare`、发布快照并更新视图。最后由 `settle` 恢复选区、焦点与视口，再记录重做位置。过期回复只可清理自己仍持有的草稿。失败回复仅在显式请求回滚时更新视图，不写历史。
+- `tests/shell/transaction-stale.cjs` 在独立 Electron 实例中分别延迟重做和草稿响应，验证新快照抵达后仍可恢复段落、光标与文字，并检查连续输入时后续字符不会被旧回复清除。这两项已纳入 `npm run test:p0`。单独运行可在构建后使用 `node tests/shell/transaction-stale.cjs`。
 - `insertion-resolver.ts` 解析选区和拖放落点。保留插入点两侧的 ID，松手使用预览结果。直接投在折叠标题上插入正文开头，投在下方间隙则追加到整个子树之后。
 - `viewport-controller.ts` 管理阅读锚点、最小滚动和主动导航。撤销时若仍停留在自动跳转的落点，则返回原位置。用户随后滚动过时优先保留视野。表格按可见单元格和合并行校正偏移。
 - `editor-focus.ts` 管理焦点归属、编辑状态判定和弹窗生命周期。状态指示器读取当前编辑器的状态，单元格编辑仍由 `table-editor.ts` 处理。

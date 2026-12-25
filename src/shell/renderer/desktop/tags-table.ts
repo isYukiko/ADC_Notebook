@@ -1,9 +1,9 @@
 import type {ViewBlock} from './contracts.js';
-import {commitEdit} from './core-commands.js';
+import {beginEdit} from './editor-commit.js';
 import {draftsReady} from './core-draft-queue.js';
 import {wireImeDraftInput} from './core-drafts.js';
 import {enqueueDocument, textRedos} from './core-history-log.js';
-import {type CellDelta, renderState} from './editor-store.js';
+import type {CellDelta} from './editor-store.js';
 import {editorPoint} from './interaction-point.js';
 import {selectCard} from './interaction-selection.js';
 import {beginTableRefresh, pinTable} from './render-layout.js';
@@ -200,115 +200,115 @@ export function mountTable(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docu
       if(!await draftsReady()||!blkEl.isConnected)return;
       const beforeInsert=change.op==='insert'?editorPoint():undefined;
       const base=blk;
-      const request=sessionState.begin();
+      const commit=beginEdit();
       const res=await api.edit({action:'cells',block:blk.id,section:owner(),keys,change});
-      if(!sessionState.accept(request,res.state))return;
-      if(!res.ok){tip(res.message||'Could not update cells.');return}
-      if(!blkEl.isConnected||sessionState.currentState?.activeDocumentId!==documentId)return;
-      const section=res.state.sections.find(s=>s.id===owner());
-      const next=section?.blocks.find(b=>b.id===blk.id);
-      if(!section||!next){renderState(res.state);return}
-      // Keep the surrounding document and measured math heights intact.
-      let originalSelection=TableEditing.selection();
-      if(originalSelection?.id!==blk.id)originalSelection=undefined;
-      const insertRow=change.op==='insert'&&(change.side==='above'||change.side==='below');
-      const start=insertRow&&originalSelection?.focus?originalSelection.focus
-        :change.op==='fill'?table.querySelector('.cell-fill')?.closest<HTMLElement>('[data-address]')?.dataset.address
-        :change.op==='merge'?table.querySelector<HTMLElement>('.cell-picked')?.dataset.address
-        :originalSelection?.anchor??keys[0];
+      commit(res,()=>{
+        if(!blkEl.isConnected||sessionState.currentState?.activeDocumentId!==documentId)return false;
+        const section=res.state.sections.find(s=>s.id===owner());
+        const next=section?.blocks.find(b=>b.id===blk.id);
+        if(!section||!next)return {};
+        // Keep the surrounding document and measured math heights intact.
+        let originalSelection=TableEditing.selection();
+        if(originalSelection?.id!==blk.id)originalSelection=undefined;
+        const insertRow=change.op==='insert'&&(change.side==='above'||change.side==='below');
+        const start=insertRow&&originalSelection?.focus?originalSelection.focus
+          :change.op==='fill'?table.querySelector('.cell-fill')?.closest<HTMLElement>('[data-address]')?.dataset.address
+          :change.op==='merge'?table.querySelector<HTMLElement>('.cell-picked')?.dataset.address
+          :originalSelection?.anchor??keys[0];
 
-      const rangeEnd=change.op==='fill'&&change.axis==='row'&&start
-        ?change.end+':'+start.split(':')[1]
-        :keys[0]===start?keys.at(-1):keys[0];
-      const finish=beginTableRefresh(table,start,{keys:originalSelection?.keys??keys,end:rangeEnd,insertRow});
-      const point=beforeInsert?.mode==='Selected'&&beforeInsert.cells?.id===blk.id?beforeInsert:undefined;
-      commitEdit(res,point,{patch:()=>{
-        sessionState.patch(res.state);textRedos.length=0;
-        const priorSpans=blk.spans;
-        const delta=res.dirtyCells&&base===blk?{
-          block:blk.id,keys:res.dirtyCells,
-          checkResults:change.op==='erase'||change.op==='paste'||change.op==='fill'||
-            (change.op==='style'&&change.style.engineering!==undefined)
-        }:undefined;
-        const patched=change.op!=='transpose'&&patchTable(next,delta);
-        if(delta&&patched==='cells')rememberCells(res.state,delta);
-        const keepSelection=patched==='cells'&&change.op!=='fill';
-        // Reflow above the source can move the selection even at a fixed scrollTop.
-        const deleting=change.op==='deleteRows'||change.op==='deleteCols';
-        let remap:((key:string)=>string)|undefined;
-        const updated=patched?blkEl:rebuild(section,next);
-        if(!patched){
-          TableEditing.clear();
-          blkEl.replaceWith(updated);
-          documentBlocks.set(next.id,updated);
-        }
-        const grid=updated.querySelector<HTMLTableElement>('.adcn-table')!;
-        let selection=keys;
-        if(deleting&&next.rows&&next.headers){
-          // Keep the same grid position, clamped to the new bottom/right edge.
-          const lastRow=next.rows.length-1,lastCol=next.headers.length-1;
-          const clamp=(key:string)=>{
-            const [r,c]=key.split(':').map(Number) as [number,number];
-            return Math.min(r,lastRow)+':'+Math.min(c,lastCol);
-          };
-          selection=keys.map(clamp);
-          remap=clamp;
-          const destination=start&&clamp(start);
-          if(originalSelection)originalSelection={...originalSelection,keys:selection,anchor:destination,
-            focus:originalSelection.focus&&clamp(originalSelection.focus)};
-          if(destination&&!updated.querySelector('[data-address="'+destination+'"]')){
-            const [y,x]=destination.split(':').map(Number) as [number,number];
-            for(const [key,span] of Object.entries(next.spans??{})){
+        const rangeEnd=change.op==='fill'&&change.axis==='row'&&start
+          ?change.end+':'+start.split(':')[1]
+          :keys[0]===start?keys.at(-1):keys[0];
+        const finish=beginTableRefresh(table,start,{keys:originalSelection?.keys??keys,end:rangeEnd,insertRow});
+        const point=beforeInsert?.mode==='Selected'&&beforeInsert.cells?.id===blk.id?beforeInsert:undefined;
+        return {before:point,patch:()=>{
+          textRedos.length=0;
+          const priorSpans=blk.spans;
+          const delta=res.dirtyCells&&base===blk?{
+            block:blk.id,keys:res.dirtyCells,
+            checkResults:change.op==='erase'||change.op==='paste'||change.op==='fill'||
+              (change.op==='style'&&change.style.engineering!==undefined)
+          }:undefined;
+          const patched=change.op!=='transpose'&&patchTable(next,delta);
+          if(delta&&patched==='cells')rememberCells(res.state,delta);
+          const keepSelection=patched==='cells'&&change.op!=='fill';
+          // Reflow above the source can move the selection even at a fixed scrollTop.
+          const deleting=change.op==='deleteRows'||change.op==='deleteCols';
+          let remap:((key:string)=>string)|undefined;
+          const updated=patched?blkEl:rebuild(section,next);
+          if(!patched){
+            TableEditing.clear();
+            blkEl.replaceWith(updated);
+            documentBlocks.set(next.id,updated);
+          }
+          const grid=updated.querySelector<HTMLTableElement>('.adcn-table')!;
+          let selection=keys;
+          if(deleting&&next.rows&&next.headers){
+            // Keep the same grid position, clamped to the new bottom/right edge.
+            const lastRow=next.rows.length-1,lastCol=next.headers.length-1;
+            const clamp=(key:string)=>{
               const [r,c]=key.split(':').map(Number) as [number,number];
-              if(y>=r&&y<r+span.rows&&x>=c&&x<c+span.cols){
-                selection.push(key);break;
+              return Math.min(r,lastRow)+':'+Math.min(c,lastCol);
+            };
+            selection=keys.map(clamp);
+            remap=clamp;
+            const destination=start&&clamp(start);
+            if(originalSelection)originalSelection={...originalSelection,keys:selection,anchor:destination,
+              focus:originalSelection.focus&&clamp(originalSelection.focus)};
+            if(destination&&!updated.querySelector('[data-address="'+destination+'"]')){
+              const [y,x]=destination.split(':').map(Number) as [number,number];
+              for(const [key,span] of Object.entries(next.spans??{})){
+                const [r,c]=key.split(':').map(Number) as [number,number];
+                if(y>=r&&y<r+span.rows&&x>=c&&x<c+span.cols){
+                  selection.push(key);break;
+                }
               }
             }
           }
-        }
-        if(change.op==='fill'){
-          const vertical=change.axis==='row';
-          const all=new Set(keys);
-          for(const k of keys){
-            const [r,c]=k.split(':').map(Number) as [number,number];
-            const start=vertical?r:c,step=change.end>start?1:-1;
-            for(let i=start+step;!all.has(vertical?i+':'+c:r+':'+i);i+=step){
-              all.add(vertical?i+':'+c:r+':'+i);
-              if(i===change.end)break;
+          if(change.op==='fill'){
+            const vertical=change.axis==='row';
+            const all=new Set(keys);
+            for(const k of keys){
+              const [r,c]=k.split(':').map(Number) as [number,number];
+              const start=vertical?r:c,step=change.end>start?1:-1;
+              for(let i=start+step;!all.has(vertical?i+':'+c:r+':'+i);i+=step){
+                all.add(vertical?i+':'+c:r+':'+i);
+                if(i===change.end)break;
+              }
             }
+            selection=[...all];
           }
-          selection=[...all];
-        }
-        if(change.op==='insert'){
-          const anchor=keys[0]!;
-          const [r,c]=anchor.split(':').map(Number) as [number,number];
-          const span=priorSpans?.[anchor];
-          const y=change.side==='below'?r+(span?.rows??1):r;
-          const x=change.side==='right'?c+(span?.cols??1):c;
-          selection=[y+':'+x];
-          interaction.block=blk.id;
-        }
-        if(change.op==='transpose'){
-          const swap=(key:string)=>{
-            const [r,c]=key.split(':').map(Number) as [number,number];
-            return (c-1)+':'+(r+1);
-          };
-          selection=keys.map(swap);
-          remap=swap;
-          originalSelection=undefined;
-        }
-        if(change.op==='insert')originalSelection=undefined;
-        finish(grid,{
-          keys:selection,point:originalSelection,remap,keepSelection,
-          layout:spread,
-          afterSelection:()=>{
-            if(!keepSelection&&interaction.block===blk.id)selectCard(section.id);
-            updateChromeFromState(res.state);
-            if(change.op!=='style'&&change.op!=='borders'&&change.op!=='resetColor'&&change.op!=='rule')updateCount();
-            if(!findPanel.hidden)scan(false);
+          if(change.op==='insert'){
+            const anchor=keys[0]!;
+            const [r,c]=anchor.split(':').map(Number) as [number,number];
+            const span=priorSpans?.[anchor];
+            const y=change.side==='below'?r+(span?.rows??1):r;
+            const x=change.side==='right'?c+(span?.cols??1):c;
+            selection=[y+':'+x];
+            interaction.block=blk.id;
           }
-        });
-      }},documentId);
+          if(change.op==='transpose'){
+            const swap=(key:string)=>{
+              const [r,c]=key.split(':').map(Number) as [number,number];
+              return (c-1)+':'+(r+1);
+            };
+            selection=keys.map(swap);
+            remap=swap;
+            originalSelection=undefined;
+          }
+          if(change.op==='insert')originalSelection=undefined;
+          finish(grid,{
+            keys:selection,point:originalSelection,remap,keepSelection,
+            layout:spread,
+            afterSelection:()=>{
+              if(!keepSelection&&interaction.block===blk.id)selectCard(section.id);
+              updateChromeFromState(res.state);
+              if(change.op!=='style'&&change.op!=='borders'&&change.op!=='resetColor'&&change.op!=='rule')updateCount();
+              if(!findPanel.hidden)scan(false);
+            }
+          });
+        }};
+      },{error:()=>tip(res.message||'Could not update cells.')});
     }
   });
 }

@@ -1,3 +1,4 @@
+import {beginEdit} from './editor-commit.js';
 import type {DesktopCommandResultLike, DesktopViewStateLike} from './contracts.js';
 import {refreshFormat} from './core-formats.js';
 import {replayingText} from './core-history.js';
@@ -69,12 +70,16 @@ export function wireImeDraftInput(
     }
   };
 
+  let binding=0;
   let pending=Promise.resolve();
   const flush = async (): Promise<void> => {
-    pending=pending.catch(()=>{}).then(commit);
+    const bound=binding;
+    pending=pending.catch(()=>{}).then(()=>commit(bound));
     return pending;
   };
-  const commit = async (): Promise<void> => {
+  const commit = async (bound:number): Promise<void> => {
+    const owns=()=>bound===binding&&pendingDraftFlushes.get(draftKey)===flush;
+    if(!owns())return;
     clearIdleTimer();
     if(isComposing)return;
     if(el.matches('.adcn-title-input,.adcn-textarea,.table-header-input,.adcn-table-cell-input'))normalizeFieldValue(el);
@@ -82,31 +87,42 @@ export function wireImeDraftInput(
       const sent = el.value;
       const mark=activeInsertion(el);
       const prev=sessionState.currentState?.historyCursor?.undo;
-      const request=sessionState.begin();
-      const rewound=mark?.atStart&&sent===mark.initial?await rewindDraft(mark):undefined;
-      const res=rewound??await commitFn(sent);
-      if(!sessionState.accept(request,res.state)){
-        // A later acknowledgement can already include this edit. Retire only our own draft.
-        if(res.ok&&pendingDraftFlushes.get(draftKey)===flush){
-          lastCommitted=sent;
-          if(el.value===sent)pendingDraftFlushes.delete(draftKey);
+      const apply=beginEdit();
+      const rewound=mark?.atStart&&sent===mark.initial?await rewindDraft(mark,owns):undefined;
+      if(!owns())return;
+      const res=rewound?.result??await commitFn(sent);
+      // A structural table patch can rebind the same input to a different cell.
+      if(!owns())return;
+      const acknowledge=()=>{
+        lastCommitted=sent;
+        if(isComposing||el.value!==sent)return false;
+        pendingDraftFlushes.delete(draftKey);
+        return true;
+      };
+      apply(res,{
+        prepare:()=>{
+          if(!mark)return;
+          const tx=res.state.historyCursor?.undo;
+          if(rewound)mark.edits.length=rewound.remaining;
+          else if(tx&&tx!==prev)mark.edits.push(tx);
+        },
+        patch:()=>{
+          if(acknowledge()){
+            el.removeAttribute('aria-invalid');
+            onSilentCommit?.(res.state);
+            if(!findPanel.hidden)scan(false);
+          }
+          updateChromeFromState(res.state);
         }
-        return;
-      }
-      const tx=res.state.historyCursor?.undo;
-      if(mark&&!rewound&&res.ok&&tx&&tx!==prev)mark.edits.push(tx);
-      sessionState.patch(res.state);
-      if (res.ok) {
-        el.removeAttribute('aria-invalid');
-        lastCommitted = sent;
-        if(el.value===sent)pendingDraftFlushes.delete(draftKey);
-        onSilentCommit?.(res.state);
-        if(!findPanel.hidden)scan(false);
-      } else {
-        el.setAttribute('aria-invalid','true');
-        pendingDraftFlushes.set(draftKey, flush);
-      }
-      updateChromeFromState(res.state,res.ok?undefined:el);
+      },{
+        stale:()=>{if(res.ok)acknowledge()},
+        error:()=>{
+          if(isComposing||el.value!==sent)return;
+          if(mark&&rewound)mark.edits.length=rewound.remaining;
+          el.setAttribute('aria-invalid','true');
+          return {refresh:'patch',settle:()=>updateChromeFromState(res.state,el)};
+        }
+      });
     } else {
       pendingDraftFlushes.delete(draftKey);
       updateRedo();
@@ -121,6 +137,7 @@ export function wireImeDraftInput(
     if(!activeIdleTimers.has(draftKey))firstInput=performance.now();
     clearIdleTimer();
     const timer = setTimeout(() => {
+      if(activeIdleTimers.get(draftKey)!==timer||pendingDraftFlushes.get(draftKey)!==flush)return;
       activeIdleTimers.delete(draftKey);
       if (isComposing) {
         return;
@@ -128,11 +145,11 @@ export function wireImeDraftInput(
       void (async () => {
         await flush();
         if(pendingDraftFlushes.size)return;
-        const request=sessionState.begin();
+        const apply=beginEdit();
         const failed=await api.idleSave();
-        if(failed&&sessionState.accept(request,failed.state)){
-          sessionState.patch(failed.state);
-          updateChromeFromState(failed.state);
+        if(failed){
+          const paint=()=>updateChromeFromState(failed.state);
+          apply(failed,{patch:paint},{error:()=>({refresh:'patch',settle:paint})});
         }else if(sessionState.currentState)paintSaveStatus(sessionState.currentState);
       })();
     }, Math.min(650,Math.max(0,2500-(performance.now()-firstInput))));
@@ -161,17 +178,23 @@ export function wireImeDraftInput(
     }
   });
   el.addEventListener('change', () => {
-    if (!isComposing) {
+    if (!isComposing && el.value!==lastCommitted && !pendingDraftFlushes.has(draftKey))pendingDraftFlushes.set(draftKey,flush);
+    if (!isComposing && pendingDraftFlushes.get(draftKey)===flush) {
       void flush();
     }
   });
   el.addEventListener('blur', () => {
-    if (!isComposing && pendingDraftFlushes.has(draftKey)) {
+    if (!isComposing && pendingDraftFlushes.get(draftKey)===flush) {
       void flush();
     }
   });
   // A grid patch is already committed. Keep native input and its dirty baseline together.
   return (value:string,newKey?:string)=>{
+    binding++;
+    if(pendingDraftFlushes.get(draftKey)===flush){
+      clearIdleTimer();
+      pendingDraftFlushes.delete(draftKey);
+    }
     if(newKey)el.dataset.draftKey=draftKey=newKey;
     el.value=initialValue=lastCommitted=previousText=value;
     editedCells.delete(el);

@@ -1,12 +1,12 @@
 import type {Input, ViewBlock} from './contracts.js';
 import {draftsReady} from './core-draft-queue.js';
 import {persist, stored} from './core-preferences.js';
-import {renderState} from './editor-store.js';
+import {beginEdit} from './editor-commit.js';
 import {type Group, starter} from './extensions-groups.js';
 import {defaultStyle, extensionNames, extensionStyle, icIcons, officeIcons} from './extensions-library.js';
 import {wireSheetDrag} from './interaction-drag-source.js';
 import {insertTool} from './interaction-insert.js';
-import {WIRED_TAG_IDS, api, el, isBrowseMode, isDocReadOnly, pick, plainDelete, sessionState, t} from './runtime.js';
+import {WIRED_TAG_IDS, api, el, isBrowseMode, isDocReadOnly, pick, plainDelete, t} from './runtime.js';
 import {type MenuChoices, button, details, panel, panelActions, popup, showPanel, tip} from './ui-dialogs.js';
 import {esc, icon} from './ui-icons.js';
 import {standardColors, toolColor} from './ui-palette.js';
@@ -123,11 +123,9 @@ export function styleDialog(key:string,target?:{block:ViewBlock;section:string})
     if(target){
       const {block,section}=target;
       if(!await draftsReady())return;
-      const request=sessionState.begin();
+      const commit=beginEdit();
       const result=await api.ic({action:'record',section,block:block.id,input:{...block.record!,extensionStyle:draft},browse:false});
-      if(!sessionState.accept(request,result.state))return;
-      if(!result.ok){tip(result.message??'Unable to save properties.');return}
-      panel.close();renderState(result.state);
+      commit(result,{prepare:()=>panel.close()},{error:()=>tip(result.message??'Unable to save properties.')});
     }else if(persist('extension-style:'+key,draft)){
       panel.close();renderTools();
     }

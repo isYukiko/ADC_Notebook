@@ -1,4 +1,4 @@
-import {commitEdit} from './core-commands.js';
+import {beginEdit} from './editor-commit.js';
 import {draftsReady} from './core-draft-queue.js';
 import {applyHistory} from './core-history.js';
 import {enqueueDocument} from './core-history-log.js';
@@ -51,11 +51,10 @@ export async function removeTags(selection:HTMLElement[]){
     deleting=true;
     try{
       if(!await draftsReady()||sessionState.currentState?.activeDocumentId!==doc)return;
-      const request=sessionState.begin();
+      const commit=beginEdit();
       const result=await api.edit({action:'deleteTags',documentId:doc,ids:[...ids],headingOnly});
-      if(!sessionState.accept(request,result.state))return;
-      if(!result.ok){tip(result.message??'Could not delete selection.');return}
-      if(!commitEdit(result,point,{
+      if(!commit(result,{
+        before:point,
         prepare:()=>interaction.reset(),
         settle:()=>{
           if(previous){
@@ -63,7 +62,7 @@ export async function removeTags(selection:HTMLElement[]){
             if(node)selectCanvasTag(node);
           }else if(point?.mode==='Selected')clearCanvasSelection();
         }
-      },doc))return;
+      },{error:()=>tip(result.message??'Could not delete selection.')}))return;
       const deleted=result.state.documents.find(d=>d.id===doc)!;
       tip(pick('Deleted '+summary+'.','已删除 '+summary+'。'));
       const notice=el('notice');

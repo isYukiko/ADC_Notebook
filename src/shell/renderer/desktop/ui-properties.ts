@@ -1,7 +1,7 @@
-import type {Command, DesktopViewStateLike, Metadata, ViewBlock} from './contracts.js';
+import type {Command, Metadata, ViewBlock} from './contracts.js';
 import {runAction} from './core-commands.js';
 import {textRedos} from './core-history-log.js';
-import {renderState} from './editor-store.js';
+import {beginEdit} from './editor-commit.js';
 import {pinTable} from './render-layout.js';
 import {renderedBlocks} from './render-reuse.js';
 import {layoutPages, spread} from './render-zoom.js';
@@ -168,65 +168,71 @@ export function properties(pane:HTMLElement,data:Metadata,command:(tags:Metadata
     if(composing||!pendingDraftFlushes.has(draftKey))return;
     const edit=draft;
     const changedLevel=edit.action==='properties'&&last.action==='properties'&&edit.level!==last.level;
-    let state:DesktopViewStateLike|undefined;
-    if(JSON.stringify(edit)!==JSON.stringify(last)){
-      const request=sessionState.begin();
-      const result=await api.edit(edit);
-      if(!sessionState.accept(request,result.state)){
-        if(result.ok&&edit===draft&&!composing){last=edit;clear()}
-        return;
-      }
-      if(!result.ok){
-        if(edit!==draft)return;
-        if(name){tip(result.message??'Check the document name.');name.focus();return}
-        clear();
-        if(!pendingDraftFlushes.size)renderState(result.state);
-        tip(result.message??'Could not update properties.');return;
-      }
-      last=edit;
-      state=result.state;
-
-    }
-    if(edit!==draft||composing)return;
-    clear();
-    if(name)details.querySelector('.form-error')?.remove();
-    if(!state){if(sessionState.currentState)updateChromeFromState(sessionState.currentState);return}
-    const tableSelector=kind==='table'&&edit.action==='properties'&&edit.block?'[data-block="'+CSS.escape(edit.block)+'"] .adcn-table':null;
-    const grid=tableSelector?docView?.querySelector<HTMLTableElement>(tableSelector):null;
-    const restoreView=grid?pinTable(grid):undefined;
-    if(edit.action==='properties'&&edit.block&&(kind==='image'||kind==='table')&&
-       !!edit.tags.showCoordinates===!!data.showCoordinates&&state.activeDocumentId===sessionState.currentState?.activeDocumentId){
-      const blocks=new Map(state.sections.flatMap(s=>s.blocks.filter(b=>b.kind===kind).map(b=>[b.id,b] as const)));
-      const pane=el('pane-center'),top=pane.scrollTop;
-      for(const node of pane.querySelectorAll<HTMLElement>('.adcn-block-item.'+kind)){
-        const block=blocks.get(node.dataset.block!);
-        if(block){syncCaption(node,block);renderedBlocks.set(node,block)}
-      }
-      sessionState.patch(state);updateChromeFromState(state);
-      if(spread)layoutPages();
-      if(restoreView)restoreView();else pane.scrollTop=top;
+    const acknowledge=()=>{
+      if(edit!==draft||composing)return false;
+      clear();
+      if(name)details.querySelector('.form-error')?.remove();
+      return true;
+    };
+    if(JSON.stringify(edit)===JSON.stringify(last)){
+      if(acknowledge()&&sessionState.currentState)updateChromeFromState(sessionState.currentState);
       return;
     }
-    if(pendingDraftFlushes.size||(!name&&!controls[0]?.isConnected&&document.activeElement?.matches('[data-draft-key]'))){
-      sessionState.patch(state);updateChromeFromState(state);return;
-    }
-    const focus=controls.find(c=>c===document.activeElement);
-    const caret=focus instanceof HTMLInputElement?focus.selectionStart:null;
-    const raw=focus?.value;
-    renderState(state);
-    if(restoreView&&tableSelector)restoreView(docView?.querySelector<HTMLTableElement>(tableSelector)??undefined);
-    if(focus&&!name){
-      const field=document.getElementById(focus.id);
-      field?.focus({preventScroll:true});
-      if(caret!==null&&field instanceof HTMLInputElement){
-        if(raw!==undefined)field.value=raw;
-        field.setSelectionRange(caret,caret);
+    const apply=beginEdit();
+    const result=await api.edit(edit);
+    const state=result.state;
+    apply(result,()=>{
+      last=edit;
+      if(!acknowledge())return false;
+      const tableSelector=kind==='table'&&edit.action==='properties'&&edit.block?'[data-block="'+CSS.escape(edit.block)+'"] .adcn-table':null;
+      const grid=tableSelector?docView?.querySelector<HTMLTableElement>(tableSelector):null;
+      const restoreView=grid?pinTable(grid):undefined;
+      if(edit.action==='properties'&&edit.block&&(kind==='image'||kind==='table')&&
+         !!edit.tags.showCoordinates===!!data.showCoordinates&&state.activeDocumentId===sessionState.currentState?.activeDocumentId){
+        return {patch:()=>{
+          const blocks=new Map(state.sections.flatMap(s=>s.blocks.filter(b=>b.kind===kind).map(b=>[b.id,b] as const)));
+          const pane=el('pane-center'),top=pane.scrollTop;
+          for(const node of pane.querySelectorAll<HTMLElement>('.adcn-block-item.'+kind)){
+            const block=blocks.get(node.dataset.block!);
+            if(block){syncCaption(node,block);renderedBlocks.set(node,block)}
+          }
+          updateChromeFromState(state);
+          if(spread)layoutPages();
+          if(restoreView)restoreView();else pane.scrollTop=top;
+        }};
       }
-    }
-    if(changedLevel&&headingId){
-      const card=document.querySelector<HTMLElement>('.adcn-section-card[data-section="'+CSS.escape(headingId)+'"]');
-      if(card){expandPath(card);card.querySelector('.adcn-section-head')?.scrollIntoView({block:'nearest'})}
-    }
+      if(pendingDraftFlushes.size||(!name&&!controls[0]?.isConnected&&document.activeElement?.matches('[data-draft-key]'))){
+        return {patch:()=>updateChromeFromState(state)};
+      }
+      const focus=controls.find(c=>c===document.activeElement);
+      const caret=focus instanceof HTMLInputElement?focus.selectionStart:null;
+      const raw=focus?.value;
+      return {settle:()=>{
+        if(restoreView&&tableSelector)restoreView(docView?.querySelector<HTMLTableElement>(tableSelector)??undefined);
+        if(focus&&!name){
+          const field=document.getElementById(focus.id);
+          field?.focus({preventScroll:true});
+          if(caret!==null&&field instanceof HTMLInputElement){
+            if(raw!==undefined)field.value=raw;
+            field.setSelectionRange(caret,caret);
+          }
+        }
+        if(changedLevel&&headingId){
+          const card=document.querySelector<HTMLElement>('.adcn-section-card[data-section="'+CSS.escape(headingId)+'"]');
+          if(card){expandPath(card);card.querySelector('.adcn-section-head')?.scrollIntoView({block:'nearest'})}
+        }
+      }};
+    },{
+      stale:()=>{if(result.ok&&edit===draft&&!composing){last=edit;clear()}},
+      error:()=>{
+        if(edit!==draft||composing)return;
+        if(name){tip(result.message??'Check the document name.');name.focus();return}
+        clear();
+        const explain=()=>tip(result.message??'Could not update properties.');
+        if(pendingDraftFlushes.size)explain();
+        else return {refresh:'render',settle:explain};
+      }
+    });
   };
   const flush=()=>{
     propertyQueue=propertyQueue.catch(()=>{}).then(commit);

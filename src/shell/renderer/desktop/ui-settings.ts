@@ -2,7 +2,6 @@ import type {ArchiveAction} from './contracts.js';
 import {draftsReady} from './core-draft-queue.js';
 import {saveDocument} from './core-history.js';
 import {binding} from './core-shortcuts.js';
-import {renderState} from './editor-store.js';
 import {autoWrap, flipWrap} from './render-math.js';
 import {refreshEquationViews} from './render-refresh.js';
 import {api, el, homeView, isBrowseMode, pick, sessionState, t} from './runtime.js';
@@ -24,7 +23,7 @@ async function switchLanguage(next:UiI18n.Lang){
   updateLocation();
   if(!sessionState.currentState)return;
   if(sessionState.currentState.layout.activeView==='document')await draftsReady();
-  if(sessionState.currentState)renderState(sessionState.currentState);
+  sessionState.repaint();
 }
 
 const openMathReference=()=>{

@@ -98,6 +98,12 @@ test('an authoritative discard may restore a lower revision but a late refresh c
 // Type-check the public boundary, including the two metadata writes that bypassed
 // top-level assignment checks. These statements never run.
 function readOnlyView(store:typeof import('../../src/shell/renderer/desktop/runtime.js').sessionState){
+  // @ts-expect-error feature code cannot publish unvalidated local edits
+  store.patch(snapshot(6));
+  // @ts-expect-error feature code cannot publish unvalidated full renders
+  store.present(snapshot(6));
+  // @ts-expect-error tickets must be owned by a single commit
+  store.begin();
   // @ts-expect-error only the store can publish a snapshot
   store.currentState=snapshot(6);
   // @ts-expect-error use setZoom

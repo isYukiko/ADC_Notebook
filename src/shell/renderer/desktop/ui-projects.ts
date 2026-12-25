@@ -1,7 +1,7 @@
 import {runTransition} from './core-commands.js';
 import {draftsReady} from './core-draft-queue.js';
 import {tagFilter} from './core-view-state.js';
-import {renderState} from './editor-store.js';
+import {beginEdit} from './editor-commit.js';
 import {api, el, inputNewProject, interaction, pick, sessionState, t} from './runtime.js';
 import {button, details, panel, panelActions, showPanel, tip} from './ui-dialogs.js';
 import {esc} from './ui-icons.js';
@@ -65,21 +65,20 @@ export function updateLocation(){
 
 export async function changeLocation(id:string){
   if(!await draftsReady())return;
-  const request=sessionState.begin();
+  const commit=beginEdit('transition');
   const res=await api.changeLocation(id);
-  if(!res||!sessionState.accept(request,res.state,'transition'))return;
-  if(!res.ok){updateChromeFromState(res.state);tip(res.message??'Could not change storage.');return}
-  renderState(res.state);tip('Project saved in the new location.');
+  if(!res)return;
+  if(commit(res,{},{error:()=>{
+    updateChromeFromState(res.state);
+    tip(res.message??'Could not change storage.');
+  }}))tip('Project saved in the new location.');
 }
 
 export async function openProject(reconnect?:string){
   if(!await draftsReady())return;
-  const request=sessionState.begin();
+  const commit=beginEdit('transition');
   const res=await api.openProject(reconnect);
-  if(!res||!sessionState.accept(request,res.state,'transition'))return;
-  if(!res.ok){tip(res.message??'Cannot open this project.');return}
-  renderState(res.state);
-  if(res.message)tip(res.message);
+  if(res&&commit(res,{},{error:()=>tip(res.message??'Cannot open this project.')})&&res.message)tip(res.message);
 }
 
 let importing=false;
@@ -89,17 +88,25 @@ export async function importDocument(kind:'word'|'markdown',file?:File){
   importing=true;
   try{
     if(!await draftsReady())return;
-    const request=sessionState.begin();
+    const commit=beginEdit('transition');
     const result=await (kind==='word'?api.importWord(file):api.importMarkdown(file));
-    if(!result||!sessionState.accept(request,result.state,'transition'))return;
+    if(!result)return;
     const dialog=el('create-doc') as HTMLDialogElement;
-    if(dialog.open)dialog.close();
-    if(result.ok||result.state.activeDocumentId!==sessionState.currentState?.activeDocumentId){
-      interaction.section=null;interaction.block=null;interaction.host=null;tagFilter.clear();sessionState.setStatusNote('');
-      renderState(result.state);
-      el('pane-center').scrollTop=0;
-    }
-    if(result.message)tip(result.message);
+    const prepare=()=>{
+      if(dialog.open)dialog.close();
+      interaction.section=null;interaction.block=null;interaction.host=null;
+      tagFilter.clear();sessionState.setStatusNote('');
+    };
+    const settle=()=>{el('pane-center').scrollTop=0};
+    const applied=commit(result,{prepare,settle},{error:()=>{
+      if(dialog.open)dialog.close();
+      if(result.message)tip(result.message);
+      if(result.state.activeDocumentId!==sessionState.currentState?.activeDocumentId){
+        prepare();
+        return {refresh:'render',settle};
+      }
+    }});
+    if(applied&&result.message)tip(result.message);
   }catch{tip(kind==='word'?'Cannot read this Word document. Choose a valid, unencrypted .docx file.':'Could not import this file. Please try Import Markdown again.')}
   finally{importing=false}
 }

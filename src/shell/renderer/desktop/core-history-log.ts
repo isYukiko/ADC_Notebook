@@ -10,18 +10,21 @@ export type TextRedo={key:string;before:string;after:string;caret:number};
 
 export const textRedos:TextRedo[]=[];
 
-export async function rewindDraft(mark:InsertBoundary){
+export async function rewindDraft(mark:InsertBoundary,owns:()=>boolean){
   let result:DesktopCommandResultLike|undefined;
   let state=sessionState.currentState!;
-  while(mark.edits.length&&state.activeDocumentId===mark.doc&&state.historyCursor?.undo===mark.edits.at(-1)){
+  let remaining=mark.edits.length;
+  const generation=sessionState.generation;
+  while(remaining&&owns()&&generation===sessionState.generation&&state.activeDocumentId===mark.doc&&
+        state.historyCursor?.undo===mark.edits[remaining-1]){
     const doc=state.documents.find(d=>d.id===mark.doc);
     if(!doc)break;
     result=await api.undo({documentId:mark.doc,revision:doc.revision});
-    if(!result.ok)return result;
-    mark.edits.pop();
+    if(!result.ok)break;
+    remaining--;
     state=result.state;
   }
-  return result;
+  return result?{result,remaining}:undefined;
 }
 
 export const editedCells=new WeakSet<Element>();

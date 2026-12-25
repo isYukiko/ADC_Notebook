@@ -1,12 +1,11 @@
-import {commitEdit} from './core-commands.js';
+import {beginEdit} from './editor-commit.js';
 import {draftsReady} from './core-draft-queue.js';
 import {refreshFormat} from './core-formats.js';
 import {type DraftField, enqueueDocument, textRedos} from './core-history-log.js';
 import {persist, stored} from './core-preferences.js';
-import {renderState} from './editor-store.js';
 import {editorPoint} from './interaction-point.js';
 import {renderedBlocks, renderedHeadings} from './render-reuse.js';
-import {api, el, isBrowseMode, sessionState} from './runtime.js';
+import {api, el, isBrowseMode} from './runtime.js';
 import {tip} from './ui-dialogs.js';
 import {
   centerText,
@@ -64,34 +63,36 @@ export async function formatText(format:Format|'center',size?:number,chosen?:str
   if(!await draftsReady())return;
   const section=document.activeElement?.closest<HTMLElement>('.adcn-section-card')?.dataset.section;
   const beforeFormat=editorPoint();
-  const request=sessionState.begin();
+  const commit=beginEdit();
   const res=format==='center'
     ?section&&'block' in range?await api.edit({action:'alignText',section,block:range.block,alignment:TableEditing.nextAlignment(centerText.dataset.align)}):null
     :await api.edit({action:'format',...range,format,color,size});
-  if(!res||!sessionState.accept(request,res.state))return;
-  if(!res.ok){tip(res.message||'Select text first.');return}
+  if(!res)return;
   const point=beforeFormat?.mode==='Editing'?beforeFormat:undefined;
-  commitEdit(res,point,{format:true,after:point,patch:()=>{
+  commit(res,()=>{
+    const history={before:point,format:true,after:point};
     // A native size picker can own focus. Restore the source selection even then.
     const key='heading' in range?'title:'+range.heading:'blk:'+range.block;
     const selector='[data-draft-key="'+CSS.escape(key)+'"]';
     const field=document.querySelector<DraftField>(selector);
     const refresh=field&&refreshFormat.get(field);
-    if(!field||!refresh){renderState(res.state);return}
+    if(!field||!refresh)return history;
     // Formatting only changes marks. Keep the live editor, scroll offsets and
     // measured heights of nearby equations intact.
-    sessionState.patch(res.state);
-    textRedos.length=0;
-    const owner=field.closest<HTMLElement>('.adcn-block-item,.adcn-section-card');
-    if(owner){renderedBlocks.delete(owner);renderedHeadings.delete(owner)}
-    refresh(res.state);
-    updateChromeFromState(res.state);
-    if(!findPanel.hidden)scan(false);
-    if(field.value===range.source&&formatBar.contains(document.activeElement)&&selection){
-      field.focus({preventScroll:true});
-    }
-    if(document.activeElement===field)rememberSelection();
-  }},beforeFormat?.doc);
+    return {...history,patch:()=>{
+      textRedos.length=0;
+      const owner=field.closest<HTMLElement>('.adcn-block-item,.adcn-section-card');
+      if(owner){renderedBlocks.delete(owner);renderedHeadings.delete(owner)}
+      refresh(res.state);
+      updateChromeFromState(res.state);
+      if(!findPanel.hidden)scan(false);
+    },settle:()=>{
+      if(field.value===range.source&&formatBar.contains(document.activeElement)&&selection){
+        field.focus({preventScroll:true});
+      }
+      if(document.activeElement===field)rememberSelection();
+    }};
+  },{error:()=>tip(res.message||'Select text first.')});
 }
 
 export function bindUiFormatting(){
