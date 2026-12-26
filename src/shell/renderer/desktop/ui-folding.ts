@@ -4,7 +4,7 @@ import {type SectionView, renderStateFlags} from './render-reuse.js';
 import {schedulePages, spread} from './render-zoom.js';
 import {el, pick, sessionState, t} from './runtime.js';
 import {filterFiles} from './ui-file-list.js';
-import {labelFor, tagType} from './ui-tool-schema.js';
+import {filterKey, filterLabel} from './ui-tool-schema.js';
 
 export function toggleFold(id:string){
   if(folded.has(id))folded.delete(id);else folded.add(id);
@@ -20,15 +20,24 @@ function updateFoldControl(control:HTMLElement,closed:boolean,number:string){
 // Sections are in reading order. Retain the path to each matching block.
 function matchingSections(){
   if(!tagFilter.size)return;
-  const path:SectionView[]=[],matches=new Set<string>();
+  const path:SectionView[]=[],sections=new Set<string>(),blocks=new Set<string>();
+  const missing=new Set(tagFilter);
   for(const section of sessionState.currentState?.sections??[]){
     while(path.length&&path.at(-1)!.level>=section.level)path.pop();
     path.push(section);
-    if(section.blocks.some(block=>tagFilter.has(tagType(block))))
-      for(const parent of path)matches.add(parent.id);
+    let matched=false;
+    for(const block of section.blocks){
+      const key=filterKey(block);
+      if(!tagFilter.has(key))continue;
+      missing.delete(key);
+      blocks.add(block.id);
+      matched=true;
+    }
+    if(matched)for(const parent of path)sections.add(parent.id);
   }
-  if(matches.size)return matches;
-  tagFilter.clear();
+  // A deleted or renamed last instance must not leave an invisible filter active.
+  for(const key of missing)tagFilter.delete(key);
+  return blocks.size?{sections,blocks}:undefined;
 }
 
 export function applyFold(){
@@ -39,7 +48,7 @@ export function applyFold(){
     let depth=4;
     document.querySelectorAll<HTMLElement>(selector).forEach(node=>{
       const level=Number(node.dataset.level),id=node.dataset.section!;
-      const hidden=level>depth||!!matches&&!matches.has(id);
+      const hidden=level>depth||!!matches&&!matches.sections.has(id);
       if(node.hidden!==hidden)node.hidden=hidden;
       if(hidden)return;
       const closed=folded.has(id);
@@ -52,7 +61,7 @@ export function applyFold(){
     if(!control)return;
     let child=b.parentElement!.nextElementSibling?.firstElementChild as HTMLElement|null;
     if(matches){
-      while(child&&Number(child.dataset.level)>Number(b.dataset.level)&&!matches.has(child.dataset.section!))
+      while(child&&Number(child.dataset.level)>Number(b.dataset.level)&&!matches.sections.has(child.dataset.section!))
         child=child.parentElement!.nextElementSibling?.firstElementChild as HTMLElement|null;
     }
     control.hidden=!child||Number(child.dataset.level)<=Number(b.dataset.level);
@@ -62,7 +71,7 @@ export function applyFold(){
     card.classList.toggle('closed',closed);
     card.querySelectorAll<HTMLElement>('.adcn-section-num').forEach(n=>updateFoldControl(n,closed,n.textContent!));
     card.querySelectorAll<HTMLElement>('.adcn-block-item').forEach(b=>{
-      const hide=closed||!!matches&&!tagFilter.has(b.dataset.kind!);
+      const hide=closed||!!matches&&!matches.blocks.has(b.dataset.block!);
       if(b.hidden!==hide)b.hidden=hide;
     });
   });
@@ -70,7 +79,7 @@ export function applyFold(){
   const filter=el('tag-filter'),badge=filter.querySelector('span')!;
   filter.classList.toggle('sel',!!matches);
   badge.hidden=!matches;badge.textContent=String(tagFilter.size);
-  filter.title=matches?t('Filter by Tag')+' · '+Array.from(tagFilter,labelFor).join(', '):t('Filter by Tag');
+  filter.title=matches?t('Filter by Tag')+' · '+Array.from(tagFilter,filterLabel).join(', '):t('Filter by Tag');
   if(spread)schedulePages();
 }
 

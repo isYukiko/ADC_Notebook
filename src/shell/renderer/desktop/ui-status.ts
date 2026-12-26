@@ -7,12 +7,13 @@ import {
   api,
   docView,
   el,
+  homeView,
   interaction,
   isBrowseMode,
   pendingDraftFlushes,
   pick,
   sessionState,
-  statusBarEl,
+  offlineStatus,
   t
 } from './runtime.js';
 import {loadImage} from './tags-image-controls.js';
@@ -139,7 +140,17 @@ function updateError(state:DesktopViewStateLike,failedField?:HTMLElement){
   scheduleError();
 }
 
-// Checkpoint failures and manual saves update only the indicator.
+// Patching the markers keeps cover previews, scroll position and keyboard focus intact.
+export function paintHomeDrafts(){
+  const dirty=new Set(sessionState.currentState?.dirtyDocuments);
+  homeView?.querySelectorAll<HTMLElement>('[data-home-doc]').forEach(node=>{
+    const unsaved=dirty.has(node.dataset.homeDoc!);
+    node.toggleAttribute('data-dirty',unsaved);
+    if(unsaved)node.setAttribute('aria-description',t('Unsaved'));
+    else node.removeAttribute('aria-description');
+  });
+}
+
 let saveFailure:{project:string;message?:string}|undefined;
 
 export function paintSaveStatus(state:DesktopViewStateLike){
@@ -150,8 +161,10 @@ export function paintSaveStatus(state:DesktopViewStateLike){
   el('doc-tag-list').toggleAttribute('data-unsaved',pending||failed);
   if(!indicator)return;
   indicator.dataset.state=failed?'error':pending?'saving':'saved';
-  const label=failed?pick('Save Failed','保存失败'):pending?pick('Unsaved','未保存'):
-    state.activeProjectId?t('Saved'):t('Ready');
+  const count=state.layout.activeView==='home'?state.dirtyDocuments?.length??0:0;
+  const summary=count?pick(count+(count===1?' unsaved document':' unsaved documents'),count+' 个文档未保存'):'';
+  const label=failed?pick('Save Failed','保存失败')+(summary?' · '+summary:''):
+    summary||(pending?t('Unsaved'):state.activeProjectId?t('Saved'):t('Ready'));
   if(indicator.textContent!==label)indicator.textContent=label;
   if(failed){
     const message=(saveFailure?.project===state.activeProjectId&&saveFailure?.message)||state.lastError||
@@ -165,34 +178,41 @@ export function paintSaveStatus(state:DesktopViewStateLike){
   }else{
     indicator.onclick=null;indicator.onkeydown=null;
     for(const attr of ['title','role','tabindex'])indicator.removeAttribute(attr);
+    if(count&&!state.readOnly)indicator.title=shortcutHints(pick(
+      'Press Ctrl+S to save all documents in this project.','按 Ctrl+S 保存当前项目的全部文档。'));
   }
 }
 
-let lastStatusMarkup='';
+const browsePill=document.querySelector<HTMLElement>('#editor-status .browse-pill')!;
+const exportStatus=document.querySelector<HTMLElement>('#adcn-statusbar .export-status')!;
+const counts=el('document-counts');
 
 export function updateChromeFromState(state: DesktopViewStateLike,failedField?:HTMLElement): void {
   updateRedo();
   updateError(state,failedField);
   requestModeUpdate();
-  if (statusBarEl) {
-    const s = state.statusBar;
-    const browsePill=state.layout.activeView==='document'&&sessionState.browseMode?'<span class="browse-pill">'+esc(t('Browse Mode'))+'</span>':'';
-    const markup='<span id="save-indicator" aria-live="polite"></span>'+browsePill+'<span class="export-status">'+esc(sessionState.extraStatusNote.split(':')[0]??'')+'</span><span class="space"></span><span id="document-counts">'+
-      (state.layout.activeView==='home'?t('Project Home'):pick(s.sectionCount+' sections '+s.blockCount+' blocks',s.sectionCount+' 个章节 · '+s.blockCount+' 个块'))+'</span>';
-    // Keep the live save indicator and its focus across unchanged revisions.
-    if(markup!==lastStatusMarkup||!statusBarEl.firstElementChild){
-      statusBarEl.innerHTML=markup;
-      lastStatusMarkup=markup;
-    }
-    if(statusBarEl.title!==sessionState.extraStatusNote)statusBarEl.title=sessionState.extraStatusNote;
-    paintSaveStatus(state);
+  const s=state.statusBar;
+  const browse=state.layout.activeView==='document'&&sessionState.browseMode;
+  if(browsePill.hidden===browse)browsePill.hidden=!browse;
+  if(browse&&browsePill.textContent!==t('Browse Mode'))browsePill.textContent=t('Browse Mode');
+  if(exportStatus.title!==sessionState.extraStatusNote){
+    exportStatus.title=sessionState.extraStatusNote;
+    exportStatus.textContent=sessionState.extraStatusNote.split(':')[0]??'';
   }
+  const summary=state.layout.activeView==='home'?t('Project Home'):
+    pick(s.sectionCount+' sections '+s.blockCount+' blocks',s.sectionCount+' 个章节 · '+s.blockCount+' 个块');
+  if(counts.textContent!==summary)counts.textContent=summary;
+  paintSaveStatus(state);
 }
 
 let requestLocationChange:(id:string)=>void;
 
-export function bindErrorNotice(onChangeLocation:(id:string)=>void){
+export function bindStatusBar(onChangeLocation:(id:string)=>void){
   requestLocationChange=onChangeLocation;
+  offlineStatus?.addEventListener('click',()=>{
+    const id=sessionState.currentState?.activeProjectId;
+    if(id)void showFolder(id);
+  });
   if(errorBanner){
     errorBanner.onmousedown=e=>e.preventDefault();
     errorBanner.onmouseenter=pauseError;

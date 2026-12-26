@@ -35,7 +35,7 @@ export function renderLocalKatexSample(tex: string, displayMode: boolean): strin
  */
 export function createShellEnvironmentInfo(
   platform: string,
-  appVersion = '0.1.0',
+  appVersion: string = require('../../../package.json').version,
 ): ShellEnvironmentInfo {
   const katexWithVersion = katex as unknown as { version?: string };
   return {

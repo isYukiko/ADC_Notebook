@@ -149,6 +149,7 @@ test('mount-point: renders PRD 5.2 KaTeX samples offline and rejects invalid TeX
 
   assert.throws(() => renderLocalKatexSample('\\unknownCommandXYZ{1}', false));
   const env = createShellEnvironmentInfo('win32');
+  assert.equal(env.appVersion, JSON.parse(fs.readFileSync(path.join(__dirname, '../../../package.json'), 'utf8')).version);
   assert.equal(env.mountElementId, DEFAULT_MOUNT_ELEMENT_ID);
 });
 

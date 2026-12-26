@@ -5,7 +5,7 @@ import {enqueueDocument} from './core-history-log.js';
 import {folded, shellState} from './core-view-state.js';
 import {selectCanvasTag} from './interaction-navigation.js';
 import {editorPoint} from './interaction-point.js';
-import {clearCanvasSelection, headingOnlyDelete, tagId, tagNodes} from './interaction-selection.js';
+import {clearCanvasSelection, headingOnlyAction, tagId, tagNodes} from './interaction-selection.js';
 import {api, el, interaction, isDocReadOnly, pick, sessionState, t} from './runtime.js';
 import {button, closePanel, panel, panelActions, showPanel, tip} from './ui-dialogs.js';
 import {esc} from './ui-icons.js';
@@ -35,7 +35,7 @@ export async function removeTags(selection:HTMLElement[]){
   for(const row of sessionState.currentState.sections){
     if(branchLevel&&row.level<=branchLevel)branchLevel=0;
     if(!branchLevel&&ids.has(row.id)){
-      if(headingOnlyDelete(row)){headingOnly.push(row.id);continue}
+      if(headingOnlyAction(row.id)){headingOnly.push(row.id);continue}
       branchLevel=row.level;
     }
     if(!branchLevel)continue;

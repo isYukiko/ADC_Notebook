@@ -133,6 +133,9 @@ namespace TableEditing {
   export function selection(){
     return active?.selection();
   }
+  export function selectionDimensions(table:HTMLTableElement){
+    return active?.table===table?active.dimensions():undefined;
+  }
   // Remember addresses, never DOM nodes. Keep recent tables across document renders.
   const recentCells=new Map<string,string>();
   export function editLast(table:HTMLTableElement){
@@ -142,16 +145,18 @@ namespace TableEditing {
   export function restore(table:HTMLTableElement,keys:string[],point?:CellSelection){
     grids.get(table)?.restore(keys,point);
   }
+  const cellStatus='#cell-stats,#table-dimensions';
+  const selectionControls=cellStatus+',#cell-bar,#paint-options,#adcn-context-menu';
   document.addEventListener('pointerdown',e=>{
     if(!active)return;
     const target=e.target as Element;
     // Tools uses the cell's owning table as its insertion anchor.
     if(e.button===0&&target.closest('#tools-tab,#toolbox-list [data-tag]'))return;
-    if(!active.table.contains(target)&&!target.closest('#cell-bar,#paint-options,#adcn-context-menu,.grid-axes,#btn-undo,#btn-redo'))clear();
+    if(!active.table.contains(target)&&!target.closest(selectionControls+',.grid-axes,#btn-undo,#btn-redo'))clear();
   },true);
   document.addEventListener('focusin',event=>{
     if(active&&!active.table.contains(event.target as Node)&&
-        !(event.target as Element).closest('#cell-bar,#paint-options,#adcn-context-menu'))clear();
+        !(event.target as Element).closest(selectionControls))clear();
   });
   document.addEventListener('copy',event=>{
     if(active&&event.clipboardData&&active.copySelection(event.clipboardData))event.preventDefault();
@@ -160,7 +165,8 @@ namespace TableEditing {
     if(active&&!active.isReadOnly()&&event.clipboardData&&active.copySelection(event.clipboardData,true))event.preventDefault();
   });
   document.addEventListener('paste',event=>{
-    if(!active||!(event.target instanceof Element)||!active.table.contains(event.target))return;
+    if(!active||!(event.target instanceof Element)||document.querySelector('dialog[open]'))return;
+    if(!active.table.contains(event.target)&&event.target!==document.body&&!event.target.closest(cellStatus))return;
     if(active.isReadOnly()){event.stopImmediatePropagation();event.preventDefault();return}
     const text=event.clipboardData?.getData('text/plain');
     if(!text||event.target instanceof HTMLTextAreaElement&&!text.includes('\t'))return;
@@ -250,6 +256,20 @@ namespace TableEditing {
       const focused=document.activeElement?.closest<Cell>('[data-address]');
       return {id,keys:Array.from(this.selected,address),anchor:this.anchor&&address(this.anchor),
         focus:focused&&this.selected.has(focused)?address(focused):undefined};
+    }
+    dimensions(){
+      if(!this.selected.size)return;
+      if(this.selected.size===1&&this.anchor){
+        return {rows:this.anchor.rowSpan,columns:this.anchor.colSpan};
+      }
+      // Ctrl selections can have gaps. Count each covered track only once.
+      const rows=new Set<number>(),columns=new Set<number>();
+      for(const cell of this.selected){
+        const y=row(cell),x=col(cell),bottom=y+cell.rowSpan,right=x+cell.colSpan;
+        for(let r=y;r<bottom;r++)rows.add(r);
+        for(let c=x;c<right;c++)columns.add(c);
+      }
+      return {rows:rows.size,columns:columns.size};
     }
     restore(keys:string[],point?:CellSelection){
       const wanted=new Set(keys);

@@ -11,7 +11,7 @@ import {documentBlocks} from './render-reuse.js';
 import {interaction, isBrowseMode, sessionState} from './runtime.js';
 import {panelState, tip} from './ui-dialogs.js';
 import {syncSidebars} from './ui-sidebar.js';
-import {updateChromeFromState} from './ui-status.js';
+import {paintHomeDrafts, updateChromeFromState} from './ui-status.js';
 
 export type ActionResult=DesktopCommandResultLike & {
   cellDelta?:CellDelta;
@@ -46,6 +46,7 @@ export async function updateWorkspace(action:()=>Promise<DesktopCommandResultLik
   const res=await action();
   commit(res,{patch:()=>{
     syncSidebars(res.state,res.state.layout.activeView==='home');
+    if(res.state.layout.activeView==='home')paintHomeDrafts();
     updateChromeFromState(res.state);
   }},{error:()=>reportFailure(res)});
 }

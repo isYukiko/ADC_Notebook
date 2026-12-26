@@ -4,7 +4,7 @@ import {reshapeTextTags, selectInserted} from './interaction-block-actions.js';
 import {selectionInsertionPoint} from './interaction-insert.js';
 import {stepTag} from './interaction-navigation.js';
 import {editorPoint} from './interaction-point.js';
-import {canMergeText, paintClipboard, selectedTags, syncTagSelection, tagId, tagNodes} from './interaction-selection.js';
+import {canMergeText, headingOnlyAction, paintClipboard, selectedTags, syncTagSelection, tagId, tagNodes} from './interaction-selection.js';
 import {
   api,
   contextMenuEl,
@@ -21,20 +21,28 @@ import {hideContextMenu, tip} from './ui-dialogs.js';
 
 let transferring=false;
 
-export async function tagCommand(command:'copy'|'cut'|'paste'|'cancel',target?:HTMLElement){
+export async function tagCommand(command:'copy'|'cut'|'paste'|'cancel',target?:HTMLElement,explicitTags=false){
   if(transferring||(isBrowseMode()&&command!=='copy'))return;
   const picked=selectedTags();
   const ids=picked.map(tagId);
+  const headingOnly=picked.filter(node=>!node.dataset.block&&headingOnlyAction(tagId(node))).map(tagId);
   const doc=sessionState.currentState?.activeDocumentId;
   const gap=command==='paste'?selectionInsertionPoint(target):undefined;
   if(command==='paste'&&!gap)return;
   transferring=true;
   try{
+    if(command==='paste'&&!explicitTags){
+      const generation=sessionState.generation;
+      const useTags=await api.tagClipboardCurrent();
+      if(generation!==sessionState.generation||doc!==sessionState.currentState?.activeDocumentId||
+        sessionState.currentState?.layout.activeView!=='document'||isBrowseMode()||document.querySelector('dialog[open]'))return;
+      if(!useTags){await api.paste();return}
+    }
     if(!await draftsReady()||doc!==sessionState.currentState?.activeDocumentId)return;
     const point=command==='paste'?editorPoint():undefined;
     const commit=beginEdit();
     const res=await api.edit(command==='paste'?{action:'pasteTags',at:gap?.section?.id,after:gap?.after}:
-      command==='cancel'?{action:'cancelCut'}:{action:'collectTags',ids,cut:command==='cut'});
+      command==='cancel'?{action:'cancelCut'}:{action:'collectTags',ids,cut:command==='cut',headingOnly});
     const error=()=>tip(res.message??'Cannot transfer tags.');
     if(command==='paste'){
       if(!commit(res,{
@@ -60,10 +68,11 @@ export async function tagCommand(command:'copy'|'cut'|'paste'|'cancel',target?:H
 }
 
 export function bindInteractionClipboard(){
-  el('paste-tags').onclick=()=>void tagCommand('paste');
+  el('paste-tags').onclick=()=>void tagCommand('paste',undefined,true);
   document.addEventListener('keydown',event=>{
     if(event.isComposing||event.altKey||document.querySelector('dialog[open]')||sessionState.currentState?.layout.activeView!=='document')return;
-    if((event.target as Element).closest('input,textarea,select,[contenteditable],.image-slot,#find-panel'))return;
+    const target=event.target;
+    if(!(target instanceof Element)||target.closest('input,textarea,select,[contenteditable],.image-slot,#find-panel'))return;
     const browse=isBrowseMode();
     if(browse){
       if(event.defaultPrevented||event.metaKey||event.shiftKey)return;
@@ -95,7 +104,6 @@ export function bindInteractionClipboard(){
     if(!event.ctrlKey||event.metaKey||event.shiftKey)return;
     const key=event.key.toLowerCase();
     if(key==='a'&&sessionState.currentState.activeDocumentId&&(browse||!isDocReadOnly())){
-      const target=event.target as Element;
       // Text fields keep native Select All. The table owns its cell range.
       if(event.defaultPrevented||target.closest('[data-address],.adcn-table'))return;
       event.preventDefault();

@@ -6,6 +6,7 @@ using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 public static class DrawingClipboard {
   [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr owner);
+  [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
   [DllImport("user32.dll")] static extern bool CloseClipboard();
   [DllImport("user32.dll")] static extern IntPtr GetClipboardData(uint format);
   [DllImport("gdi32.dll")] static extern uint GetEnhMetaFileBits(IntPtr handle,uint count,[Out] byte[] bytes);
@@ -83,6 +84,7 @@ public static class DrawingClipboard {
   }
   public static int Main(string[] args) {
     try {
+      if(args.Length==1&&args[0]=="sequence"){Console.Write(GetClipboardSequenceNumber());return 0;}
       if(args.Length==1)return Write(args[0]=="svg");
       byte[] emf=Read();
       if(emf==null)return 1;

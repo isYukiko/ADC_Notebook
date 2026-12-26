@@ -1,4 +1,5 @@
 import {runAction, updateWorkspace} from './core-commands.js';
+import {draftsReady} from './core-draft-queue.js';
 import {cellHistory, enqueueDocument, historyKey, viewHistory} from './core-history-log.js';
 import {activeCellHistory, breakInput, draftReplay} from './core-input-history.js';
 import {editorPoint} from './interaction-point.js';
@@ -32,14 +33,32 @@ export function bindCoreHistory(){
     document.addEventListener(event,()=>queueMicrotask(updateRedo));
 }
 
-function replayDocument(direction:EditorCommands.Direction){
-  return enqueueDocument(()=>applyHistory(direction)).catch(()=>tip('Could not apply document history.'));
+export function replayNativeDraft(key:string,direction:EditorCommands.Direction){
+  if(isBrowseMode())return;
+  breakInput();
+  void replayDocument(direction,key);
 }
 
-export async function applyHistory(direction:EditorCommands.Direction,expected?:{documentId:string;revision:number}){
+function replayDocument(direction:EditorCommands.Direction,nativeKey?:string){
+  return enqueueDocument(async()=>{
+    if(nativeKey){
+      // Native history is field-local. Never consume an unrelated Tag's edit.
+      const generation=sessionState.generation;
+      if(!await draftsReady()||generation!==sessionState.generation||isBrowseMode())return;
+      const state=sessionState.currentState;
+      const id=state?.historyCursor?.[direction];
+      const entry=state&&id?viewHistory.get(historyKey(state,id)):undefined;
+      const point=direction==='undo'?entry?.after:entry?.before;
+      if(point?.mode!=='Editing'||point.key!==nativeKey)return;
+    }
+    await applyHistory(direction,undefined,nativeKey);
+  }).catch(()=>tip('Could not apply document history.'));
+}
+
+export async function applyHistory(direction:EditorCommands.Direction,expected?:{documentId:string;revision:number},nativeKey?:string){
   const field=document.activeElement;
   const key=field instanceof HTMLElement?field.dataset.draftKey:undefined;
-  if(!expected&&key){
+  if(!expected&&key&&(!nativeKey||key===nativeKey)){
     const flush=pendingDraftFlushes.get(key);
     if(flush&&direction==='undo'){
       const generation=sessionState.generation;
@@ -66,6 +85,8 @@ export async function applyHistory(direction:EditorCommands.Direction,expected?:
     // Capture live geometry only after the reply has passed the ownership check.
     function prepare(){
       const live=document.activeElement;
+      // A blur or click may have moved focus while the native edit was flushing.
+      if(nativeKey&&(!(live instanceof HTMLElement)||live.dataset.draftKey!==nativeKey))return;
       if(live instanceof HTMLElement&&live.dataset.draftKey&&pendingDraftFlushes.has(live.dataset.draftKey))return;
       const entry=key?viewHistory.get(key):undefined;
       if(direction==='undo'){
@@ -84,6 +105,13 @@ export function canSaveDocument(){
 
 export function saveDocument(){
   breakInput();
+  const state=sessionState.currentState;
+  if(state?.layout.activeView==='home'){
+    const project=state.activeProjectId;
+    if(project&&!state.readOnly)void updateWorkspace(()=>api.saveNow(project))
+      .catch(()=>tip('Save failed. Press Ctrl+S to retry.'));
+    return;
+  }
   if(canSaveDocument())void enqueueDocument(()=>updateWorkspace(()=>api.saveNow()))
     .catch(()=>tip('Could not save the document. Please try again.'));
 }

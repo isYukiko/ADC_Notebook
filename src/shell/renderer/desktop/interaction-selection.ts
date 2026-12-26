@@ -78,4 +78,4 @@ export function clearCanvasSelection(){
   showRightTab(true);
 }
 
-export const headingOnlyDelete=(row:{id:string})=>!folded.has(row.id);
+export const headingOnlyAction=(id:string)=>!folded.has(id);

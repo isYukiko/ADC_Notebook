@@ -1,5 +1,5 @@
 import {documentBlocks} from './render-reuse.js';
-import {interaction, pick, sessionState, statusBarEl} from './runtime.js';
+import {el, interaction, pick, sessionState} from './runtime.js';
 import {panel} from './ui-dialogs.js';
 
 export let editorFocus:ReturnType<typeof EditorFocus.create>;
@@ -64,15 +64,16 @@ export function updateTableDimensions(){
   if(counts&&counts.hidden!==active)counts.hidden=active;
   if(tableDimensions.hidden===active)tableDimensions.hidden=!active;
   if(!active)return;
-  const rows=table.rows.length,columns=tracks.childElementCount;
+  const range=target?.kind==='cell'?TableEditing.selectionDimensions(table):undefined;
+  const rows=range?.rows??table.rows.length,columns=range?.columns??tracks.childElementCount;
   const label=pick('Rows '+rows+' · Columns '+columns,rows+' 行 · '+columns+' 列');
   if(tableDimensions.textContent!==label)tableDimensions.textContent=label;
 }
 
 export function attachStatusIndicators(){
-  statusBarEl?.before(documentMode);
+  el('editor-status').prepend(documentMode);
   tableDimensions.id='table-dimensions';
   tableDimensions.hidden=true;
   tableDimensions.style.flex='none';
-  statusBarEl?.after(tableDimensions);
+  el('document-counts').after(tableDimensions);
 }

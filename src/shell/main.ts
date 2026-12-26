@@ -1,6 +1,7 @@
 import {ArchiveService,type ArchiveAction} from './archive-service';
 import { app, BrowserWindow, clipboard, dialog, shell, Menu, ipcMain, nativeImage, session } from 'electron';
 import * as fs from 'node:fs';
+import { execFile } from 'node:child_process';
 import * as path from 'node:path';
 import type {
   BlockId,
@@ -148,7 +149,28 @@ async function askToSave(win:BrowserWindow,controller:DesktopSessionController,i
   return controller.resolveChanges(response===0,ids);
 }
 
+// Tag transfers stay in memory. Check the OS revision without reading images,
+// forcing delayed Office formats to render or replacing the user's clipboard.
+function clipboardRevision():Promise<string|undefined>{
+  if(process.platform!=='win32')return Promise.resolve(undefined);
+  return new Promise(resolve=>{
+    execFile(path.join(__dirname,'visio-reader.exe'),['sequence'],
+      {windowsHide:true,timeout:1500,maxBuffer:128,encoding:'utf8'},(error,output)=>{
+        const value=output.trim();
+        resolve(!error&&/^[1-9]\d*$/.test(value)?value:undefined);
+      });
+  });
+}
+
 function registerIpcHandlers(controller: DesktopSessionController): void {
+  let tagRevision:string|undefined;
+  ipcMain.handle('adc:tagClipboardCurrent',async()=>{
+    if(process.platform!=='win32')return true;
+    const revision=tagRevision;
+    if(!revision)return !clipboard.availableFormats().length;
+    const current=await clipboardRevision();
+    return current===revision&&tagRevision===revision;
+  });
   const editChannel=(channel:string,handler:Parameters<typeof ipcMain.handle>[1])=>{
     ipcMain.handle(channel,async(event,...args)=>{
       const base=args[0]?.deltaBase;
@@ -215,6 +237,11 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
         if(!drawing)throw new Error();
         Object.assign(cmd.content,drawing);
       } catch {return {ok:false,message:'Invalid clipboard image.',state:controller.getState()};}
+    }
+    if(cmd.action==='collectTags'){
+      const [result,revision]=await Promise.all([controller.edit(cmd, dir=>shell.trashItem(dir)),clipboardRevision()]);
+      if(result.ok)tagRevision=revision;
+      return result;
     }
     return controller.edit(cmd, dir => shell.trashItem(dir));
   });
@@ -425,9 +452,13 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
       if(image.isEmpty())return false;
       if(!cropped&&vector&&process.platform==='win32'){
         const {writeVector,isSvg}=await import('./word-images');
-        if((vector==='emf'||isSvg(original))&&await writeVector(vector,original,png))return true;
+        if((vector==='emf'||isSvg(original))&&await writeVector(vector,original,png)){
+          tagRevision=await clipboardRevision();
+          return true;
+        }
       }
       clipboard.writeImage(image);
+      tagRevision=await clipboardRevision();
       return true;
     }catch{return false}
   });
@@ -486,7 +517,8 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
     return result===null?null:result??{ok:true,state:controller.getState()};
   });
   ipcMain.handle('adc:idleSave',()=>controller.idleSave());
-  ipcMain.handle('adc:saveNow',async()=>{
+  ipcMain.handle('adc:saveNow',async(_event,homeProject?:string)=>{
+    if(homeProject!==undefined)return controller.saveProject(homeProject);
     const id=controller.getActiveDocumentAndProject()?.document.id;
     if(id&&controller.linkedDraftIds(id).length>1){
       const result=await askToSave(mainWindow!,controller,id,true);
@@ -846,23 +878,29 @@ async function runRealUiRegression(
       }
 
       // Keep text redo available after the editor loses focus and the user saves.
+      const waitHistory = async (ready, message) => {
+        const deadline=performance.now()+2500;
+        while(!ready()&&performance.now()<deadline)await waitTick(20);
+        if(!ready())throw new Error(message);
+      };
       const original=paraTextarea.value;
       paraTextarea.setSelectionRange(original.length,original.length);
       document.execCommand('insertText',false,' redo');
-      document.execCommand('undo');
-      if(paraTextarea.value!==original)throw new Error('Native text undo failed');
+      if(paraTextarea.value!==original+' redo'||!document.execCommand('undo'))
+        throw new Error('Native text undo was not dispatched');
+      const redo=document.getElementById('btn-redo');
+      await waitHistory(()=>paraTextarea.value===original&&!redo.disabled,'Native text undo failed');
       paraTextarea.blur();
       await waitTick();
-      const redo=document.getElementById('btn-redo');
       if(redo.disabled)throw new Error('Redo disabled after blur');
       document.getElementById('btn-save').click();
       await waitTick(200);
       redo.click();
-      await waitTick();
-      const restored=document.querySelector('.adcn-block-item.paragraph textarea');
-      if(restored.value!==original+' redo')throw new Error('Redo failed after Save');
-      document.execCommand('undo');
-      if(restored.value!==original)throw new Error('Could not undo restored text');
+      const text=()=>document.querySelector('.adcn-block-item.paragraph textarea')?.value;
+      await waitHistory(()=>text()===original+' redo','Redo failed after Save');
+      // Redo restores an application checkpoint, not a browser editing command.
+      document.getElementById('btn-undo').click();
+      await waitHistory(()=>text()===original&&!redo.disabled,'Could not undo restored text');
 
       const menuItem = label => {
         const item=Array.from(document.querySelectorAll('#adcn-context-menu button')).find(b=>b.textContent===label);
@@ -989,7 +1027,7 @@ async function runRealUiRegression(
       browseParaPreview?.click();
       if (document.activeElement === browseParaTa) throw new Error('Paragraph became editable in Browse Mode');
       const countBeforeDel = document.querySelectorAll('.adcn-block-item').length;
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
       await waitTick(100);
       if (document.querySelectorAll('.adcn-block-item').length !== countBeforeDel) throw new Error('Delete removed block in Browse Mode');
       const math=document.querySelector('.adcn-block-item.math');

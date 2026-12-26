@@ -32,7 +32,7 @@ import {renderProperties} from './desktop/ui-properties.js';
 import {bindUiSearch} from './desktop/ui-search.js';
 import {bindUiSettings} from './desktop/ui-settings.js';
 import {bindUiShortcuts} from './desktop/ui-shortcuts.js';
-import {bindErrorNotice, bindWordCount} from './desktop/ui-status.js';
+import {bindStatusBar, bindWordCount} from './desktop/ui-status.js';
 import {bindUiTabs} from './desktop/ui-tabs.js';
 import {bindSearchButton} from './desktop/ui-templates.js';
 import {bindUiWorkspace} from './desktop/ui-workspace.js';
@@ -62,7 +62,7 @@ if('adcNotebook' in window){
   bindUiTabs();
   bindCoreDrafts();
   bindCoreHistory();
-  bindErrorNotice(changeLocation);
+  bindStatusBar(changeLocation);
   bindUiFormatting();
   bindUiSearch(()=>{if(!closeQuickTags)return false;closeQuickTags();return true});
   bindInteractionKeyboard();

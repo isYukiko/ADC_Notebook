@@ -588,6 +588,75 @@ test('tag clipboard copies subtrees in order, remaps internal references and pre
   assert.equal(s.openDocument(dest).state.sections.length,2);
 });
 
+test('copying an expanded heading omits its body and nested sections',async t=>{
+  const {s,section}=await setup(t);
+  const body=s.insertParagraph(section,'Body').state.sections[0]!.blocks[0]!.id;
+  const child=s.insertSection({parentSectionId:section,level:2,titleText:'Nested'}).state.sections[1]!.id;
+  const before=s.insertParagraph(child,'Inner').state.sections;
+  const collect={action:'collectTags' as const,ids:[section],cut:false};
+  assert.equal((await s.edit({...collect,headingOnly:[body]})).ok,false);
+  assert.ok((await s.edit({...collect,headingOnly:[section]})).ok);
+  const paste=await s.edit({action:'pasteTags',at:section});
+  assert.ok(paste.ok,paste.message);
+  const rows=paste.state.sections;
+  assert.deepEqual(rows.slice(0,2),before);
+  assert.equal(rows.length,3);
+  assert.notEqual(rows[2]!.id,section);
+  assert.equal(rows[2]!.titleText,'Setup');
+  assert.deepEqual(rows[2]!.blocks,[]);
+  assert.deepEqual(s.undo().state.sections,before);
+  assert.deepEqual(s.redo().state.sections,rows);
+});
+
+test('a cut heading can move after its own surviving body block',async t=>{
+  const {s,section}=await setup(t);
+  const before=s.insertParagraph(section,'Keep here').state.sections;
+  const body=before[0]!.blocks[0]!;
+  const cut=await s.edit({action:'collectTags',ids:[section],headingOnly:[section],cut:true});
+  assert.ok(cut.ok,cut.message);
+  assert.deepEqual(cut.state.sections,before);
+  const paste=await s.edit({action:'pasteTags',at:section,after:body.id});
+  assert.ok(paste.ok,paste.message);
+  const rows=paste.state.sections;
+  assert.deepEqual(rows.map(row=>row.number),['','1']);
+  assert.deepEqual(rows[0]!.blocks,[body]);
+  assert.equal(rows[1]!.id,section);
+  assert.deepEqual(rows[1]!.blocks,[]);
+  assert.deepEqual(s.undo().state.sections,before);
+  assert.deepEqual(s.redo().state.sections,rows);
+});
+
+test('mixed cut moves an expanded title, selected block and folded branch in one paired undo step',async t=>{
+  const {s,doc,section}=await setup(t);
+  s.insertParagraph(section,'Keep');
+  const move=s.insertParagraph(section,'Move').state.sections[0]!.blocks[1]!.id;
+  const folded=s.insertSection({parentSectionId:section,level:2,titleText:'Folded'}).state.sections[1]!.id;
+  s.insertParagraph(folded,'Inside');
+  const nested=s.insertSection({parentSectionId:folded,level:3,titleText:'Nested'}).state.sections[2]!.id;
+  s.insertParagraph(nested,'Deep');
+  const keep=s.insertSection({parentSectionId:section,level:2,titleText:'Keep child'}).state.sections[3]!.id;
+  const before=s.insertParagraph(keep,'Stay').state.sections;
+  const cut=await s.edit({action:'collectTags',ids:[folded,move,section],headingOnly:[section],cut:true});
+  assert.ok(cut.ok,cut.message);
+  assert.deepEqual(cut.state.sections,before);
+  const destination=s.createDocument('other').state.activeDocumentId!;
+  const paste=await s.edit({action:'pasteTags'});
+  assert.ok(paste.ok,paste.message);
+  assert.deepEqual(paste.insertedTags,[section,move,folded]);
+  const moved=paste.state.sections;
+  assert.deepEqual(moved.map(row=>row.id),[section,folded,nested]);
+  assert.deepEqual(moved.map(row=>row.blocks.map(b=>b.text)),[['Move'],['Inside'],['Deep']]);
+  const left=s.openDocument(doc).state.sections;
+  assert.deepEqual(left.map(row=>row.number),['','0.1']);
+  assert.equal(left[1]!.id,keep);
+  assert.deepEqual(left.map(row=>row.blocks.map(b=>b.text)),[['Keep'],['Stay']]);
+  assert.ok(validateProject(s.getActiveDocumentAndProject()!.project).valid);
+  assert.deepEqual(s.undo().state.sections,before);
+  assert.deepEqual(s.openDocument(destination).state.sections,[]);
+  assert.deepEqual(s.redo().state.sections,moved);
+  assert.deepEqual(s.openDocument(doc).state.sections,left);
+});
+
 test('multi-cut is deferred, atomic across documents and undoable from either side',async t=>{
   const {s,doc,section}=await setup(t);
   for(const text of ['A','B','C','D'])s.insertParagraph(section,text);

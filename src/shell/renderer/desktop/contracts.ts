@@ -20,6 +20,7 @@ export interface RendererApi {
   ic(command:import('../../ic-records').IcCommand):Promise<DesktopCommandResultLike>;
   previewScript(id:string,index:number,diff:boolean):Promise<string>;
   paste():Promise<void>;
+  tagClipboardCurrent():Promise<boolean>;
   edit(command:Command):Promise<DesktopCommandResultLike>;
   bin():Promise<{id:string;name:string}[]>;
   reorderDocuments(ids:string[]):Promise<DesktopCommandResultLike>;
@@ -107,7 +108,7 @@ export interface RendererApi {
   ) => Promise<DesktopCommandResultLike>;
   redo: () => Promise<DesktopCommandResultLike>;
   undo: (expected?:{documentId:string;revision:number}) => Promise<DesktopCommandResultLike>;
-  saveNow: () => Promise<DesktopCommandResultLike>;
+  saveNow: (homeProject?:string) => Promise<DesktopCommandResultLike>;
   reopenLibrary: () => Promise<DesktopCommandResultLike>;
   toggleSidebar: (side: 'left' | 'right') => Promise<DesktopCommandResultLike>;
   setZoom: (percent: number) => Promise<number>;
@@ -130,6 +131,7 @@ export interface DesktopViewStateLike {
   projects: Array<{ missing:boolean;folder:string; id: string; name: string; revision: number; createdAt:string;updatedAt:string;documentCount: number }>;
   tagClipboard?:import('../../desktop-session').DesktopViewState['tagClipboard'];
   activeProjectId: string | null;
+  activeProjectFile?: string;
   dirtyDocuments?:readonly string[];
   activeDocumentId: string | null;
   files:{block:string;kind:string;name:string}[];

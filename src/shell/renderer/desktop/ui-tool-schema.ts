@@ -27,6 +27,25 @@ export const labelFor=(key:string)=>t(tags['tag-'+key]?.[0]??(key==='custom'?'Cu
 
 export const tagType=(block:ViewBlock)=>block.record?.type??block.kind;
 
+// Named extensions use the Simulation editor, but filter independently of it.
+const extensionPrefix='extension:';
+export function filterKey(block:ViewBlock){
+  const record=block.record;
+  if(record?.type==='sim'){
+    const name=record.extensionStyle?.name?.trim()||record.extensionName?.trim();
+    if(name&&name!=='Simulation')return extensionPrefix+name;
+  }
+  return tagType(block);
+}
+
+export function filterLabel(key:string){
+  if(!key.startsWith(extensionPrefix))return labelFor(key);
+  const name=key.slice(extensionPrefix.length);
+  // An extension may have the same name as a built-in content tag.
+  return ['math','image','table','code','conclusion'].some(kind=>labelFor(kind)===name)
+    ?name+' ('+t('Extension')+')':name;
+}
+
 export function tagName(block:ViewBlock){
   return block.link?pick('Tag Reference','标签引用'):block.record?.extensionStyle?.name??block.record?.extensionName??labelFor(tagType(block));
 }

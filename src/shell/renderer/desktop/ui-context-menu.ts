@@ -11,7 +11,7 @@ import {removeTags} from './interaction-delete.js';
 import {addTag} from './interaction-insert.js';
 import {
   canMergeText,
-  headingOnlyDelete,
+  headingOnlyAction,
   selectCard,
   selectedTags,
   syncOutlineSelection,
@@ -151,7 +151,7 @@ export function showContextMenu(
   }
   const media=multi?undefined:mediaControls.get(node);
   const index=block?section.blocks.indexOf(block)+1:0;
-  const addDelete=()=>action(multi?'Delete Selected Tags':block?'Delete Block':headingOnlyDelete(section)?'Delete Heading':'Delete Section',
+  const addDelete=()=>action(multi?'Delete Selected Tags':block?'Delete Block':headingOnlyAction(section.id)?'Delete Heading':'Delete Section',
     ()=>void removeTags(multi?selected:[node])).classList.add('menu-break');
 
   const textAction=()=>{

@@ -184,7 +184,24 @@ SOFTWARE.
         <div id="toolbox-list"></div><div id="properties" hidden></div>
       </aside>
     </div>
-    <footer><span id="adcn-offline-status"></span><span id="adcn-statusbar"></span><span id="cell-stats" hidden></span><button id="paste-tags" hidden title="Paste tags after selection (Ctrl+V)"></button><span id="zoom-controls" hidden><button id="zoom-out" title="Zoom out (Ctrl + wheel down)" aria-label="Zoom out">−</button><button id="btn-zoom" title="Reset to 100% (Ctrl+0) or switch to 125%"></button><button id="zoom-in" title="Zoom in (Ctrl + wheel up)" aria-label="Zoom in">+</button></span></footer>
+    <footer>
+      <button type="button" id="adcn-offline-status" hidden></button>
+      <span id="editor-status">
+        <span id="save-indicator" aria-live="polite"></span>
+        <span class="browse-pill" hidden></span>
+      </span>
+      <span id="adcn-statusbar">
+        <span class="export-status"></span>
+        <span id="document-counts"></span>
+        <span id="cell-stats" hidden></span>
+        <button id="paste-tags" hidden title="Paste tags after selection"></button>
+        <span id="zoom-controls" hidden>
+          <button id="zoom-out" title="Zoom out (Ctrl + wheel down)" aria-label="Zoom out">−</button>
+          <button id="btn-zoom" title="Reset to 100% (Ctrl+0) or switch to 125%"></button>
+          <button id="zoom-in" title="Zoom in (Ctrl + wheel up)" aria-label="Zoom in">+</button>
+        </span>
+      </span>
+    </footer>
   </div>
   <div id="adcn-context-menu" class="context" hidden></div>
   <select id="select-project" hidden></select>

@@ -77,7 +77,7 @@ export function pickTag(node:HTMLElement,section:string,block?:string){
 }
 
 export function addSelectionBar(node:HTMLElement,section:string,block?:string){
-  const label=block?pick('Select block','选择内容块'):pick('Select heading and its contents','选择标题及其内容');
+  const label=block?pick('Select block','选择内容块'):pick('Select heading · Collapse to include contents','选择标题 · 折叠后包含下级内容');
   const bar=button(node,'',()=>{},'tag-bar',label+shortcutHints(pick(' · Ctrl+click to toggle · Shift+click for range · Delete to remove',' · Ctrl 点击多选 · Shift 连选 · Delete 删除')));
   bar.setAttribute('aria-label',label);
   bar.onclick=event=>selectTag(event,node,node.closest<HTMLElement>('.adcn-section-card')?.dataset.section??section,block);

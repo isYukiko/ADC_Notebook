@@ -14,6 +14,7 @@ import {esc} from './ui-icons.js';
 import {showRightTab} from './ui-sidebar.js';
 import {updateChromeFromState} from './ui-status.js';
 import {tagName} from './ui-tool-schema.js';
+import {syncFileCaption} from './ui-file-list.js';
 
 export function syncCaption(node:HTMLElement,block:ViewBlock){
   const existing=node.querySelector<HTMLElement>(':scope > .block-labels');
@@ -184,6 +185,7 @@ export function properties(pane:HTMLElement,data:Metadata,command:(tags:Metadata
     apply(result,()=>{
       last=edit;
       if(!acknowledge())return {before,after:before,patch:()=>{}};
+      if(edit.action==='properties'&&edit.block)syncFileCaption(edit.block,edit.tags.labels.join(' · '));
       const tableSelector=kind==='table'&&edit.action==='properties'&&edit.block?'[data-block="'+CSS.escape(edit.block)+'"] .adcn-table':null;
       const grid=tableSelector?docView?.querySelector<HTMLTableElement>(tableSelector):null;
       const restoreView=grid?pinTable(grid):undefined;

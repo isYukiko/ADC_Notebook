@@ -242,7 +242,7 @@ export class LocalLibraryStorage implements StorageRepository {
     }
   }
 
-  private projectPath(projectId: ProjectId): string {
+  public projectPath(projectId: ProjectId): string {
     return path.join(this.projectsDir, `${projectId}.json`);
   }
 

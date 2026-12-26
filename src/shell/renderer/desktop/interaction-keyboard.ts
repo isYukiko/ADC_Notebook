@@ -115,7 +115,7 @@ let ribbonStep=0,ribbonUntil=0;
 
 export function bindInteractionKeyboard(){
   document.addEventListener('keydown',e=>{
-    if(e.isComposing||sessionState.currentState?.layout.activeView!=='document'||document.querySelector('dialog[open]'))return;
+    if(!(e.target instanceof Element)||e.isComposing||sessionState.currentState?.layout.activeView!=='document'||document.querySelector('dialog[open]'))return;
     const key=e.key.toLowerCase();
     if(e.key==='Escape'){ribbonStep=0;clearFormat();return}
     if(!formatBar.hidden&&!e.ctrlKey&&!e.metaKey&&binding('Ctrl+Shift+X')==='Ctrl+Shift+X'){
@@ -137,7 +137,7 @@ export function bindInteractionKeyboard(){
     }
     if(EditorInput.chord(e)==='Ctrl+F'){e.preventDefault();void openFind();return}
     if(isBrowseMode())return;
-    if((!formatBar.hidden&&(document.activeElement===document.body||formatBar.contains(document.activeElement)))||(e.target as Element).matches('.adcn-textarea,.adcn-title-input')){
+    if((!formatBar.hidden&&(document.activeElement===document.body||formatBar.contains(document.activeElement)))||e.target.matches('.adcn-textarea,.adcn-title-input')){
       const format=e.code==='Equal'||e.code==='NumpadAdd'?(e.shiftKey?'superscript':'subscript'):
         e.shiftKey?(key==='c'?'color':key==='h'?'background':key==='x'?'strike':e.code==='Minus'?'subscript':null):
         key==='i'?'italic':key==='b'?'bold':key==='u'?'underline':null;
@@ -157,14 +157,14 @@ export function bindDocumentCommands(){
     if (!findPanel.hidden || activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') {
       return;
     }
-    if((ev.target as Element).closest?.('[contenteditable],.image-slot,[data-address]'))return;
+    if(!(ev.target instanceof Element)||ev.target.closest('[contenteditable],.image-slot,[data-address]'))return;
     const picked=selectedTags();
     if(!picked.length||!window.getSelection()?.isCollapsed)return;
     if(picked.some(n=>!n.getClientRects().length))return;
     ev.preventDefault();
     void removeTags(picked);
   });
-  // Native image and TSV paste into the active section
+  // Native clipboard paste into the active section. Editors and grids own their input.
   document.addEventListener('paste', (ev) => {
     const activeTag = document.activeElement?.tagName;
     if(isBrowseMode()||document.querySelector('dialog[open]')||sessionState.currentState?.layout.activeView!=='document')return;
@@ -186,6 +186,15 @@ export function bindDocumentCommands(){
       ev.preventDefault();
       const section=gap.section?.id??'intro-'+sessionState.currentState.activeDocumentId;
       void runAction(()=>api.pasteExcelTable(section,fromTable?.tsv??text,gap.index,fromTable?.spans),section);
+      return;
+    }
+    if(!ev.defaultPrevented&&text.trim()&&!TableEditing.selection()&&
+       !document.activeElement?.closest('input,textarea,select,[contenteditable],#find-panel,.image-slot')){
+      const gap=selectionInsertionPoint();
+      if(!gap||!sessionState.currentState.activeDocumentId)return;
+      ev.preventDefault();
+      const section=gap.section?.id??'intro-'+sessionState.currentState.activeDocumentId;
+      void runAction(()=>api.insertParagraph(section,text.replace(/\r\n?/g,'\n'),gap.index),section);
     }
   });
 }

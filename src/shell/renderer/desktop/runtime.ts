@@ -57,11 +57,9 @@ export const homeView = document.getElementById('home-view');
 
 export const docView = document.getElementById('doc-view');
 
-export const statusBarEl = document.getElementById('adcn-statusbar');
-
 export const btnZoom = document.getElementById('btn-zoom');
 
-export const offlineStatus = document.getElementById('adcn-offline-status');
+export const offlineStatus = document.querySelector<HTMLButtonElement>('#adcn-offline-status');
 
 export const contextMenuEl = document.getElementById('adcn-context-menu');
 

@@ -56,7 +56,7 @@ import {button, hideContextMenu, popup} from './ui-dialogs.js';
 import {applyFold} from './ui-folding.js';
 import {clearFormat} from './ui-format-selection.js';
 import {initPaint} from './ui-formatting.js';
-import {icon} from './ui-icons.js';
+import {esc, icon} from './ui-icons.js';
 import {type TabView, projectOpenTabs, renderNavigation, restoreTabView, tabKey, tabViews} from './ui-navigation.js';
 import {navigationState} from './ui-project-list.js';
 import {closeFind, findPanel, findReturn, restoreCells, scan, searchLayout} from './ui-search.js';
@@ -64,7 +64,7 @@ import {sidebarScroll} from './ui-sidebar.js';
 import {countTimer, updateChromeFromState, updateCount} from './ui-status.js';
 import {renderTools} from './ui-tools.js';
 
-let lastOfflineMarkup='';
+let lastLocationMarkup='';
 
 export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delta?:CellDelta,insertionFocus?:InsertionFocus): void {
   if(!insertionFocus&&!wheelPreview&&patchLocalField(state,publish)){
@@ -172,11 +172,19 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
   showZoom(state.layout.zoomPercent);
   if(wheelPreview)paintZoomLabel(wheelPreview.percent);
   if (offlineStatus) {
-    const offlineMarkup = icon('FlaskConical')+t(state.readOnly ? 'Offline · Read only' : 'Local library · Offline');
-    if(lastOfflineMarkup!==offlineMarkup||!offlineStatus.firstChild){
-      offlineStatus.innerHTML=offlineMarkup;
-      lastOfflineMarkup=offlineMarkup;
+    const folder=state.projects.find(p=>p.id===state.activeProjectId)?.folder;
+    const name=home?undefined:state.documents.find(d=>d.id===state.activeDocumentId)?.name;
+    // Documents share their project's physical file. Keep the name separate from the disk path.
+    const location=(state.readOnly?'<span>'+esc(t('Read only'))+'</span>':'')+
+      (folder?icon('FolderOpen')+'<span class="status-folder">'+esc(folder)+'</span>':'')+
+      (name?'<span>›</span><span class="status-document">'+esc(name)+'</span>':'');
+    if(lastLocationMarkup!==location){
+      offlineStatus.innerHTML=location;
+      lastLocationMarkup=location;
     }
+    offlineStatus.hidden=!location;
+    offlineStatus.disabled=!folder;
+    offlineStatus.title=folder?[t('Show in Explorer'),folder,name,name&&state.activeProjectFile].filter(Boolean).join('\n'):'';
   }
   const retain=!!(sameDoc&&docView?.querySelector('.doc-heading'));
   if(!retain){documentCards.clear();documentBlocks.clear()}
@@ -198,7 +206,7 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
           event.preventDefault();
           if(isBrowseMode())return;
           const items:[string,()=>void][]=[[t('Add content'),appendText],[t('Add heading'),()=>addTag('sec-h1')]];
-          if(sessionState.currentState?.tagClipboard)items.push([t('Paste tags here'),()=>void tagCommand('paste')]);
+          if(sessionState.currentState?.tagClipboard)items.push([t('Paste tags here'),()=>void tagCommand('paste',undefined,true)]);
           popup(event.clientX,event.clientY,items);
         };
         docView.insertBefore(tip,docView.querySelector(':scope > .end'));

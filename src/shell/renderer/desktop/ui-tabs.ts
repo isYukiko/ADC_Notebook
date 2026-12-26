@@ -4,7 +4,7 @@ import {returnToCanvas} from './interaction-focus.js';
 import {clearCanvasSelection, clearSelection, syncOutlineSelection, syncTagSelection} from './interaction-selection.js';
 import {documentCommand, el, interaction, isBrowseMode, leaveField, sessionState, t} from './runtime.js';
 import {button, placeMenu} from './ui-dialogs.js';
-import {syncFileSelection} from './ui-file-list.js';
+import {fileBlocks, syncFileSelection} from './ui-file-list.js';
 import {applyFold} from './ui-folding.js';
 import {isDocumentField, isTextField} from './ui-history-controls.js';
 import {esc} from './ui-icons.js';
@@ -12,7 +12,7 @@ import {bindMenu} from './ui-menus.js';
 import {renderFiles} from './ui-outline.js';
 import {openFind} from './ui-search.js';
 import {showTabs} from './ui-sidebar.js';
-import {labelFor, tagType} from './ui-tool-schema.js';
+import {filterKey, filterLabel} from './ui-tool-schema.js';
 
 function tabs(a:string,b:string,one:string,two:string){
   const show=(flag:boolean)=>showTabs(a,b,one,two,flag);
@@ -32,22 +32,20 @@ export function bindUiTabs(){
   bindMenu(el('tag-filter'),()=>{
     const menu=el('adcn-context-menu');
     const counts=new Map<string,number>();
-    for(const section of sessionState.currentState?.sections??[])for(const block of section.blocks){
-      const key=tagType(block);
+    for(const block of fileBlocks(sessionState.currentState)){
+      const key=filterKey(block);
       counts.set(key,(counts.get(key)??0)+1);
     }
     const caption=document.createElement('div');
-    caption.className='menu-caption';caption.textContent=t('Filter by Tag');menu.append(caption);
-    const choices=['',...Array.from(counts.keys()).sort((a,b)=>labelFor(a).localeCompare(labelFor(b)))];
-    for(const key of choices){
-      const label=key?labelFor(key):t('All Tags');
+    caption.className='menu-caption';caption.textContent=counts.size?t('Filter by Tag'):t('No tags to filter');menu.append(caption);
+    const choices=Array.from(counts.keys(),key=>({key,label:filterLabel(key)})).sort((a,b)=>a.label.localeCompare(b.label));
+    for(const {key,label} of choices){
       const option=button(menu,'<span class="check"></span>'+esc(label)+
-        (key?'<small>'+counts.get(key)+'</small>':''),()=>{},'tag-choice');
+        '<small>'+counts.get(key)+'</small>',()=>{},'tag-choice');
       option.dataset.kind=key;
       option.onclick=event=>{
         event.stopPropagation();
-        if(!key)tagFilter.clear();
-        else if(!tagFilter.delete(key))tagFilter.add(key);
+        if(!tagFilter.delete(key))tagFilter.add(key);
         clearSelection();
         syncOutlineSelection();applyFold();updateChecks();
       };
@@ -55,7 +53,7 @@ export function bindUiTabs(){
     function updateChecks(){
       for(const option of menu.querySelectorAll<HTMLElement>('.tag-choice')){
         const key=option.dataset.kind!;
-        const checked=key?tagFilter.has(key):!tagFilter.size;
+        const checked=tagFilter.has(key);
         option.setAttribute('role','menuitemcheckbox');
         option.setAttribute('aria-checked',String(checked));
         option.querySelector('.check')!.textContent=checked?'✓':'';

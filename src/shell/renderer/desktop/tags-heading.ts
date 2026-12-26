@@ -40,7 +40,10 @@ export function createSectionCard(sec:HeadingView){
   card.onclick=event=>{
     const target=event.target as Element;
     const block=target.closest<HTMLElement>('.adcn-block-item');
-    if(target===card||target===interaction.target?.field||target.closest('[data-address]')||
+    const active=interaction.target;
+    // Pointer capture retargets the click after a range drag to the table itself.
+    if(target===card||target===active?.field||target.closest('[data-address]')||
+      (active?.kind==='cell'&&active.owner.contains(target))||
       (!block&&target.closest('button,input,textarea')))return;
     clearSelection();
     if(block){

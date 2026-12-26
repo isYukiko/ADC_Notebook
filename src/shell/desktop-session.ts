@@ -41,7 +41,7 @@ export type EditCommand =
   | {action:'dragBlocks';ids:string[];section:string;index:number;copy:boolean}
   | {action:'cells';section:string;block:string;keys:string[];change:CellAction}
   | {action:'convert';section:string;block:string;kind:'paragraph'|'conclusion'|'code'}
-  | {action:'collectTags';ids:string[];cut:boolean}
+  | {action:'collectTags';ids:string[];cut:boolean;headingOnly?:string[]}
 
   | {action:'pasteTags';at?:string;after?:string|null}
   | {action:'cancelCut'}
@@ -169,6 +169,7 @@ export interface DesktopViewState {
   readonly historyCursor?:{undo?:string;redo?:string;ids?:string[]};
   readonly projects: readonly DesktopProjectSummary[];
   readonly activeProjectId: ProjectId | null;
+  readonly activeProjectFile?: string;
   readonly dirtyDocuments?:readonly string[];
   readonly activeDocumentId: DocumentId | null;
   readonly documents: readonly DesktopDocumentTab[];
@@ -484,6 +485,7 @@ export class DesktopSessionController {
       projects,
       tagClipboard:this.tagClip?{count:this.tagClip.ids.length,cut:this.tagClip.cut,source:this.tagClip.source.id,ids:this.tagClip.ids}:undefined,
       activeProjectId: activeProj?.id ?? null,
+      activeProjectFile: activeProj ? this.app.storageFor(activeProj.id).projectPath(activeProj.id) : undefined,
       activeDocumentId: activeDoc?.id ?? null,
       documents,
       outline:frame?.outline??[],
@@ -754,7 +756,7 @@ export class DesktopSessionController {
       if(!ctx)return this.failResult('INVALID','Open a document first.');
       try{
         if(c.action==='collectTags'){
-          this.tagClip=collectTags(ctx.document,c.ids,c.cut);
+          this.tagClip=collectTags(ctx.document,c.ids,c.cut,c.headingOnly);
           return this.okResult();
         }
         if(!this.tagClip)return this.failResult('EMPTY','Copy or cut tags first.');
@@ -1904,6 +1906,16 @@ export class DesktopSessionController {
     const saved=await this.ensureSavedBeforeContextSwitch();
     return saved.ok?null:this.failResult(saved.code,saved.message);
   }
+
+  public saveProject(homeProject:string):DesktopCommandResult {
+    const project=this.app.workspace.getActiveProject();
+    if(!project||project.id!==homeProject||this.app.workspace.getLayoutState().activeView!=='home')
+      return {ok:false,code:'STALE_SAVE',message:'The active project or document changed.',state:this.getState()};
+    // Passing no selection to resolveChanges would commit every project's drafts on exit.
+    const draft=this.app.recovery?.get(project.id);
+    return draft?this.resolveChanges(true,draft.ids):this.okResult();
+  }
+
   public async saveNow(): Promise<DesktopCommandResult> {
     this.app.endHistoryGroup();
     if(this.app.recovery){

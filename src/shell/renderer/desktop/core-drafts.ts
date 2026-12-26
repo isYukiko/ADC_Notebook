@@ -2,6 +2,7 @@ import {rebaseDraft} from './draft-rebase.js';
 import {beginEdit} from './editor-commit.js';
 import type {DesktopCommandResultLike, DesktopViewStateLike} from './contracts.js';
 import {refreshFormat} from './core-formats.js';
+import {replayNativeDraft} from './core-history.js';
 import {rememberAfter} from './core-history-log.js';
 import {cellSession,InputGroups,invalidateDraft,leaveCell,rejectDraft,sample} from './core-input-history.js';
 import {activeIdleTimers, api, pendingDraftFlushes, sessionState} from './runtime.js';
@@ -215,7 +216,17 @@ export function wireImeDraftInput(
     record('composition');
   });
   el.addEventListener('input',event=>{
-    if(!composing)record(pasting?'insertFromPaste':(event as InputEvent).inputType??'');
+    if(composing)return;
+    const type=(event as InputEvent).inputType;
+    // Chromium can apply native history without a cancelable beforeinput.
+    // Keep the pending draft intact so undo doesn't become a second edit.
+    if(!cell&&event.isTrusted&&(type==='historyUndo'||type==='historyRedo')){
+      el.value=queue?.at(-1)?.value??lastCommitted;
+      if(previous)el.setSelectionRange(previous.start,previous.end,previous.direction);
+      replayNativeDraft(draftKey,type==='historyUndo'?'undo':'redo');
+      return;
+    }
+    record(pasting?'insertFromPaste':type??'');
   });
   el.addEventListener('change',()=>{
     if(!composing&&el.value!==lastCommitted&&!pendingDraftFlushes.has(draftKey))record('change');

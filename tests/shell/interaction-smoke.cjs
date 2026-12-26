@@ -950,6 +950,8 @@ await cell(4,3).evaluate(n=>n.scrollIntoView({block:'center'}));await wait(250);
 const rowBox=await cell(4,3).boundingBox();console.log('table',rowBox,'pane',box.height);
 assert.deepEqual(await p.locator('.adcn-table tr').nth(5).locator('textarea').evaluateAll(a=>a.map(n=>n.value)),fields);
 assert.equal(await cell(-1,0).evaluate(n=>n.rowSpan),N);assert.equal(await p.locator('.adcn-table [data-col="0"]').count(),1);
+await cell(-1,0).evaluate(n=>{n.tabIndex=-1;n.focus({preventScroll:true})});
+assert.equal(await p.locator('#table-dimensions').innerText(),`Rows ${N} · Columns 1`);
 
 for(const delta of [0,2400,-1650]){
  const x=(await cell(4,4).boundingBox()).x+12,y=box.y+box.height/2;
@@ -966,7 +968,7 @@ for(const delta of [0,2400,-1650]){
  for(const count of [N+1,N]){
    if(count===N){await p.keyboard.press('Control+z');await wait(450)}
    assert.equal(await cell(-1,0).evaluate(n=>n.rowSpan),count);
-   assert.equal(await p.locator('#table-dimensions').innerText(),`Rows ${count} · Columns 9`);
+   assert.equal(await p.locator('#table-dimensions').innerText(),'Rows 1 · Columns 1');
    assert.ok(Math.abs((await handle.boundingBox()).y-top)<2);
  }
  assert.ok(await handle.evaluate(n=>n===document.activeElement&&n.classList.contains('cell-picked')));
@@ -1030,12 +1032,50 @@ console.log('Locked merged column PASS');
  const result=p.locator('[data-address="0:2"] .cell-preview').first();
  const untouched=await p.locator('[data-address="1:2"] .katex').first().elementHandle();
  const key=async k=>{await p.keyboard.press(k);await wait(300)};
- const dimensions=async(rows,cols)=>assert.equal(await p.locator('#table-dimensions').innerText(),`Rows ${rows} · Columns ${cols}`);
+ const dimensions=async(rows,cols)=>{
+   const label=p.locator('#table-dimensions');
+   assert.ok(await label.isVisible(),'Selection dimensions must remain visible');
+   assert.equal(await label.innerText(),`Rows ${rows} · Columns ${cols}`);
+ };
+ const footerHeight=()=>p.locator('#adcn footer').evaluate(footer=>{
+   const group=footer.querySelector('#editor-status').getBoundingClientRect();
+   if(Math.abs(group.left+group.width/2-innerWidth/2)>1)throw Error('Footer status moved off center');
+   return footer.getBoundingClientRect().height;
+ });
+ const idleHeight=await footerHeight();
+ const size=async(rows,cols)=>{
+   assert.deepEqual(await p.locator('.adcn-table').first().evaluate(t=>[t.rows.length,t.querySelector('colgroup').children.length]),[rows,cols]);
+   await dimensions(1,1);
+ };
  await click('.adcn-block-item.table .tag-gutter');await dimensions(3,3);
  await key('Escape');assert.ok(await p.locator('#table-dimensions').isHidden());
  assert.ok(await p.locator('#document-counts').isVisible());
- await cell.click();await wait();await dimensions(3,3);
+ await cell.click();await dimensions(1,1);
  assert.ok(await p.locator('#cell-stats').isVisible());
+ const at=address=>p.locator('.adcn-table [data-address="'+address+'"]').first();
+ const startBox=await cell.boundingBox(),endBox=await at('1:1').boundingBox();
+ await p.mouse.move(startBox.x+startBox.width/2,startBox.y+startBox.height/2);
+ await p.mouse.down();
+ await p.mouse.move(endBox.x+endBox.width/2,endBox.y+endBox.height/2,{steps:5});
+ await dimensions(2,2);
+ await p.mouse.up();
+ await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ await dimensions(2,2);
+ assert.equal(await p.locator('footer .editor-mode').innerText(),'Selected');
+ assert.equal(await p.locator('.adcn-table .cell-picked').count(),4);
+ assert.match(await p.locator('#cell-stats').innerText(),/Sum 23\b/);
+ assert.equal(await footerHeight(),idleHeight,'Selection statistics changed the document viewport');
+ await key('Escape');
+ assert.ok(await p.locator('#table-dimensions').isHidden());
+ await cell.click();
+ await at('1:1').click({modifiers:['Shift']});await dimensions(2,2);
+ assert.match(await p.locator('#cell-stats').textContent(),/Sum 23\b/);
+ await at('-1:0').click();await dimensions(1,1);
+ await at('1:2').click({modifiers:['Control']});await dimensions(2,2);
+ await cell.click();await key('Control+a');await dimensions(3,3);
+ await cell.click();await key('ArrowRight');await dimensions(1,1);
+ assert.match(await p.locator('#cell-stats').textContent(),/Sum 4\b/);
+ await cell.click();await dimensions(1,1);
  for(const [k,bold] of [['Control+b',true],['Control+z',false],['Control+y',true]]){
    await key(k);
    assert.equal(await cell.evaluate(n=>n.style.fontWeight==='700'),bold);
@@ -1073,14 +1113,14 @@ console.log('Locked merged column PASS');
    await p.getByText(label,{exact:true}).filter({visible:true}).first().click();await wait(420);
  };
  const address=async pos=>assert.equal(await shifted.evaluate(n=>n.isConnected&&n.parentElement.dataset.address),pos);
- await command('Insert','Column Right');await address('0:3');await dimensions(3,4);
- await key('Control+z');await address('0:2');await dimensions(3,3);
+ await command('Insert','Column Right');await address('0:3');await size(3,4);
+ await key('Control+z');await address('0:2');await size(3,3);
  await key('Control+y');await address('0:3');
  await command('Delete','Delete Columns');await address('0:2');
  await key('Control+z');await address('0:3');
- await command('Insert','Row Above');await address('1:3');await dimensions(4,4);
+ await command('Insert','Row Above');await address('1:3');await size(4,4);
  assert.ok((await shifted.getAttribute('data-draft-key')).endsWith(':1:3'));
- await command('Delete','Delete Rows');await address('0:3');await dimensions(3,4);
+ await command('Delete','Delete Rows');await address('0:3');await size(3,4);
  await p.locator('[data-address="0:3"]').first().dblclick();
  await key('Control+a');await p.keyboard.insertText('Edited');await key('Escape');await wait(400);
  const grid=(await state()).sections[0].blocks.find(b=>b.kind==='table');
@@ -1540,18 +1580,36 @@ await k('Enter');assert.ok(await form.isVisible());await field.click();assert.ok
    await a.insertParagraph(s,'Many lines\n'.repeat(80));
    const child=(await a.insertSection({parentSectionId:s,level:2,titleText:'Child'})).state.sections.at(-1).id;
    await a.pasteImage(child,0,data);
+   await a.insertMathBlock(child,'x=y');
+   await a.pasteExcelTable(child,'Name\tValue\nGain\t77');
+   await a.edit({action:'code',section:child,language:'python',code:'print(42)'});
+   await a.insertConclusion(child,'Result');
+   for(const extensionName of ['Layout','Review','Review','Meeting',undefined]){
+     await a.ic({action:'record',section:child,input:{type:'sim',extensionName,fields:{Module:'Test'}}});
+   }
    await window.__adcnRenderFromMain();
  });await wait();
- const entries=p.locator('#files-list .file-entry:visible');
+ const allEntries=p.locator('#files-list .file-entry:visible');
+ const entries=p.locator('#files-list .file-entry[data-kind="image"]:visible');
  const pics=p.locator('#doc-view .adcn-block-item.image');
+ assert.equal(await p.locator('.adcn-outline-item').count(),2);
  await click('.outline-fold');assert.ok(await pics.last().isHidden());
  await click('#files-tab');assert.equal(await entries.count(),2);
+ assert.deepEqual(await allEntries.evaluateAll(rows=>rows.map(row=>row.dataset.kind)),
+   ['image','image','math','table','code','conclusion','extension:Layout','extension:Review','extension:Review','extension:Meeting','sim']);
+ assert.match(await allEntries.nth(6).innerText(),/Layout/);
+ await click('#tag-filter');
+ assert.deepEqual(await p.locator('.tag-choice').evaluateAll(rows=>rows.map(row=>row.dataset.kind).sort()),
+   ['code','conclusion','extension:Layout','extension:Meeting','extension:Review','image','math','sim','table']);
+ assert.equal(await p.locator('.tag-choice[data-kind="extension:Review"] small').textContent(),'2');
+ assert.match(await p.locator('.tag-choice[data-kind="extension:Layout"]').textContent(),/^Layout/);
+ assert.equal(await p.locator('.tag-choice[aria-checked="true"]').count(),0);
+ await p.keyboard.press('Escape');await wait();
  const filter=async kind=>{
   await click('#tag-filter');await click('.tag-choice[data-kind="'+kind+'"]');await p.keyboard.press('Escape');await wait();
  };
- await filter('paragraph');assert.equal(await entries.count(),0);
- assert.equal(await p.locator('#files-list').innerText(),'No matching files');
- await filter('');await filter('image');assert.equal(await entries.count(),2);
+ await filter('math');await filter('image');assert.equal(await allEntries.count(),3);
+ await filter('math');assert.equal(await allEntries.count(),2);
  await entries.last().click();await wait(1050);
  const selected=async i=>{
    assert.equal(await entries.nth(i).getAttribute('aria-pressed'),'true');
@@ -1559,7 +1617,25 @@ await k('Enter');assert.ok(await form.isVisible());await field.click();assert.ok
    assert.equal(await p.locator('footer .editor-mode').innerText(),'Selected');
  };
  await selected(1);assert.ok(await p.locator('#tag-filter.sel').isVisible());
- await filter('');await entries.first().click();await wait(1100);await selected(0);
+ await filter('image');assert.equal(await allEntries.count(),11);
+ assert.equal(await p.locator('#tag-filter.sel').count(),0);
+ const checkFilter=async(expected)=>{
+   assert.deepEqual(await allEntries.evaluateAll(rows=>rows.map(row=>row.dataset.kind)),expected);
+   const visible=p.locator('#doc-view .adcn-block-item:visible');
+   assert.equal(await visible.count(),expected.length);
+   return visible;
+ };
+ await filter('code');await checkFilter(['code']);
+ await filter('conclusion');await checkFilter(['code','conclusion']);
+ await filter('code');await checkFilter(['conclusion']);
+ await filter('conclusion');await filter('extension:Review');
+ const reviews=await checkFilter(['extension:Review','extension:Review']);
+ for(const name of await reviews.allInnerTexts())assert.match(name,/Review/);
+ await filter('extension:Meeting');await checkFilter(['extension:Review','extension:Review','extension:Meeting']);
+ await filter('extension:Review');await checkFilter(['extension:Meeting']);
+ await filter('extension:Meeting');await filter('sim');await checkFilter(['sim']);await filter('sim');
+ assert.equal(await allEntries.count(),11);
+ await entries.first().click();await wait(1100);await selected(0);
  await p.keyboard.press('ArrowDown');await wait();assert.ok(await p.locator('.adcn-block-item.paragraph.picked').isVisible());
  await p.keyboard.press('ArrowUp');await wait();assert.equal(await entries.first().getAttribute('aria-pressed'),'true');
  await p.keyboard.press('Escape');await wait();assert.equal(await entries.first().getAttribute('aria-pressed'),'false');

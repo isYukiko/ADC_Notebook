@@ -7,10 +7,10 @@ import {documentBlocks} from './render-reuse.js';
 import {el, interaction, outlineCaptions, outlineList, t} from './runtime.js';
 import {showContextMenu} from './ui-context-menu.js';
 import {button} from './ui-dialogs.js';
-import {fileRows, filterFiles} from './ui-file-list.js';
+import {fileBlocks, fileRows, filterFiles, syncFileCaption} from './ui-file-list.js';
 import {expandPath, toggleFold} from './ui-folding.js';
 import {tones} from './ui-icons.js';
-import {tagTone, tags} from './ui-tool-schema.js';
+import {filterKey, tagName, tagTone, tagType, tags} from './ui-tool-schema.js';
 
 export const outlineRows=new Map<string,{row:HTMLElement;key:string}>();
 
@@ -73,9 +73,15 @@ export function renderDocumentOutline(s:DesktopViewStateLike){
 export function renderFiles(s:DesktopViewStateLike){
   const list=el('files-list');
   const live=new Set<string>();
+  const filenames=new Map(s.files.map(file=>[file.block,file.name]));
+  const counts=new Map<string,number>();
   let cursor=list.firstElementChild;
-  for(const file of s.files){
-    const id=file.block;
+  for(const block of fileBlocks(s)){
+    const id=block.id,kind=filterKey(block),tool='tag-'+tagType(block),name=tagName(block);
+    const index=(counts.get(kind)??0)+1;
+    counts.set(kind,index);
+    const prefix=name+' '+index;
+    const tone=block.record?.extensionStyle?.color??tagTone(tool,tags[tool]?.[2]??'#347ac1');
     live.add(id);
     let row=fileRows.get(id);
     if(!row){
@@ -83,11 +89,12 @@ export function renderFiles(s:DesktopViewStateLike){
       row.dataset.a='goto-file';
       fileRows.set(id,row);
     }
-    if(row.textContent!==file.name)row.textContent=row.title=file.name;
-    if(row.dataset.kind!==file.kind){
-      row.dataset.kind=file.kind;
-      row.style.setProperty('--tone',tagTone('tag-'+file.kind,tags['tag-'+file.kind]?.[2]??'#347ac1'));
-    }
+    if(row.dataset.kind!==kind)row.dataset.kind=kind;
+    if(row.dataset.prefix!==prefix)row.dataset.prefix=prefix;
+    const filename=filenames.get(id)??'';
+    if(row.dataset.filename!==filename)row.dataset.filename=filename;
+    syncFileCaption(id,block.tags.labels.join(' · '));
+    if(row.style.getPropertyValue('--tone')!==tone)row.style.setProperty('--tone',tone);
     if(row!==cursor)list.insertBefore(row,cursor);
     cursor=row.nextElementSibling;
   }
@@ -96,12 +103,12 @@ export function renderFiles(s:DesktopViewStateLike){
 }
 
 function jumpToFile(id:string){
-  const node=documentBlocks.get(id);
-  const card=node?.closest<HTMLElement>('.adcn-section-card');
-  if(!node||!card||fileRows.get(id)?.hidden)return;
+  const block=documentBlocks.get(id);
+  const card=block?.closest<HTMLElement>('.adcn-section-card');
+  if(!block||!card||fileRows.get(id)?.hidden)return;
   if(TableEditing.selection())TableEditing.clear();
-  if(node.closest('[hidden]'))expandPath(card,true);
+  if(block.closest('[hidden]'))expandPath(card,true);
   fileRows.get(id)?.blur();
-  pickTag(node,card.dataset.section!,id);
-  jumpTo(node,'center');
+  pickTag(block,card.dataset.section!,id);
+  jumpTo(block,'center');
 }

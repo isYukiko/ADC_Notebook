@@ -14,7 +14,7 @@ import {changeLocation, openProject, projectDialog} from './ui-projects.js';
 import {properties} from './ui-properties.js';
 import {archiveProject} from './ui-settings.js';
 import {sidebarScroll, syncSidebars} from './ui-sidebar.js';
-import {coverObserver, showFolder} from './ui-status.js';
+import {coverObserver, paintHomeDrafts, showFolder} from './ui-status.js';
 import {createDoc, saveTemplate} from './ui-templates.js';
 import {newDocumentMenu} from './ui-workspace.js';
 
@@ -445,6 +445,7 @@ export function renderNavigation(s:DesktopViewStateLike,home:boolean,retain=fals
       void runTransition(()=>api.reorderDocuments(order));
     };
   });
+  if(home)paintHomeDrafts();
   renderDocumentOutline(s);
 }
 

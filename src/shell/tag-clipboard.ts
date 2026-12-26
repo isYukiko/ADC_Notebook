@@ -4,7 +4,7 @@ import type {InlineNode,ParagraphBlock,Block,BlockId,Document,DocumentId,Documen
 import {applyDocumentPatch} from '../outline/transaction-undo';
 import {remapEquations} from '../editor/equation-refs';
 
-type Entry={section:Section;block?:Block};
+type Entry={section:Section;block?:Block;headingOnly?:true};
 export interface TagClip {
   source:Document;
   entries:Entry[];
@@ -12,13 +12,17 @@ export interface TagClip {
   ids:string[];
 }
 
-// Normalize to reading order and include a selected heading's whole subtree exactly once.
-export function collectTags(source:Document,ids:string[],cut:boolean):TagClip {
-  const wanted=new Set(ids),entries:Entry[]=[];
+// Freeze the selection in reading order. Folded headings include their entire
+// subtree, while expanded headings leave their descendants selectable individually.
+export function collectTags(source:Document,ids:string[],cut:boolean,headingOnly:readonly string[]=[]):TagClip {
+  const wanted=new Set(ids),titles=new Set(headingOnly),entries:Entry[]=[];
   function visit(id:SectionId,inherited=false){
     const section=source.sections[id]!;
-    const include=wanted.delete(id)||inherited;
+    const selected=wanted.delete(id);
+    const title=selected&&!section.preamble&&titles.delete(id);
+    const include=inherited||(selected&&!title);
     if(include)entries.push({section});
+    else if(title)entries.push({section,headingOnly:true});
     for(const key of section.blockIds){
       if(wanted.delete(key)||include){
         const block=source.blocks[key]!;
@@ -28,6 +32,7 @@ export function collectTags(source:Document,ids:string[],cut:boolean):TagClip {
     section.childSectionIds.forEach(child=>visit(child,include));
   }
   source.rootSectionIds.forEach(id=>visit(id));
+  if(titles.size)throw Error('The selected heading changed. Select the tags again.');
   if(wanted.size||!entries.length)throw Error('Select tags in the current document.');
   return {source,entries,cut,ids};
 }
@@ -56,10 +61,13 @@ class Change {
 }
 
 function remove(change:Change,entries:Entry[]){
+  const titles=new Set<SectionId>();
   // Remove children first. Inverse operations recreate parents before their contents.
-  for(const {section,block} of entries.slice().reverse()){
+  for(const {section,block,headingOnly} of entries.slice().reverse()){
     const sectionId=section.id;
-    if(block){
+    if(headingOnly){
+      titles.add(sectionId);
+    }else if(block){
       const index=section.blockIds.indexOf(block.id);
       change.apply({op:'delete_block',blockId:block.id,sectionId,index,removedBlock:block},
         {op:'insert_block',sectionId,index,block});
@@ -71,30 +79,22 @@ function remove(change:Change,entries:Entry[]){
         {op:'insert_section',section:{...section,blockIds:[],childSectionIds:[]},parentSectionId,index});
     }
   }
-}
-
-/** Delete the exact set shown in the confirmation, in one undoable operation. */
-export function deleteTags(doc:Document,ids:string[],headingOnly:readonly string[]=[]){
-  const remaining=new Set(ids);
-  const titles=new Set<SectionId>();
-  for(const id of headingOnly){
-    const row=doc.sections[id as SectionId];
-    if(!remaining.delete(id)||!row||row.preamble)
-      throw Error('The selected heading changed. Select the tags again.');
-    titles.add(row.id);
-  }
-  const change=new Change(doc);
-  if(remaining.size||!titles.size){
-    const {entries}=collectTags(doc,[...remaining],false);
-    if(entries.length!==remaining.size)
-      throw Error('The selected section changed. Select the tags again.');
-    remove(change,entries);
-  }
+  // Reparent the remaining contents only after removing explicitly selected
+  // blocks and branches at their original indices.
   if(titles.size){
     const next=withoutHeadings(change.doc,titles,()=>randomUUID() as SectionId);
     const order=(value:Document):DocumentPatch=>({op:'reorder_headings',sections:value.sections,rootSectionIds:value.rootSectionIds});
     change.apply(order(next),order(change.doc));
   }
+}
+
+/** Delete the exact set shown in the confirmation, in one undoable operation. */
+export function deleteTags(doc:Document,ids:string[],headingOnly:readonly string[]=[]){
+  const {entries}=collectTags(doc,ids,false,headingOnly);
+  if(entries.length!==new Set(ids).size||entries.filter(e=>e.headingOnly).length!==headingOnly.length)
+    throw Error('The selected section changed. Select the tags again.');
+  const change=new Change(doc);
+  remove(change,entries);
   return change.finish(randomUUID() as TransactionRecord['id'],'Delete tags');
 }
 
@@ -155,7 +155,10 @@ export function pasteTags(project:Project,target:Document,clip:TagClip,at?:strin
   const change=new Change(target);
   const origin=cut?(same?change:new Change(source)):undefined;
   if(origin)remove(origin,entries);
-  const root=at?change.doc.sections[at as SectionId]:undefined;
+  let root=at?change.doc.sections[at as SectionId]:undefined;
+  // A surviving body block can acquire a different owner when its heading moves.
+  if(origin===change&&at&&!root&&after&&target.sections[at as SectionId]?.blockIds.includes(after as BlockId))
+    root=Object.values(change.doc.sections).find(section=>section.blockIds.includes(after as BlockId));
   if(at&&!root)throw Error('Choose a destination outside the cut selection.');
   if(after&&!root?.blockIds.includes(after as BlockId))throw Error('Choose a destination outside the cut selection.');
   const blockIds=new Map<BlockId,BlockId>(),sectionIds=new Map<SectionId,SectionId>();
@@ -180,7 +183,7 @@ export function pasteTags(project:Project,target:Document,clip:TagClip,at?:strin
   let dest=root?.id,position=after===null ? 0 :
     after ? root!.blockIds.indexOf(after as BlockId)+1 : root?.blockIds.length??0;
   if (drop && 'index' in drop) position=drop.index;
-  const inserted:string[]=[];
+  const selected=new Set(clip.ids),inserted:string[]=[];
   for(const {section,block} of entries){
     if(!block){
       const nested=section.parentSectionId&&sectionIds.get(section.parentSectionId);
@@ -189,7 +192,7 @@ export function pasteTags(project:Project,target:Document,clip:TagClip,at?:strin
       dest=sectionIds.get(section.id)!;
       change.insertSection({...section,id:dest,documentId:target.id,level,parentSectionId,blockIds:[],childSectionIds:[]},
         nested?change.doc.sections[nested]!.childSectionIds.length:next++);
-      if(!nested)inserted.push(dest);
+      if(selected.has(section.id))inserted.push(dest);
       position=0;
       continue;
     }
@@ -208,7 +211,7 @@ export function pasteTags(project:Project,target:Document,clip:TagClip,at?:strin
       copy={...copy,targetDocumentId:target.id,targetBlockId:blockIds.get(copy.targetBlockId)!};
     change.apply({op:'insert_block',sectionId:dest,index:position,block:copy},
       {op:'delete_block',sectionId:dest,index:position,blockId:id,removedBlock:copy});
-    if(!sectionIds.has(section.id))inserted.push(id);
+    if(selected.has(block.id))inserted.push(id);
     position++;
   }
   const tx=randomUUID() as TransactionRecord['id'];

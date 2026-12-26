@@ -185,7 +185,14 @@ body{margin:0;background:#f5f7fa}body #adcn{border:0;border-radius:0;height:100d
 #adcn header,#adcn nav,#adcn footer{flex-wrap:nowrap;flex:none}
 #adcn header .logo{white-space:nowrap}
 #adcn #project-home span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:30vw}
-#adcn #adcn-statusbar{flex:1;display:flex;align-items:center}
+/* Keep the viewport fixed when a wide selection adds a horizontal scrollbar. */
+#adcn footer{display:grid;grid-template:25px / minmax(0,1fr) auto minmax(0,1fr);white-space:nowrap}
+#adcn #editor-status,#adcn #adcn-statusbar{display:flex;align-items:center;gap:10px}
+#adcn #editor-status{grid-column:2}
+#adcn #editor-status .editor-mode{min-width:0}
+#adcn #adcn-statusbar{grid-column:3;justify-content:flex-end;min-width:0}
+#adcn #adcn-statusbar :is(.export-status,#document-counts,#paste-tags){min-width:0;overflow:hidden;text-overflow:ellipsis}
+#adcn #adcn-statusbar .export-status:empty{display:none}
 #adcn footer button{font-size:12px;padding:0 6px}
 #adcn .error-anchor{position:relative;flex:0 0 0;z-index:95}
 #adcn #adcn-error-banner{position:absolute;top:8px;left:50%;transform:translateX(-50%);width:max-content;max-width:90%;
@@ -318,7 +325,6 @@ body{margin:0;background:#f5f7fa}body #adcn{border:0;border-radius:0;height:100d
 
 #adcn .empty-sheet{margin-top:28px;color:var(--sub)}
 #adcn .welcome p{margin:8px 0 38px;color:var(--sub)}
-#adcn .export-status{padding-left:6px}
 #adcn .adcn-block-item.picked{outline:1px solid #92bcf5}
 #adcn .adcn-section-card.picked{outline:0;background:transparent}
 #adcn .adcn-section-card.picked .adcn-title-preview{background:var(--wash)}
@@ -331,7 +337,11 @@ body{margin:0;background:#f5f7fa}body #adcn{border:0;border-radius:0;height:100d
 #adcn .adcn-table td{border:1px solid var(--line)}
 #adcn .adcn-tag-btn:disabled{opacity:.72}
 
-#adcn #adcn-offline-status{display:inline-flex;align-items:center;gap:8px}
+#adcn #adcn-offline-status{grid-column:1;justify-self:start;min-width:0;max-width:calc(100% - 18px);gap:6px;padding:0 4px;height:25px;color:inherit}
+#adcn #adcn-offline-status:hover{color:var(--blue)}
+#adcn #adcn-offline-status svg{flex:none}
+#adcn #adcn-offline-status :is(.status-folder,.status-document){overflow:hidden;text-overflow:ellipsis}
+#adcn .status-document{flex:none;max-width:50%}
 #adcn .doc.over,#adcn nav .tab.over{outline:2px solid var(--blue);outline-offset:-2px}
 #adcn .msg{pointer-events:none}
 #adcn input:focus-visible,#adcn textarea:focus-visible{outline:2px solid #4589eb}
@@ -723,6 +733,7 @@ body.sheet-dragging #adcn *{user-select:none}
 #adcn .view-switch [aria-pressed=true]{background:#fff;color:var(--blue);box-shadow:0 1px 5px #183f791a}
 #adcn .home .doc-line{display:grid;grid-template-columns:minmax(0,1fr) 80px 150px;align-items:center;gap:16px;text-align:left;padding:13px 6px}
 #adcn .home :is(.doc,.doc-line){user-select:none}
+#adcn [data-home-doc][data-dirty] :is(.docinfo,.list-name) b::before{content:"";display:inline-block;vertical-align:middle;width:7px;height:7px;margin-right:7px;border-radius:50%;background:var(--blue)}
 #adcn .home button.doc.picked{border-radius:13px;border-color:#1d64e8;outline:3px solid #1d64e8;outline-offset:0;background:#e5f0ff;box-shadow:0 0 0 3px #1d64e838,0 8px 22px #1d64e833}
 #adcn .home .doc-line.picked{border-radius:8px;outline:3px solid #1d64e8;outline-offset:-2px;background:#e2eeff;box-shadow:0 0 0 2px #1d64e830}
 #adcn .doc-line>span:not(.list-name){color:var(--sub);font-size:13px;font-variant-numeric:tabular-nums}
@@ -749,8 +760,7 @@ body.sheet-dragging #adcn *{user-select:none}
 #adcn .context [role=menuitemcheckbox]{gap:14px}
 #adcn .context [role=menuitemcheckbox]::after{content:'';margin-left:auto;width:14px;height:14px;border:1px solid #9cb6d9;border-radius:4px;line-height:14px;text-align:center}
 #adcn .context [aria-checked=true]::after{content:'✓';background:var(--blue);color:white}
-#adcn #cell-stats{flex:0 1 auto;min-width:0;overflow:auto;white-space:pre;color:#275993;font-variant-numeric:tabular-nums}
-#adcn footer:has(#cell-stats:not([hidden])) #adcn-statusbar{flex:1 1 auto;overflow:hidden;white-space:nowrap}
+#adcn #cell-stats{flex:0 1 auto;min-width:0;line-height:16px;overflow-x:auto;overflow-y:hidden;white-space:pre;color:#275993;font-variant-numeric:tabular-nums}
 #adcn #rule-colors button{height:26px;width:26px;border:1px solid #c7d5eb;padding:0}
 #adcn #rule-colors button[aria-pressed=true]{outline:2px solid var(--blue);outline-offset:1px}
 #adcn .rule-fields label[hidden]{display:none}
@@ -759,7 +769,7 @@ body.sheet-dragging #adcn *{user-select:none}
 #adcn[data-lang=zh-CN] .paragraph .adcn-rich-preview:empty:after{content:"双击编辑正文"}
 #adcn[data-lang=zh-CN] .adcn-project-item[data-drop=copy]::after{content:"+ 复制"}
 #adcn #btn-browse[aria-pressed=true]{background:var(--wash);color:var(--blue);box-shadow:inset 0 0 0 1px #9cbff9}
-#adcn .browse-pill{display:inline-flex;align-items:center;gap:4px;margin-left:8px;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;background:var(--wash);color:var(--blue);border:1px solid #b5d2fb}
+#adcn .browse-pill{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;background:var(--wash);color:var(--blue);border:1px solid #b5d2fb}
 #adcn[data-browse] #doc-view .adcn-title-preview,#adcn[data-browse] #doc-view .adcn-rich-preview{cursor:default}
 #adcn[data-browse] #doc-view .adcn-title-preview:hover,#adcn[data-browse] #doc-view .adcn-rich-preview:hover{background:transparent}
 #adcn[data-browse] #doc-view .adcn-rich-preview:empty:after{content:""}
@@ -772,7 +782,6 @@ body.sheet-dragging #adcn *{user-select:none}
 #adcn[data-browse] #doc-view .size-frame :is(.cell-preview,.adcn-table textarea:not(:focus)){cursor:default}
 #adcn[data-browse] #toolbox-list :is(.grid button,.tag,.outline){cursor:not-allowed;opacity:.55}
 #adcn[data-browse] #properties :is(input,select,button):disabled{opacity:.65;cursor:not-allowed}
-#adcn[data-browse] #adcn-statusbar .browse-pill{flex:none}
 
 #adcn #save-indicator{white-space:nowrap;flex:none}
 #adcn #save-indicator[data-state=saving]{color:var(--blue)}

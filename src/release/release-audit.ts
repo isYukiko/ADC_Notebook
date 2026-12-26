@@ -86,6 +86,7 @@ export function runReleaseAudit(projectRoot: string): ReleaseAuditReport {
   const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8')) as {
     version?: string;
   };
+  if (!pkg.version) throw new Error('Missing application version in package.json.');
   const distRoot = path.join(projectRoot, 'dist');
   const assets = resolveAssetPaths(distRoot);
   const assetCheck = verifyOfflineAssets(assets);
@@ -130,7 +131,7 @@ export function runReleaseAudit(projectRoot: string): ReleaseAuditReport {
 
   return {
     ok,
-    appVersion: pkg.version ?? '0.1.0',
+    appVersion: pkg.version,
     offlineAssetsOk: assetCheck.ok,
     katexFontCount: assetCheck.fontCount,
     cdnViolations,

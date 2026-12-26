@@ -100,7 +100,7 @@ namespace UiI18n {
     'Sort Projects': '排序项目',
     'Sort Documents': '排序文档',
     'Filter by Tag': '按标签筛选',
-    'All Tags': '全部标签',
+    'No tags to filter': '暂无可筛选的标签',
     'Close': '关闭',
     'Cancel': '取消',
     'Apply': '应用',
@@ -117,7 +117,7 @@ namespace UiI18n {
     'Zoom in (Ctrl + wheel up)': '放大 (Ctrl + 向上滚轮)',
     'Zoom in': '放大',
     'Reset to 100% (Ctrl+0) or switch to 125%': '重置为 100% 或切换至 125%',
-    'Paste tags after selection (Ctrl+V)': '在选中项后粘贴标签 (Ctrl+V)',
+    'Paste tags after selection': '在选中项后粘贴标签',
 
     // Find & replace
     'Search and replace': '查找与替换',
@@ -204,7 +204,7 @@ namespace UiI18n {
     'Delete document…': '删除文档…',
     'Delete document': '删除文档',
     'Delete documents': '删除文档',
-    'No files linked': '暂无关联文件',
+    'No items to display': '暂无可显示的项目',
 
     // Toolbox & Tags
     'Headings': '标题',
@@ -401,8 +401,7 @@ namespace UiI18n {
     'Saving': '保存中',
     'Unsaved': '未保存',
     'Save failed': '保存失败',
-    'Offline · Read only': '离线 · 只读',
-    'Local library · Offline': '本地资料库 · 离线',
+    'Read only': '只读',
 
     // Common notices / messages
     'Drag to move': '拖动移动',
@@ -596,7 +595,7 @@ namespace UiI18n {
     setText('#properties-tab', t('Properties'));
 
     // Footer
-    setTitle('paste-tags', t('Paste tags after selection (Ctrl+V)'));
+    setTitle('paste-tags', t('Paste tags after selection'));
     setTitle('zoom-out', t('Zoom out (Ctrl + wheel down)'));
     setAttr('zoom-out', 'aria-label', t('Zoom out'));
     setTitle('btn-zoom', t('Reset to 100% (Ctrl+0) or switch to 125%'));

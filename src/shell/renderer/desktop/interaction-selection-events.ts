@@ -43,6 +43,8 @@ export function bindCanvasSelection(){
     clearSelection();
     const sameTable=target?.kind==='cell'&&target.owner===table;
     interaction.cells(table,sameTable?target.field:undefined);
+    // Dragging a range can change its dimensions without moving focus.
+    requestModeUpdate();
     const block=table.closest<HTMLElement>('.adcn-block-item')?.dataset.block;
     const section=table.closest<HTMLElement>('.adcn-section-card')?.dataset.section;
     if(!block||!section)return;
