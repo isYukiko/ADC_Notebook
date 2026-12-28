@@ -9,6 +9,7 @@ import {editorFocus, enterField, extensionMode, requestModeUpdate} from './inter
 import {isDocReadOnly, pick, plainDelete, sessionState, t} from './runtime.js';
 import {imageControls, loadImage} from './tags-image-controls.js';
 import {button, details, panel, panelFooter, tip} from './ui-dialogs.js';
+import {bindEditorMenu} from './ui-editor-menu.js';
 import {icon, tones} from './ui-icons.js';
 import {standardColors} from './ui-palette.js';
 import {showSortMode} from './ui-project-list.js';
@@ -82,11 +83,11 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     if(affected.length===1){commit();return}
     const prompt=document.createElement('dialog');
     prompt.className='extension-confirm';
-    prompt.innerHTML='<h2>Delete Selected Tags?</h2><p>Remove '+affected.length+' visible tags from this extension?</p><div class="actions"></div>';
+    prompt.innerHTML='<h2>'+t('Delete Selected Tags?')+'</h2><p>'+pick('Remove '+affected.length+' visible tags from this extension?','从此扩展中移除 '+affected.length+' 个可见标签？')+'</p><div class="actions"></div>';
     const row=prompt.querySelector<HTMLElement>('.actions')!;
-    const cancel=button(row,'Cancel',()=>prompt.close(),'outline');
+    const cancel=button(row,t('Cancel'),()=>prompt.close(),'outline');
     cancel.dataset.close='';
-    button(row,'Delete',()=>prompt.close('delete'),'danger');
+    button(row,t('Delete'),()=>prompt.close('delete'),'danger');
     prompt.onclose=()=>{
       prompt.remove();
       if(!panel.open||!host.isConnected)return;
@@ -116,7 +117,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     // them only if the selected screenshot no longer belongs to this field.
     if(closeImage&&!parts.single?.querySelector('.shot-selected'))resetImage();
     const status=host.parentElement?.querySelector('.sim-save-one');
-    if(status)status.textContent='Save Tag';
+    if(status)status.textContent=t('Save Tag');
     if([...parts.ids].some(n=>!host.contains(n)||n.hidden))clearPart();
     applyFolds();syncRemovals();syncSelection();
     if(!closeImage&&parts.single&&!parts.single.contains(document.activeElement)&&!host.parentElement?.querySelector('.sim-settings :focus'))focusPart(parts.single,false);
@@ -147,7 +148,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     wrap.classList.toggle('sim-folded',folded);
     const fold=wrap.querySelector('.sim-fold')!;
     fold.setAttribute('aria-expanded',String(!folded));
-    fold.setAttribute('aria-label',(folded?'Expand ':'Collapse ')+wrap.dataset.label);
+    fold.setAttribute('aria-label',(folded?pick('Expand ','展开 '):pick('Collapse ','折叠 '))+wrap.dataset.label);
   }
   function decorate(wrap:HTMLElement,caption:HTMLElement,name:string,title:string){
     const pref=layout.get(name);
@@ -212,10 +213,10 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
       clearMarker();dragged=undefined;syncSelection();
     };
     const remove=()=>removeParts([wrap]);
-    const del=button(head,icon('Trash2'),remove,'sim-remove','Remove '+title);
+    const del=button(head,icon('Trash2'),remove,'sim-remove',pick('Remove ','移除 ')+title);
     del.tabIndex=-1;
     del.addEventListener('click',e=>e.stopPropagation());
-    del.setAttribute('aria-label','Remove '+title);
+    del.setAttribute('aria-label',pick('Remove ','移除 ')+title);
     head.onkeydown=e=>{
       if(e.target!==head)return;
       if(plainDelete(e))remove();
@@ -244,15 +245,15 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     tools.innerHTML='<strong>'+t('Tools')+'</strong><div class="sim-settings">'+
       '<strong>'+t('Properties')+'</strong>'+
       '<label>'+t('Name')+'<input maxlength="64" id="sim-name"></label>'+
-      '<label>'+pick('Width','宽度')+'<select id="sim-width"><option value="">Auto</option>'+
+      '<label>'+pick('Width','宽度')+'<select id="sim-width"><option value="">'+t('Auto')+'</option>'+
       [2,3,4,6].map(n=>'<option value="'+n+'">'+Math.round(n/6*100)+'%</option>').join('')+'</select></label>'+
-      '<div class="sim-palette" role="group" aria-label="Color"></div></div>';
+      '<div class="sim-palette" role="group" aria-label="'+t('Color')+'"></div></div>';
     host.after(tools);
     const controls=document.createElement('span');controls.className='sim-history';
     tools.querySelector('strong')!.append(controls);
     function historyButton(direction:EditorCommands.Direction,label:string,hint:string){
-      const btn=button(controls,icon('Undo2'),()=>replay(direction),'sim-'+direction,shortcutHints(hint));
-      btn.setAttribute('aria-label',label);btn.disabled=true;
+      const btn=button(controls,icon('Undo2'),()=>replay(direction),'sim-'+direction,shortcutHints(t(hint)));
+      btn.setAttribute('aria-label',t(label));btn.disabled=true;
       btn.onmousedown=e=>e.preventDefault();
       return btn;
     }
@@ -262,7 +263,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     tools.addEventListener('focusout',history.separate);
 
     const library=document.createElement('div');library.className='sim-library';
-    library.innerHTML='<div class="sim-new"><input maxlength="64" placeholder="'+pick('New Tag Name','新标签名称')+'" aria-label="New Tag Name"><button type="button" aria-label="Create Tag">'+icon('Plus')+'</button></div>'+
+    library.innerHTML='<div class="sim-new"><input maxlength="64" placeholder="'+t('New Tag Name')+'" aria-label="'+t('New Tag Name')+'"><button type="button" aria-label="'+t('Create Tag')+'">'+icon('Plus')+'</button></div>'+
       '<details open><summary>TagLib</summary><div class="sim-options sim-custom"></div></details>';
     tools.querySelector('.sim-settings')!.before(library);
     const levels=document.createElement('div');levels.className='sim-levels';
@@ -389,7 +390,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     function menu(e:MouseEvent,items:[string,()=>void][],anchor?:HTMLElement){
       e.preventDefault();e.stopPropagation();
       const box=document.createElement('div');box.className='sim-tag-menu';box.popover='auto';tools.append(box);
-      for(const [label,fn] of items)button(box,label,()=>{box.hidePopover();fn()});
+      for(const [label,fn] of items)button(box,label,()=>{box.hidePopover();fn()},label===t('Delete')?'danger':'');
       box.ontoggle=()=>{
         if(!box.matches(':popover-open')){box.remove();anchor?.setAttribute('aria-expanded','false')}
       };
@@ -412,7 +413,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
       }else select(h);
     }
     function removeHeading(h:HTMLElement){removeParts([h])}
-    const restore=button(library,'Restore Heading',()=>{},'outline sim-restore-heading');
+    const restore=button(library,t('Restore Heading'),()=>{},'outline sim-restore-heading');
     levels.after(restore);
     restore.onclick=e=>{
       const hidden=Array.from(host.querySelectorAll<HTMLElement>('.sim-heading[hidden]'));
@@ -432,7 +433,8 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     });
     // Right-click must not focus another member and collapse a range before contextmenu.
     const partAt=(e:MouseEvent)=>(e.target as Element).closest<HTMLElement>('.sim-field,.sim-heading');
-    const modified=(e:MouseEvent)=>e.ctrlKey||e.metaKey||e.shiftKey;
+    const modified=(e:MouseEvent)=>!(e.target===document.activeElement&&EditorFocus.textEditor(document.activeElement))&&
+      (e.ctrlKey||e.metaKey||e.shiftKey);
     host.addEventListener('mousedown',e=>{
       if(e.button===0&&modified(e)&&partAt(e)&&!(e.target as Element).closest('button,.sim-shot')){
         e.preventDefault();e.stopPropagation();return;
@@ -458,20 +460,14 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
       else if(document.activeElement instanceof HTMLElement)document.activeElement.blur();
       parts.restore(snapshot,new Set(rows));paintParts();
     },true);
-    host.addEventListener('contextmenu',e=>{
+    bindEditorMenu(host,e=>{
       const node=partAt(e);
       if(!node)return;
       const multiple=parts.ids.size>1&&parts.ids.has(node);
       if(!multiple)focusPart(node,false);
       const selected=parts.snapshot();
-      const remove:[string,()=>void]=[t('Delete'),()=>removeParts(selected.ids,selected)];
-      if(multiple||node.classList.contains('sim-heading')){
-        const popup=menu(e,[remove]);
-        popup.onmousedown=event=>event.preventDefault();
-        return;
-      }
-      const popup=menu(e,[['Add to TagLib',()=>saveTemplate.click()],remove]);
-      popup.querySelector('button')!.disabled=saveTemplate.disabled;
+      const popup=menu(e,[[t('Delete'),()=>removeParts(selected.ids,selected)]]);
+      popup.onmousedown=event=>event.preventDefault();
     });
     const sortKey=extensionKey('sim-taglib-sort',input.extensionName);
     const modes={manual:t('Manual Order'),asc:t('Name A–Z'),desc:t('Name Z–A')};
@@ -480,8 +476,8 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     const summary=library.querySelector('summary')!;
     const row=document.createElement('div');row.className='sim-lib-row';
     const details=summary.parentElement!;details.before(row);row.append(details);
-    const trigger=button(row,'',()=>{},'sim-lib-sort','Sort TagLib');
-    trigger.setAttribute('aria-label','Sort TagLib');
+    const trigger=button(row,'',()=>{},'sim-lib-sort',t('Sort TagLib'));
+    trigger.setAttribute('aria-label',t('Sort TagLib'));
     trigger.setAttribute('aria-haspopup','menu');trigger.setAttribute('aria-expanded','false');
     trigger.onclick=e=>{
       e.stopPropagation();e.preventDefault();
@@ -492,11 +488,10 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
       list.setAttribute('role','menu');
       list.querySelectorAll('button').forEach((b,i)=>{
         b.setAttribute('role','menuitemradio');b.setAttribute('aria-checked',String(keys[i]===sort));
-        if(keys[i]===sort)b.classList.add('sel');
       });
     };
     function renderTemplates(){
-      showSortMode(trigger,sort,'Sort TagLib · '+modes[sort]);
+      showSortMode(trigger,sort,t('Sort TagLib')+' · '+modes[sort]);
       custom.replaceChildren();
       const ordered=sort==='manual'?templates:[...templates].sort((a,b)=>
         collator.compare(a.title,b.title)*(sort==='desc'?-1:1));
@@ -511,7 +506,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
         item.textContent=title;item.title=title;
         if(style.allowImages??true){
           const badge=document.createElement('span');badge.className='sim-image-badge';
-          badge.title='Allows Images';badge.innerHTML=icon('Image');item.append(badge);
+          badge.title=t('Allows Images');badge.innerHTML=icon('Image');item.append(badge);
         }
         tile.style.setProperty('--field-tone',style.color);
         item.draggable=true;
@@ -592,11 +587,11 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     const fieldWidth=ExtensionDraft.fieldWidth;
     const palette=tools.querySelector<HTMLElement>('.sim-palette')!;
     const settings=tools.querySelector<HTMLElement>('.sim-settings')!;
-    const allow=document.createElement('input');allow.type='checkbox';allow.id='sim-allow-images';
+    const allow=document.createElement('input');allow.type='checkbox';allow.role='switch';allow.id='sim-allow-images';
     const check=document.createElement('label');check.className='sim-check';check.append(allow,' '+pick('Allow Images','允许添加图片'));settings.append(check);
     allow.onchange=()=>{if(parts.single){rememberStyle(parts.single);parts.single.dataset.allowImages=String(allow.checked);syncActions();returnPartFocus()}};
     let editingStyle:Template|undefined;
-    const saveTemplate=button(settings,'Add to TagLib',()=>{
+    const saveTemplate=button(settings,t('Add to TagLib'),()=>{
       if(!parts.single||!parts.single.classList.contains('sim-field'))return;
       const style={title:parts.single.dataset.label!,color:parts.single.style.getPropertyValue('--field-tone'),width:fieldWidth(parts.single),allowImages:allow.checked};
       if(hasTemplate(style.title)||!update([style,...templates]))return;
@@ -628,17 +623,17 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     }
     let saving=false,feedbackTimer=0;
     let lastSaved:HTMLElement|undefined;
-    const saveOne=button(settings,'Save Tag',async()=>{
+    const saveOne=button(settings,t('Save Tag'),async()=>{
       if(!parts.single||!commitTag||saveOne.disabled)return;
       history.separate();
       const target=parts.single,markSaved=snapshot(target);
-      clearTimeout(feedbackTimer);saving=true;saveOne.textContent='Saving…';saveOne.disabled=true;
+      clearTimeout(feedbackTimer);saving=true;saveOne.textContent=t('Saving…');saveOne.disabled=true;
       try{
         if(await commitTag(session,target)){
           markSaved();lastSaved=target;
-          saveOne.textContent='Tag Saved';
+          saveOne.textContent=t('Tag Saved');
           clearTimeout(feedbackTimer);
-          feedbackTimer=window.setTimeout(()=>{saveOne.textContent='Save Tag'},1400);
+          feedbackTimer=window.setTimeout(()=>{saveOne.textContent=t('Save Tag')},1400);
         }
       }catch{tip('Could not save the selected tag.')}
       finally{saving=false;syncActions()}
@@ -647,7 +642,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
       const node=parts.single&&host.contains(parts.single)&&!parts.single.hidden?parts.single:undefined;
       const modified=!!node&&dirty(node);
       saveOne.disabled=saving||!modified;
-      if(!saving&&(modified||lastSaved!==node||saveOne.textContent==='Saving…'))saveOne.textContent='Save Tag';
+      if(!saving&&(modified||lastSaved!==node||saveOne.textContent===t('Saving…')))saveOne.textContent=t('Save Tag');
       saveTemplate.disabled=!node||!node.classList.contains('sim-field')||hasTemplate(node.dataset.label??'');
     };
     for(const node of host.querySelectorAll<HTMLElement>('.sim-heading,.sim-field'))snapshot(node)();
@@ -694,7 +689,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
       }
       nameOwner=current;
       palette.querySelectorAll('button').forEach(b=>{
-        b.setAttribute('aria-pressed',String(b.dataset.color===(editingStyle?draftColor:current?.style.getPropertyValue('--field-tone'))));
+        b.setAttribute('aria-pressed',String(b.dataset.color===(editingStyle?draftColor:current?.style.getPropertyValue('--field-tone'))?.trim().toLowerCase()));
       });
     }
     function rename(node:HTMLElement,value:string){
@@ -706,7 +701,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
       }else{
         node.querySelector('label')!.textContent=title;
         node.querySelector('textarea,input')!.setAttribute('aria-label',title);
-        node.querySelector('.sim-remove')!.setAttribute('aria-label','Remove '+title);
+        node.querySelector('.sim-remove')!.setAttribute('aria-label',pick('Remove ','移除 ')+title);
       }
       syncActions();
     }
@@ -771,7 +766,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
           while(collapsed.length&&Number(collapsed.at(-1)!.dataset.level)>=level)collapsed.pop();
         }
         if(reveal&&(node===reveal||node.contains(reveal))){
-          for(const h of collapsed)h.setAttribute('aria-expanded','true');
+          for(const h of collapsed)setHeadingExpanded(h,true);
         }
         node.classList.toggle('sim-fold-hidden',collapsed.length>0);
         if(level&&node.getAttribute('aria-expanded')==='false')collapsed.push(node);
@@ -781,6 +776,10 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     if(reveal)walk(host,[]);
     if([...parts.ids].some(n=>n.closest('[hidden],.sim-fold-hidden')))clearPart();
   }
+  function setHeadingExpanded(h:HTMLElement,expanded:boolean){
+    h.setAttribute('aria-expanded',String(expanded));
+    h.querySelector('.sim-heading-fold')!.setAttribute('aria-expanded',String(expanded));
+  }
   function section(title:string,parent=host,key=title){
     const h=document.createElement('div');h.className='wide sim-heading';
     const saved=input.headings?.[key],caption=document.createElement('span');
@@ -789,21 +788,33 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     const level=saved?.level??(title==='Analyses'?2:1);
     h.dataset.level=String(level);
     h.style.setProperty('--field-tone',saved?.color||tones[level-1]!);
+    const fold=button(h,icon('ChevronDown'),()=>{},'sim-heading-fold',pick('Collapse or expand heading','折叠或展开标题'));
+    fold.setAttribute('aria-label',fold.title);
     caption.textContent=h.dataset.label;h.append(caption);parent.append(h);
-    h.setAttribute('aria-expanded','true');
-    caption.title=pick('Double-click to collapse or expand','双击折叠或展开');
+    setHeadingExpanded(h,true);
+    caption.title=editing?pick('Double-click or press Space to collapse or expand','双击或按空格键折叠或展开'):
+      pick('Double-click to collapse or expand','双击折叠或展开');
+    function toggle(){
+      if(editing)focusPart(h,false);
+      setHeadingExpanded(h,h.getAttribute('aria-expanded')==='false');
+      applyFolds();
+    }
+    fold.onclick=e=>{e.stopPropagation();if(e.detail<2)toggle()};
     h.ondblclick=e=>{
       e.stopPropagation();
       if(e.ctrlKey||e.shiftKey||e.metaKey||(e.target as Element).closest('button'))return;
       e.preventDefault();
-      h.setAttribute('aria-expanded',String(h.getAttribute('aria-expanded')==='false'));
-      applyFolds();
+      toggle();
     };
     if(editing){
-      h.tabIndex=0;
+      h.tabIndex=0;fold.tabIndex=-1;
       h.onfocus=()=>select(h);
       h.onclick=e=>{if(!(e.target as Element).closest('button'))focusPart(h)};
-      h.onkeydown=e=>{if(e.target===h&&e.key==='Enter'){e.preventDefault();select(h)}};
+      h.onkeydown=e=>{
+        if(e.target!==h||e.isComposing||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return;
+        if(e.key==='Enter'){e.preventDefault();select(h)}
+        if(e.key===' '){e.preventDefault();e.stopPropagation();if(!e.repeat)toggle()}
+      };
     }
     return h;
   }
@@ -887,7 +898,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
         remember(()=>{items.splice(index,0,item);wrap.insertBefore(frame,next);select(wrap)},
           ()=>{items.splice(index,1);frame.remove();select(wrap)},undefined,{beforeBytes:shotBytes([item])});
         resetImage();items.splice(index,1);frame.remove();
-      },'outline','Remove Screenshot');
+      },'outline',t('Remove Screenshot'));
       return frame;
     }
     items.forEach(item=>preview(item));
@@ -916,7 +927,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
     const prefix=n===1?'':'Interactive '+n+' · ';
     const group=document.createElement('div');group.className='sim-group';groups.append(group);
     const heading=document.createElement('div');heading.className='wide row sim-caption';heading.append(document.createElement('strong'));group.append(heading);
-    if(editing)button(heading,'×',()=>{rememberPosition(group);group.remove();syncRemovals();syncSelection()},'outline remove-interactive','Remove '+groupLabel);
+    if(editing)button(heading,'×',()=>{rememberPosition(group);group.remove();syncRemovals();syncSelection()},'outline remove-interactive',pick('Remove ','移除 ')+groupLabel);
     if(added)seedGroup(1,prefix);
     field(group,prefix+'Comment','Comment','',true);
     field(group,prefix+'Corner','Process','TT');
@@ -938,7 +949,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
       lastAnalysis=i;
       const card=document.createElement('div');card.className='sim-analysis';list.append(card);
       const head=document.createElement('div');head.className='wide row sim-caption';head.append(document.createElement('strong'));card.append(head);
-      if(editing)button(head,'×',()=>{rememberPosition(card);card.remove();syncSelection()},'outline','Remove '+resultLabel);
+      if(editing)button(head,'×',()=>{rememberPosition(card);card.remove();syncSelection()},'outline',pick('Remove ','移除 ')+resultLabel);
       if(fresh||added)seedGroup(2,prefix,i);
       field(card,prefix+'Analysis '+i,'Analysis',hint,false,true);
       field(card,prefix+'Run Options '+i,'Run Options','stop=10u maxstep=1n');
@@ -952,7 +963,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
         card.scrollIntoView({block:'nearest'});
       }
     }
-    if(editing)button(header,'+',()=>{header.setAttribute('aria-expanded','true');applyFolds();add(0)},'outline','Add '+resultLabel).setAttribute('aria-label','Add '+resultLabel);
+    if(editing)button(header,'+',()=>{setHeadingExpanded(header,true);applyFolds();add(0)},'outline',pick('Add ','添加 ')+resultLabel).setAttribute('aria-label',pick('Add ','添加 ')+resultLabel);
     if(added&&specialized)add(1);
     else for(let i=1;Object.hasOwn(fields,prefix+'Analysis '+i);i++)add(i);
     if(added){
@@ -961,7 +972,7 @@ export function simulationPanel(host:HTMLElement,input:Input,block?:ViewBlock,ed
       syncRemovals();syncSelection();group.scrollIntoView({block:'nearest'});
     }
   }
-  if(editing)button(header,'+',()=>{header.setAttribute('aria-expanded','true');applyFolds();interactive(0)},'outline','Add '+groupLabel).setAttribute('aria-label','Add '+groupLabel);
+  if(editing)button(header,'+',()=>{setHeadingExpanded(header,true);applyFolds();interactive(0)},'outline',pick('Add ','添加 ')+groupLabel).setAttribute('aria-label',pick('Add ','添加 ')+groupLabel);
   if(!Object.hasOwn(fields,'Analysis 1')&&(fields.Analyses||fields.Options||fields.Outputs)){
     fields['Analysis 1']=fields.Analyses||'';fields['Run Options 1']=fields.Options||'';fields['Outputs 1']=fields.Outputs||'';
   }

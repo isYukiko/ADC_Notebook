@@ -45,5 +45,23 @@ export function rememberAfter(state:DesktopViewStateLike,point?:EditorPoint){
   if(entry&&sessionState.currentState?.activeDocumentId===doc)entry.after=point??editorPoint();
 }
 
-export const enqueueDocument=EditorCommands.documentQueue(()=>
-  sessionState.currentState?.activeDocumentId?String(sessionState.generation):null);
+// Finish previously accepted commands before navigation. Never replay input
+// received during a switch against the destination document.
+const queue=EditorCommands.documentQueue(()=>String(sessionState.generation));
+let navigating=false;
+export const navigationPending=()=>navigating;
+export function enqueueDocument(action:()=>Promise<void>){
+  return navigating||!sessionState.currentState?.activeDocumentId?Promise.resolve():queue(action);
+}
+export function enqueueHomeSave(action:()=>Promise<void>){
+  return navigating?Promise.resolve():queue(action);
+}
+export async function enqueueTransition(action:()=>Promise<boolean>){
+  if(navigating)return false;
+  navigating=true;
+  let applied=false;
+  try{
+    await queue(async()=>{applied=await action()});
+    return applied;
+  }finally{navigating=false}
+}

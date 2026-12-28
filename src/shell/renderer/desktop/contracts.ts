@@ -1,6 +1,7 @@
 export type FormatRuns=[number,number,readonly string[]][];
 
 export type Command = import('../../desktop-session').EditCommand;
+type CommandScope=import('../../desktop-session').CommandScope;
 
 type Alignment=import('../../../contracts').MediaAlignment;
 
@@ -38,7 +39,7 @@ export interface RendererApi {
   openExport(file:string):Promise<string>;
   showFolder(id:string):Promise<string>;
   createProject: (name: string,folder:string) => Promise<DesktopCommandResultLike>;
-  switchProject: (id: string,homeOnly?:boolean) => Promise<DesktopCommandResultLike>;
+  switchProject: (id: string,homeOnly?:boolean,resume?:string) => Promise<DesktopCommandResultLike>;
   importWord: (file?:File)=>Promise<DesktopCommandResultLike|null>;
   importMarkdown: (file?:File)=>Promise<DesktopCommandResultLike|null>;
   createDocument: (name: string) => Promise<DesktopCommandResultLike>;
@@ -71,9 +72,9 @@ export interface RendererApi {
   insertParagraph: (sectionId: string, text: string, index?: number) => Promise<DesktopCommandResultLike>;
   insertConclusion: (sectionId: string, text: string, index?: number) => Promise<DesktopCommandResultLike>;
   insertMathBlock: (sectionId: string, tex: string, index?: number,numbered?:boolean,wrapEquation?:boolean) => Promise<DesktopCommandResultLike>;
-  commitDraft:(doc:string,revision:number,section:string,id:string,field:'body'|'conclusion',value:string,group?:string)=>
-    Promise<DesktopCommandResultLike|{ok:true;block:ViewBlock;token?:number;revision:number;updatedAt:string;projectRevision:number;projectUpdatedAt:string;historyCursor?:DesktopViewStateLike['historyCursor'];statusBar:DesktopViewStateLike['statusBar']}>;
-  closeDocument:(id:string)=>Promise<DesktopCommandResultLike|null>;
+  commitDraft:(doc:string,revision:number,section:string,id:string,field:'body'|'conclusion',value:string,group?:string,project?:string|null)=>
+    Promise<DesktopCommandResultLike|{ok:true;block:ViewBlock;token?:number;revision:number;updatedAt:string;projectRevision:number;projectUpdatedAt:string;canUndo:boolean;historyCursor?:DesktopViewStateLike['historyCursor'];statusBar:DesktopViewStateLike['statusBar']}>;
+  closeDocument:(id:string,scope:CommandScope)=>Promise<DesktopCommandResultLike|null>;
   idleSave:()=>Promise<DesktopCommandResultLike|null>;
   updateBlockInlineText: (
     blockId: string,
@@ -106,9 +107,9 @@ export interface RendererApi {
     blockId: string,
     isEditingText?: boolean,
   ) => Promise<DesktopCommandResultLike>;
-  redo: () => Promise<DesktopCommandResultLike>;
-  undo: (expected?:{documentId:string;revision:number}) => Promise<DesktopCommandResultLike>;
-  saveNow: (homeProject?:string) => Promise<DesktopCommandResultLike>;
+  redo: (scope:CommandScope) => Promise<DesktopCommandResultLike>;
+  undo: (expected:{documentId:string;revision:number}|undefined,scope:CommandScope) => Promise<DesktopCommandResultLike>;
+  saveNow: (homeProject:string|undefined,scope:CommandScope) => Promise<DesktopCommandResultLike>;
   reopenLibrary: () => Promise<DesktopCommandResultLike>;
   toggleSidebar: (side: 'left' | 'right') => Promise<DesktopCommandResultLike>;
   setZoom: (percent: number) => Promise<number>;
@@ -119,11 +120,13 @@ export interface RendererApi {
 }
 
 export interface DesktopViewStateLike {
+  commandScope:CommandScope;
   windowed:boolean;
   renderTokens?:Readonly<Record<string,number>>;
   libraryRoot:string;
   offlineOnly: boolean;
   readOnly: boolean;
+  canUndo: boolean;
   canRedo: boolean;
   historyCursor?:{undo?:string;redo?:string;ids?:string[]};
   deletedDocuments:{id:string;name:string}[];

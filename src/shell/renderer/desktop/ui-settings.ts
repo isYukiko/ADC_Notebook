@@ -2,8 +2,7 @@ import type {ArchiveAction} from './contracts.js';
 import {draftsReady} from './core-draft-queue.js';
 import {saveDocument} from './core-history.js';
 import {binding} from './core-shortcuts.js';
-import {autoWrap, flipWrap} from './render-math.js';
-import {refreshEquationViews} from './render-refresh.js';
+import {autoWrap, fitSheet, flipWrap} from './render-math.js';
 import {api, el, homeView, isBrowseMode, pick, sessionState, t} from './runtime.js';
 import {MATH_PRESET_GROUPS} from './tags-math-input.js';
 import {type MenuChoices, branch, panel, placeMenu, popup, showPanel, tip} from './ui-dialogs.js';
@@ -190,7 +189,7 @@ const openMathReference=()=>{
 
 function toggleEquationWrap(){
   flipWrap();
-  if(sessionState.currentState)refreshEquationViews(sessionState.currentState);
+  fitSheet(true);
 }
 
 export async function archiveProject(action:ArchiveAction,id=''){
@@ -235,6 +234,7 @@ export function bindUiSettings(){
       [pick('Restore a Copy…','恢复为副本…'),()=>void archiveProject('recover')],
     ],child));
     const wrapBtn=menu.querySelectorAll('button')[1]!;
+    wrapBtn.classList.add('control-switch');
     wrapBtn.setAttribute('role','menuitemcheckbox');
     wrapBtn.setAttribute('aria-checked',String(autoWrap));
     const langBtn=Array.from(menu.querySelectorAll<HTMLButtonElement>('button')).find(b=>b.textContent===langLabel);
@@ -246,7 +246,6 @@ export function bindUiSettings(){
           const selected=options[i]?.[0]===UiI18n.getLang();
           item.setAttribute('role','menuitemradio');
           item.setAttribute('aria-checked',String(selected));
-          item.classList.toggle('current-sort',selected);
         });
       });
     }

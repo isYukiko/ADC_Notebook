@@ -1,4 +1,5 @@
 export {
+  DuplicateProjectNameError,
   WorkspaceController,
   type DocumentViewSession,
   type WorkspaceActionResult,

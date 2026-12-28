@@ -27,7 +27,7 @@ import {
 } from '../outline';
 import { AutosaveCoordinator, LocalLibraryStorage, type SaveStateSnapshot } from '../storage';
 import { createTableBlockFromTsv } from '../tables';
-import { WorkspaceController } from '../workspace';
+import { DuplicateProjectNameError, WorkspaceController } from '../workspace';
 
 export type AppCommandResult<T extends object = object> =
   | ({ readonly ok: true } & T)
@@ -430,6 +430,8 @@ export class AdcNotebookApp {
   }
 
   public renameProject(project: Project, name: string): void {
+    name = name.trim();
+    if (this.workspace.projectNameTaken(name, project.id)) throw new DuplicateProjectNameError();
     const next = { ...project, name, updatedAt: new Date().toISOString() };
     if(this.recovery){
       const base=this.writeProject({...this.recovery.baseline(project.id)!,name});
@@ -670,13 +672,16 @@ export class AdcNotebookApp {
     return {undo:stack?.peekUndo()?.id,redo:stack?.peekRedo()?.id,ids:stack?.ids()??[]};
   }
 
-  public canRedo(): boolean {
+  public canUndo(): boolean {return this.canReplay('peekUndo')}
+  public canRedo(): boolean {return this.canReplay('peekRedo')}
+
+  private canReplay(peek:'peekUndo'|'peekRedo'): boolean {
     const doc=this.workspace.getActiveDocument();
     const stacks=doc&&this.undoStacks.get(doc.projectId);
-    const tx=doc&&stacks?.get(doc.id)?.peekRedo();
+    const tx=doc&&stacks?.get(doc.id)?.[peek]();
     if(!tx)return false;
     if(!tx.pairedDocumentId)return true;
-    const peer=stacks?.get(tx.pairedDocumentId)?.peekRedo();
+    const peer=stacks?.get(tx.pairedDocumentId)?.[peek]();
     return !!this.workspace.getActiveProject()?.documents[tx.pairedDocumentId] &&
       peer?.id===tx.id && peer.pairedDocumentId===tx.documentId;
   }

@@ -1,5 +1,5 @@
 import type {ViewBlock} from './contracts.js';
-import {focusHeading, focusResult, runAction} from './core-commands.js';
+import {focusHeading, focusResult, revealInsertion, runAction} from './core-commands.js';
 import {refreshFormat} from './core-formats.js';
 import {patchField} from './render-field.js';
 import {commitDraft, wireImeDraftInput} from './core-drafts.js';
@@ -190,6 +190,9 @@ function wireParagraph(ta:HTMLTextAreaElement,owner:()=>string,block:string){
           const blocks=res.state.sections.find(s=>s.id===section)?.blocks;
           const index=sessionState.currentState?.sections.find(s=>s.id===section)?.blocks.findIndex(b=>b.id===block)??-1;
           const pos=index+Number(start>0);
+          if(content.kind==='math'&&blocks?.[pos]?.kind==='math'){
+            return {...res,selectInserted:blocks[pos].id,prepare:()=>revealInsertion(res.state,section)};
+          }
           if(content.kind==='code'&&blocks?.[pos])return focusResult(res,'code:'+blocks[pos]!.id,content.code.length);
           if(end<source.length&&blocks?.[pos+1])return focusResult(res,'blk:'+blocks[pos+1]!.id);
         }
@@ -216,9 +219,9 @@ function wireParagraph(ta:HTMLTextAreaElement,owner:()=>string,block:string){
     }else{
       // Remove the empty shortcut before opening the dialog so blur saves valid text.
       ta.setRangeText('',start,pos,'end');
-      formula(owner(),null,undefined,undefined,(value,numbered)=>{
+      formula(owner(),null,{onDisplay:(value,numbered)=>{
         if(ta.isConnected)insert({kind:'math',tex:value,numbered},from,to-(pos-start));
-      });
+      }});
     }
   }
   ta.addEventListener('input',event=>{
@@ -324,12 +327,16 @@ export function draftFocus(input:HTMLInputElement|HTMLTextAreaElement,owner:()=>
   });
 }
 
-export function mountParagraph(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,documentId:string){
+export function mountParagraph(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,documentId:string,deferMath:boolean){
+  const projectId=sessionState.currentState?.activeProjectId??null;
   const field = blk.kind === 'paragraph' ? 'body' : 'conclusion';
 
   const preview = document.createElement('div');
   preview.className = 'adcn-rich-preview';
-  renderBody(preview,blk.html);
+  // Only new previews may start with an estimated height. Switching previously
+  // laid-out paragraphs to content-visibility:auto would discard their heights.
+  if(deferMath)preview.classList.add('windowed-text');
+  renderBody(preview,blk.html,deferMath?blk.text:undefined);
 
   const ta = document.createElement('textarea');
   ta.className = 'adcn-textarea';
@@ -342,7 +349,7 @@ export function mountParagraph(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,
     ta,
     `blk:${blk.id}`,
     blk.text,
-    (val,group) => commitDraft(documentId,owner(),blk.id,field,val,group),
+    (val,group) => commitDraft(documentId,owner(),blk.id,field,val,group,projectId),
     (nextState) => {
       const nextSec = nextState.sections.find((s) => s.id === owner());
       const nextBlk = nextSec?.blocks.find((b) => b.id === blk.id);

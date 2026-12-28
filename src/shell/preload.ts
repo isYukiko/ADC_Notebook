@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import type {CommandScope} from './desktop-session';
 
 export interface AdcShellBridge {
   appName: string;
@@ -64,7 +65,7 @@ const notebookBridge = {
   openExport:(file:string)=>ipcRenderer.invoke('adc:openExport',file),
   showFolder:(id:string)=>ipcRenderer.invoke('adc:showFolder',id),
   createProject: (name: string,folder?:string) => ipcRenderer.invoke('adc:createProject', name,folder),
-  switchProject: (projectId: string,homeOnly=false) => ipcRenderer.invoke('adc:switchProject', projectId,homeOnly),
+  switchProject: (projectId: string,homeOnly=false,resume?:string) => ipcRenderer.invoke('adc:switchProject', projectId,homeOnly,resume),
   importWord: (file?:File) => ipcRenderer.invoke('adc:importWord',file?webUtils.getPathForFile(file):undefined),
   importMarkdown: (file?:File) => ipcRenderer.invoke('adc:importMarkdown',file?webUtils.getPathForFile(file):undefined),
   createDocument: (name: string) => ipcRenderer.invoke('adc:createDocument', name),
@@ -133,13 +134,13 @@ const notebookBridge = {
     ipcRenderer.invoke('adc:deleteSection', sectionId, isEditingText),
   deleteBlock: (sectionId: string, blockId: string, isEditingText = false) =>
     ipcRenderer.invoke('adc:deleteBlock', sectionId, blockId, isEditingText),
-  redo: () => ipcRenderer.invoke('adc:redo'),
-  undo: (expected?:{documentId:string;revision:number}) => ipcRenderer.invoke('adc:undo',expected),
+  redo: (scope?:CommandScope) => ipcRenderer.invoke('adc:redo',scope),
+  undo: (expected?:{documentId:string;revision:number},scope?:CommandScope) => ipcRenderer.invoke('adc:undo',expected,scope),
   commitDraft:(...args:Parameters<import('./desktop-session').DesktopSessionController['commitDraft']>)=>
     ipcRenderer.invoke('adc:commitDraft',...args),
-  closeDocument:(id:string)=>ipcRenderer.invoke('adc:closeDocument',id),
+  closeDocument:(id:string,scope?:CommandScope)=>ipcRenderer.invoke('adc:closeDocument',id,scope),
   idleSave:()=>ipcRenderer.invoke('adc:idleSave'),
-  saveNow: (homeProject?:string) => ipcRenderer.invoke('adc:saveNow',homeProject),
+  saveNow: (homeProject?:string,scope?:CommandScope) => ipcRenderer.invoke('adc:saveNow',homeProject,scope),
   reopenLibrary: () => ipcRenderer.invoke('adc:reopenLibrary'),
   toggleSidebar: (side: 'left' | 'right') => ipcRenderer.invoke('adc:toggleSidebar', side),
   setZoom: (percent: number) => ipcRenderer.invoke('adc:setZoom', percent),

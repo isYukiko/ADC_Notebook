@@ -1,7 +1,7 @@
 import type {CellDelta} from './editor-store.js';
 import type {DesktopViewStateLike, ViewBlock} from './contracts.js';
 import {cellHistory,historyKey} from './core-history-log.js';
-import {formulaBlocks, mathMeasure, mathSizes, mountMath, nearbyMath} from './render-math.js';
+import {forgetDisplays, formulaBlocks, mathMeasure, mathSizes, nearbyMath} from './render-math.js';
 import {docView} from './runtime.js';
 
 export const wordCounts=new WeakMap<HTMLElement,number>();
@@ -61,6 +61,9 @@ export const renderStateFlags={
 };
 
 export function forgetBlock(node:HTMLElement){
+  forgetDisplays(node);
+  const preview=node.querySelector<HTMLElement>(':scope > [data-pending-inline]');
+  if(preview)nearbyMath.unobserve(preview);
   if(formulaBlocks.has(node)){
     nearbyMath.unobserve(node);mathMeasure.unobserve(node);
     mathSizes.delete(node.dataset.block!);
@@ -68,26 +71,15 @@ export function forgetBlock(node:HTMLElement){
   node.remove();
 }
 
-export function reuseBlock(node:HTMLElement,block:ViewBlock,deferMath:boolean,delta?:CellDelta){
+export function reuseBlock(node:HTMLElement,block:ViewBlock,delta?:CellDelta){
   const prior=renderedBlocks.get(node);
-  if(block.kind==='math'&&formulaBlocks.has(node)!==deferMath){
-    if(!prior||!sameView({...prior,html:''},{...block,html:''}))return false;
-    node.classList.toggle('windowed-math',deferMath);
-    if(deferMath){
-      formulaBlocks.set(node,block);
-      nearbyMath.observe(node);mathMeasure.observe(node);
-    }else{
-      nearbyMath.unobserve(node);mathMeasure.unobserve(node);
-      formulaBlocks.set(node,block);mountMath(node);formulaBlocks.delete(node);
-      mathSizes.delete(block.id);
-    }
-    renderedBlocks.set(node,block);
-    return true;
-  }
   const token=renderTokens.get(block);
   if(prior&&token!==undefined&&renderTokens.get(prior)===token)return true;
   if(delta?.block===block.id)return !!tablePatches.get(node)?.(block,delta);
-  if(sameView(prior,block)){
+  // Windowed snapshots omit pre-rendered equation HTML. Keep an unchanged
+  // equation's layout and observer membership when only this cache changes.
+  const cacheChanged=block.kind==='math'&&prior?.kind==='math'&&!!prior.html!==!!block.html;
+  if(sameView(cacheChanged?{...prior,html:block.html}:prior,block)){
     renderedBlocks.set(node,block);
     return true;
   }

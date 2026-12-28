@@ -1,6 +1,5 @@
 import type {Input} from './contracts.js';
 import {runAction} from './core-commands.js';
-import {redo, undoDocument} from './core-history.js';
 import {stored} from './core-preferences.js';
 import {folded} from './core-view-state.js';
 import {scriptVersions, starter} from './extensions-groups.js';
@@ -28,14 +27,15 @@ import {
   isDocReadOnly,
   pick,
   sessionState,
+  sheet,
   t
 } from './runtime.js';
-import {editEquation, equationPicker, formula} from './tags-equation.js';
+import {equationPicker, formula} from './tags-equation.js';
 import {mediaControls} from './tags-image-controls.js';
 import {saveImageAs} from './tags-images.js';
 import {branch, button, details, hideContextMenu, panel, panelActions, placeMenu, showPanel, tip} from './ui-dialogs.js';
-import {applyFold, toggleFold} from './ui-folding.js';
-import {redoButton} from './ui-history-controls.js';
+import {bindEditorMenu} from './ui-editor-menu.js';
+import {applyFold} from './ui-folding.js';
 import {esc} from './ui-icons.js';
 import {openProperties, promoteParagraph} from './ui-properties.js';
 import {schema, tagName, tags} from './ui-tool-schema.js';
@@ -43,19 +43,25 @@ import {groupEditor, styleDialog} from './ui-tools.js';
 
 export const exportButton=el('export-menu') as HTMLButtonElement;
 
-export function menuHistory(menu:HTMLElement,field?:HTMLInputElement|HTMLTextAreaElement){
-  const row=document.createElement('div');row.className='menu-row';
-  for(const name of ['Undo','Redo']){
-    const item=button(row,t(name),()=>{});
-    item.onmousedown=e=>e.preventDefault();
-    item.onclick=e=>{
-      e.stopPropagation();hideContextMenu();
-      if(name==='Redo')redo();
-      else undoDocument();
-    };
-    item.disabled=name==='Redo'&&redoButton.disabled;
-  }
-  menu.append(row);
+// Extensions and groups are inserted from Tools or the slash menu.
+const contentTools=['tag-paragraph','tag-math','tag-image','tag-table','tag-code','tag-conclusion'];
+
+export function bindTagMenus(){
+  bindEditorMenu(sheet,event=>{
+    const target=event.target as Element;
+    const section=target.closest<HTMLElement>('.adcn-section-card')?.dataset.section;
+    if(!section)return;
+    const block=target.closest<HTMLElement>('.adcn-block-item')?.dataset.block;
+    const multi=interaction.ids.size>1&&interaction.ids.has(block??section);
+    // A picked group owns all its surfaces, including Code inputs and grid cells.
+    if(!multi&&target.closest('[data-address],.grid-axes'))return;
+    event.preventDefault();
+    if(multi)event.stopPropagation();
+    showContextMenu(event.clientX,event.clientY,section,block);
+  },field=>{
+    const section=field.closest<HTMLElement>('.adcn-section-card')?.dataset.section;
+    if(section)formula(section,field,{placement:'inline'});
+  });
 }
 
 export function showContextMenu(
@@ -63,22 +69,21 @@ export function showContextMenu(
   y: number,
   sectionId: string,
   blockId?: string,
-  clickedField?:HTMLInputElement|HTMLTextAreaElement,
-  menu=contextMenuEl,
 ): void {
+  const menu=contextMenuEl;
   if(!menu)return;
-  menu.replaceChildren();
   const node=tagNodes().find(n=>tagId(n)===(blockId??sectionId));
-  if(menu===contextMenuEl){
-    if(node&&!interaction.ids.has(tagId(node))){
-      pickTag(node,sectionId,blockId);
-    }else{interaction.block=blockId??null;selectCard(sectionId,true)}
-    syncOutlineSelection();
-  }
   const section=sessionState.currentState?.sections.find(s=>s.id===sectionId);
   const block=section?.blocks.find(b=>b.id===blockId);
   if(!node||!section||(blockId&&!block))return;
-  const field=clickedField??node.querySelector<HTMLInputElement|HTMLTextAreaElement>(
+  menu.replaceChildren();
+  const active=document.activeElement;
+  if(active instanceof HTMLElement&&sheet.contains(active)&&
+      !(node.contains(active)&&active.matches('[data-cropping]')))active.blur();
+  if(!interaction.ids.has(tagId(node)))pickTag(node,sectionId,blockId);
+  else{interaction.block=blockId??null;selectCard(sectionId,true)}
+  syncOutlineSelection();
+  const field=node.querySelector<HTMLInputElement|HTMLTextAreaElement>(
     block?'.adcn-textarea,.source textarea,.adcn-table-cell-input,.table-header-input':'.adcn-title-input');
   const surface=menu;
   type Choice=[string,()=>void];
@@ -100,6 +105,12 @@ export function showContextMenu(
     placeMenu(surface,x,y);
   }
   function submenu(label:string,choices:Choice[]){
+    if(!choices.length)return;
+    if(choices.length===1){
+      const [name,run]=choices[0]!;
+      action(name,run);
+      return;
+    }
     branch(action(label,()=>{}),child=>{
       for(const [name,run] of choices)action(name,run,child);
     });
@@ -112,6 +123,17 @@ export function showContextMenu(
   const selectedText=window.getSelection()?.toString()??'';
   const selected=selectedTags();
   const multi=selected.length>1;
+  const properties=()=>{
+    if(el('pane-right').hidden||!el('properties-tab').classList.contains('sel'))action('Properties',openProperties);
+  };
+  const copyTable=()=>{
+    if(block?.kind!=='table')return;
+    const values=[(block.headers??[]).slice(),...(block.rows??[]).map(row=>row.map(c=>c.text))];
+    for(const cell of node.querySelectorAll<HTMLElement>('[data-address]')){
+      values[Number(cell.dataset.row)+1]![Number(cell.dataset.col)]=cell.querySelector('textarea')!.value;
+    }
+    void copyText(values.map(row=>row.map(value=>/[\n\t"]/.test(value)?'"'+value.replace(/"/g,'""')+'"':value).join('\t')).join('\n'));
+  };
   if(isBrowseMode()){
     const caption=document.createElement('div');
     caption.className='menu-caption';
@@ -133,19 +155,12 @@ export function showContextMenu(
       }else if(block?.kind==='code'){
         action('Copy Code',()=>void copyText(field?.value??block.text));
       }else if(block?.kind==='table'){
-        action('Copy Table as TSV',()=>{
-          const values=[(block.headers??[]).slice(),...(block.rows??[]).map(row=>row.map(c=>c.text))];
-          for(const cell of node.querySelectorAll<HTMLElement>('[data-address]')){
-            values[Number(cell.dataset.row)+1]![Number(cell.dataset.col)]=cell.querySelector('textarea')!.value;
-          }
-          void copyText(values.map(row=>row.map(value=>/[\n\t"]/.test(value)?'"'+value.replace(/"/g,'""')+'"':value).join('\t')).join('\n'));
-        });
+        action('Copy Table as TSV',copyTable);
       }else if(!selectedText){
         const text=field?.value??(block?block.text:section.titleText);
         if(text)action('Copy',()=>void copyText(text));
       }
-      if(!block)action(folded.has(sectionId)?'Expand Section':'Collapse Section',()=>toggleFold(sectionId));
-      action('Properties',openProperties);
+      properties();
     }
     show();return;
   }
@@ -162,25 +177,6 @@ export function showContextMenu(
     const ids=multi?selected.map(tagId):[block.id];
     action(multi?'Merge Text Tags':'Split by Paragraph',()=>void reshapeTextTags(doc,ids,multi));
   };
-  if(clickedField&&!multi){
-    const edit=row();
-    for(const [label,cmd] of [['Copy','copy'],['Cut','cut'],['Paste','paste'],['Select All','selectAll']] as const){
-      action(label,()=>{
-        clickedField.focus();
-        if(cmd!=='paste'&&clickedField.selectionStart===clickedField.selectionEnd)clickedField.select();
-        if(cmd==='paste')void api.paste();
-        else document.execCommand(cmd);
-      },edit);
-    }
-    if(!block)action('Inline Equation…',()=>formula(sectionId,clickedField));
-    textAction();
-    menuHistory(menu,clickedField);
-    const tags=action('Tag Actions',()=>{});
-    tags.classList.add('menu-break');
-    branch(tags,child=>showContextMenu(x,y,sectionId,blockId,undefined,child));
-    addDelete();
-    show();return;
-  }
   const caption=document.createElement('div');
   caption.className='menu-caption';
   caption.textContent=multi?pick(selected.length+' tags',selected.length+' 个标签'):block?tagName(block):pick('Heading '+section.number,'标题 '+section.number);
@@ -189,8 +185,8 @@ export function showContextMenu(
   const noun=multi?' Tags':' Tag';
   action(!multi&&block?.kind==='image'?'Copy Image':'Copy'+noun,()=>void tagCommand('copy'),transfer);
   action('Cut'+noun,()=>void tagCommand('cut'),transfer);
-  action('Paste Here',()=>void tagCommand('paste',node),transfer).disabled=!sessionState.currentState?.tagClipboard;
-  if(menu===contextMenuEl)textAction();
+  if(sessionState.currentState?.tagClipboard)action('Paste Here',()=>void tagCommand('paste',node,true),transfer);
+  textAction();
   if(sessionState.currentState?.tagClipboard?.cut)action('Cancel Cut',()=>void tagCommand('cancel'));
   if(!multi){
     const more:Choice[]=[];
@@ -208,23 +204,21 @@ export function showContextMenu(
         changes.push(['H'+level,()=>promoteParagraph(sectionId,block,level)]);
       }
     }
-    if(changes.length)submenu('Change Type',changes);
-    else action('Change Type',()=>{}).disabled=true;
+    submenu('Change Type',changes);
     const insert=(id:string)=>{
       folded.delete(sectionId);applyFold();
       addTag(id,sectionId,null,index);
     };
-    const inserts:Choice[]=Object.entries(tags)
-      .filter(([id])=>id.startsWith('tag-')&&WIRED_TAG_IDS.has(id))
-      .map(([id,[name]])=>[t(name),()=>insert(id)]);
+    const inserts:Choice[]=contentTools.filter(id=>WIRED_TAG_IDS.has(id))
+      .map(id=>[t(tags[id]![0]),()=>insert(id)]);
     if(!block&&section.level<4)
       inserts.unshift(['Subheading',()=>addTag('sec-h'+(section.level+1),sectionId,null)]);
     if(field&&(!block||field.matches('.adcn-textarea'))){
-      inserts.push(['Inline Equation…',()=>formula(sectionId,field)]);
+      inserts.push(['Inline Equation…',()=>formula(sectionId,field,{placement:'inline'})]);
       if(field instanceof HTMLTextAreaElement)inserts.push(['Equation Reference…',()=>equationPicker(field)]);
     }
     submenu('Insert Tag',inserts);
-    action('Properties',openProperties);
+    properties();
     if(block?.record){
       const record=block.record;
       action(pick('Edit '+tagName(block),'编辑 '+tagName(block)),()=>recordForm(sectionId,record,undefined,block));
@@ -234,38 +228,26 @@ export function showContextMenu(
       if(block.versions?.length)more.push([pick('Versions ('+block.versions.length+')','历史版本 ('+block.versions.length+')'),()=>scriptVersions(block)]);
       if(record.type==='pvt'&&record.fields.Results)more.push(['Copy Results',()=>void copyText(record.fields.Results!)]);
     }else if(block?.kind==='math'){
-      action('Edit Equation',()=>editEquation(sectionId,block));
-      action('Copy TeX',()=>void copyText(block.tex??''));
+      more.push(['Copy TeX',()=>void copyText(block.tex??'')]);
     }else if(doc&&block?.kind==='image'){
       action('Save Image As…',()=>void saveImageAs(doc,block.id));
     }
     if(block?.kind==='code'){
-      action('Copy Code',()=>void copyText(field?.value??block.text));
+      more.push(['Copy Code',()=>void copyText(field?.value??block.text)]);
       more.push(['Change Language',()=>{
         const lang=node.querySelector('select')!;
         lang.focus();lang.showPicker?.();
       }]);
     }
     if(block?.kind==='table'){
-      action('Copy Table as TSV',()=>{
-        const values=[(block.headers??[]).slice(),...(block.rows??[]).map(row=>row.map(c=>c.text))];
-        for(const cell of node.querySelectorAll<HTMLElement>('[data-address]')){
-          values[Number(cell.dataset.row)+1]![Number(cell.dataset.col)]=cell.querySelector('textarea')!.value;
-        }
-        void copyText(values.map(row=>row.map(value=>/[\n\t"]/.test(value)?'"'+value.replace(/"/g,'""')+'"':value).join('\t')).join('\n'));
-      });
+      action('Copy Table as TSV',copyTable);
+      if(media?.transpose)action('Transpose Table',media.transpose);
     }
     if(media?.cycleAlignment){
       const align=action('Alignment',media.cycleAlignment);
       TableEditing.showAlignment(align,block?.alignment??'center',true);
       align.append(' '+align.title);
     }
-    if(media&&!media.locked()){
-      if(media.fit)more.push(['AutoFit Contents',media.fit]);
-      more.push(['Resize…',()=>{openProperties();el('size-width')?.focus()}]);
-      more.push(['Reset Size',()=>media.reset()]);
-    }
-    if(!block)more.push([folded.has(sectionId)?'Expand Section':'Collapse Section',()=>toggleFold(sectionId)]);
     if(block&&Object.hasOwn(schema,block.record?.type??block.kind))more.push(['Save as Tag Group…',()=>{
       const candidates=section.blocks.slice(section.blocks.indexOf(block));
       showPanel('Save adjacent blocks',pick(
@@ -291,6 +273,6 @@ export function showContextMenu(
     }]);
     if(more.length)submenu('More',more);
   }
-  if(menu===contextMenuEl)addDelete();
+  addDelete();
   show();
 }

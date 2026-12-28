@@ -11,7 +11,8 @@ import type {
   SectionId,
   SectionLevel,
 } from '../contracts';
-import { DesktopSessionController } from './desktop-session';
+import { DesktopSessionController, type CommandScope } from './desktop-session';
+import { mathWrap, render } from '../math';
 import { resolveAssetPaths, verifyOfflineAssets } from './local-assets';
 import {
   buildOfflineCspHeader,
@@ -79,13 +80,17 @@ async function renderHtmlToPdfBuffer(html: string, pageOptions: { pageSize?: str
     const blank='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+policy+'">';
     await printWin.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(blank));
     const wc=printWin.webContents;
-    await wc.executeJavaScript('window.printParts=[];void 0');
-    const chunk=512*1024;
-    for(let offset=0;offset<html.length;offset+=chunk){
-      const data=JSON.stringify(html.slice(offset,offset+chunk));
-      await wc.executeJavaScript('window.printParts.push('+data+');void 0');
-    }
-    const invalidImage=await wc.executeJavaScript(`(async()=>{
+    const sendParts=async(text:string)=>{
+      await wc.executeJavaScript('window.printParts=[];void 0');
+      const chunk=512*1024;
+      for(let offset=0;offset<text.length;offset+=chunk){
+        const data=JSON.stringify(text.slice(offset,offset+chunk));
+        await wc.executeJavaScript('window.printParts.push('+data+');void 0');
+      }
+    };
+    await sendParts(html);
+    type Overflow={index:number;tex:string;available:number;natural:number;em:number;offsets:number[]};
+    const {invalidImage,overflows}:{invalidImage:number;overflows:Overflow[]}=await wc.executeJavaScript(`(async()=>{
       const parsed=new DOMParser().parseFromString(window.printParts.join(''),'text/html');
       delete window.printParts;
       document.head.append(...parsed.head.children);
@@ -96,9 +101,46 @@ async function renderHtmlToPdfBuffer(html: string, pageOptions: { pageSize?: str
       const failed=await Promise.all(images.map(img=>img.decode().then(()=>false,()=>true)));
       document.body.getBoundingClientRect();
       await document.fonts.ready;
+      const overflows=[];
+      document.querySelectorAll('[data-display-tex]').forEach((host,index)=>{
+        if(!host.closest('.adcn-math-block,.adcn-body')||host.closest('[data-wrap-off]'))return;
+        const formula=host.querySelector(':scope > .katex-display');
+        if(!formula)return;
+        const available=host.getBoundingClientRect().width;
+        const {width:natural,left}=formula.getBoundingClientRect();
+        if(available<=0||natural<=available||formula.querySelector('.mtable'))return;
+        const katex=formula.querySelector('.katex');
+        const em=parseFloat(getComputedStyle(katex).fontSize);
+        const operators=katex.querySelectorAll(':scope > .katex-html > .base > :is(.mrel,.mbin)');
+        const offsets=Array.from(operators).filter(op=>/^[=≈≡≃≅+−-]$/.test(op.textContent))
+          .map(op=>op.getBoundingClientRect().left-left);
+        overflows.push({index,tex:host.dataset.displayTex,available,natural,em,offsets});
+      });
+      return {invalidImage:failed.indexOf(true),overflows};
+    })()`);
+    if(invalidImage>=0)throw Error('Cannot decode image '+(invalidImage+1)+'. Replace it and try again.');
+    // Run KaTeX in the main process. Only send successful replacements as data
+    // to the isolated print window, using the same size limit as the source.
+    const replacements:[number,string][]=[];
+    for(const {index,tex,available,natural,em,offsets} of overflows){
+      const planned=mathWrap.plan(tex,available,natural,em,offsets);
+      if(planned===tex)continue;
+      const result=render(planned,true);
+      if(result.ok)replacements.push([index,result.html]);
+    }
+    if(replacements.length)await sendParts(JSON.stringify(replacements));
+    await wc.executeJavaScript(`(async()=>{
+      if(window.printParts){
+        const hosts=document.querySelectorAll('[data-display-tex]');
+        for(const [index,html] of JSON.parse(window.printParts.join('')))hosts[index].innerHTML=html;
+        delete window.printParts;
+        document.body.getBoundingClientRect();
+        await document.fonts.ready;
+      }
       const fits=Array.from(document.querySelectorAll('.katex-display'),formula=>{
-        const width=formula.parentElement.clientWidth;
-        return [formula,(width-1)/formula.getBoundingClientRect().width];
+        const width=formula.parentElement.getBoundingClientRect().width;
+        const natural=formula.getBoundingClientRect().width;
+        return [formula,natural>width?(width-1)/natural:1];
       });
       for(const [formula,ratio] of fits)if(ratio>0&&ratio<1)formula.style.zoom=String(ratio);
       // Measure once at the original column widths, then scale only the print copy.
@@ -117,9 +159,7 @@ async function renderHtmlToPdfBuffer(html: string, pageOptions: { pageSize?: str
         table.style.width=width+'px';
         table.style.zoom=String(ratio);
       }
-      return failed.indexOf(true);
     })()`);
-    if(invalidImage>=0)throw Error('Cannot decode image '+(invalidImage+1)+'. Replace it and try again.');
     const pdfBuf = await printWin.webContents.printToPDF({
       pageSize: (pageOptions.pageSize as 'A4') ?? 'A4',
       printBackground: pageOptions.printBackground ?? true,
@@ -132,7 +172,7 @@ async function renderHtmlToPdfBuffer(html: string, pageOptions: { pageSize?: str
   }
 }
 
-async function askToSave(win:BrowserWindow,controller:DesktopSessionController,id?:string,saveOnly=false){
+async function askToSave(win:BrowserWindow,controller:DesktopSessionController,id?:string,saveOnly=false,scope?:CommandScope){
   const active=id?controller.getState().activeProjectId:null;
   const ids=id?controller.linkedDraftIds(id):undefined;
   const docs=controller.pendingDocuments().filter(d=>!ids||(ids.some(value=>value===d.id)&&d.project===active));
@@ -146,7 +186,7 @@ async function askToSave(win:BrowserWindow,controller:DesktopSessionController,i
     defaultId:0,cancelId:saveOnly?1:2,noLink:true
   });
   if(response===(saveOnly?1:2))return null;
-  return controller.resolveChanges(response===0,ids);
+  return controller.checkScope(scope)??controller.resolveChanges(response===0,ids);
 }
 
 // Tag transfers stay in memory. Check the OS revision without reading images,
@@ -312,7 +352,7 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
       return await shell.openPath(folder);
     }catch{return 'Folder unavailable.'}
   });
-  ipcMain.handle('adc:switchProject', (_e, id: ProjectId,homeOnly?:boolean) => controller.switchProject(id,homeOnly===true));
+  ipcMain.handle('adc:switchProject', (_e, id: ProjectId,homeOnly?:boolean,resume?:DocumentId) => controller.switchProject(id,homeOnly===true,resume));
   ipcMain.handle('adc:importWord',async(_event,dropped?:string)=>{
     let file=dropped;
     if(!file){
@@ -508,23 +548,25 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
     (_e, sectionId: SectionId, blockId: BlockId, isEditingText = false) =>
       controller.deleteBlock(sectionId, blockId, isEditingText),
   );
-  editChannel('adc:redo', () => controller.redo());
-  editChannel('adc:undo', (_event,expected) => controller.undo(expected));
+  editChannel('adc:redo', (_event,scope) => controller.redo(scope));
+  editChannel('adc:undo', (_event,expected,scope) => controller.undo(expected,scope));
   ipcMain.handle('adc:commitDraft',(_e,...args:Parameters<DesktopSessionController['commitDraft']>)=>
     controller.commitDraft(...args));
-  ipcMain.handle('adc:closeDocument',async(_e,id:string)=>{
-    const result=await askToSave(mainWindow!,controller,id);
+  ipcMain.handle('adc:closeDocument',async(_e,id:string,scope?:CommandScope)=>{
+    const result=controller.checkScope(scope)??await askToSave(mainWindow!,controller,id,false,scope);
     return result===null?null:result??{ok:true,state:controller.getState()};
   });
   ipcMain.handle('adc:idleSave',()=>controller.idleSave());
-  ipcMain.handle('adc:saveNow',async(_event,homeProject?:string)=>{
-    if(homeProject!==undefined)return controller.saveProject(homeProject);
+  ipcMain.handle('adc:saveNow',async(_event,homeProject?:string,scope?:CommandScope)=>{
+    const stale=controller.checkScope(scope);
+    if(stale)return stale;
+    if(homeProject!==undefined)return controller.saveProject(homeProject,scope);
     const id=controller.getActiveDocumentAndProject()?.document.id;
     if(id&&controller.linkedDraftIds(id).length>1){
-      const result=await askToSave(mainWindow!,controller,id,true);
+      const result=await askToSave(mainWindow!,controller,id,true,scope);
       return result??{ok:true,state:controller.getState()};
     }
-    return controller.saveNow();
+    return controller.saveNow(scope);
   });
   ipcMain.handle('adc:reopenLibrary', () => controller.reopenLibrary());
   ipcMain.handle('adc:toggleSidebar', (_e, side: 'left' | 'right') =>

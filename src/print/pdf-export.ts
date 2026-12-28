@@ -14,7 +14,7 @@ import type {
 } from '../contracts';
 import { computeSectionNumbers } from '../contracts';
 import { renderRichTextReadOnly } from '../editor';
-import { escapeHtml, mathWrap, render, serialize, type InlineNode as MathInlineNode } from '../math';
+import { escapeHtml, render, serialize, type InlineNode as MathInlineNode } from '../math';
 import {
   computeDocumentCaptions,
   readManagedImageDataUri,
@@ -187,6 +187,7 @@ function renderBlockForPrint(
   visitedRefIds = new Set<BlockId>(),
 ): string {
   const capInfo=captions.get(blk.id);
+  const wrapOff=blk.tags.wrapEquation===false?' data-wrap-off':'';
   const prefix=capInfo?.tablePrefix??capInfo?.figurePrefix;
   const labels=blk.tags.showLabels&&(blk.tags.labels.length||prefix)
     ? '<div class="block-labels">'+escapeAndSanitize((prefix??'')+blk.tags.labels.join(' · '))+'</div>' : '';
@@ -197,15 +198,17 @@ function renderBlockForPrint(
       blk.kind === 'conclusion' && blk.status
         ? `<span class="adcn-badge">[${escapeAndSanitize(blk.status)}]</span> `
         : '';
-    return `<div class="${cls}" style="font-size:${style.bodyPt}pt;text-indent:${blk.kind==='paragraph'&&paragraphAlignment(blk)?'0;text-align:'+paragraphAlignment(blk):style.bodyFirstLineIndentCh+'ch'}">${badge}${body.html}</div>`;
+    return `<div class="${cls}" style="font-size:${style.bodyPt}pt;text-indent:${blk.kind==='paragraph'&&paragraphAlignment(blk)?'0;text-align:'+paragraphAlignment(blk):style.bodyFirstLineIndentCh+'ch'}"${wrapOff}>${badge}${body.html}</div>`;
   }
 
   if (blk.kind === 'math') {
-    const res=mathWrap.layout(blk.tex,blk.tags.wrapEquation!==false,tex=>render(tex,true),r=>r.ok);
+    // Measure original TeX after the print page has loaded its own fonts.
+    const res=render(blk.tex,true);
+    const source=' data-display-tex="'+escapeHtml(blk.tex)+'"';
     const cap = captions.get(blk.id);
-    if(cap)return '<div class="adcn-math-block numbered" id="eq-'+cap.number+'"><div>'+res.html+
+    if(cap)return '<div class="adcn-math-block numbered" id="eq-'+cap.number+'"'+wrapOff+'><div'+source+'>'+res.html+
       '</div><span class="eq-number" aria-label="'+cap.label+'">('+cap.number+')</span></div>';
-    return '<div class="adcn-math-block">'+res.html+'</div>';
+    return '<div class="adcn-math-block"'+wrapOff+source+'>'+res.html+'</div>';
   }
 
   if (blk.kind === 'table') {
@@ -399,6 +402,7 @@ export function renderDocumentForPrint(
     'h1,h2,h3,h4,h5,.adcn-math-block{line-height:normal;}',
     '.adcn-body:not(.adcn-conclusion),.adcn-table{color:#000000;}',
     '.adcn-body{white-space:pre-wrap;overflow-wrap:anywhere;}',
+    '.adcn-body [data-display-tex]{display:block;text-indent:0;break-inside:avoid;}',
     '.adcn-body :is(sup,sub){line-height:0;}',
     '.adcn-body span[style*="font-size:"]:not(.katex *){line-height:max(1.15em,19.5pt);}',
     '.adcn-table{border-collapse:collapse;width:100%;font-size:10pt;page-break-inside:auto;margin:8px 0;}',
@@ -421,9 +425,10 @@ export function renderDocumentForPrint(
     '</body></html>',
   ].join('\n');
 
-  // Plain text URLs in notes and scripts are not resource requests.
+  // TeX source can also contain plain text URLs. Check the rendered resource attributes.
   assertNoCdnReferences(katexCss, 'print styles');
-  assertNoCdnReferences(html.match(/<[^>]+>/g)?.join('')??'', 'print markup');
+  const markup=html.match(/<[^>]+>/g)?.join('')??'';
+  assertNoCdnReferences(markup.replace(/ data-display-tex="[^"]*"/g,''), 'print markup');
   return { html, preflightIssues };
 }
 

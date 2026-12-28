@@ -1,4 +1,4 @@
-// Only stationary operations belong here. Finish intentional navigation before arming.
+// Stationary operations use check(). Intentional transitions inspect the frame trace.
 const assert=require('node:assert/strict');
 
 async function measure(p,anchor,action,delay=450,trackBlockX=false){
@@ -12,7 +12,8 @@ async function measure(p,anchor,action,delay=450,trackBlockX=false){
       (address?' [data-address="'+CSS.escape(address)+'"]':'');
     const origin=performance.now();
     let raf,count=0,missing=0,last,base;
-    const peaks={};
+    const peaks={},frames=[];
+    const sheet=document.querySelector('#doc-view');
     function sample(){
       const n=node.isConnected?node:document.querySelector(selector);
       if(!n||!n.getClientRects().length){missing++;return}
@@ -23,13 +24,15 @@ async function measure(p,anchor,action,delay=450,trackBlockX=false){
       const pos={x:blockX?n.closest('[data-block]').getBoundingClientRect().left:r.left,
         cellX:r.left,y:r.top,scrollX:pane.scrollLeft,scrollY:pane.scrollTop,
         tableX:inner?.scrollLeft||0,tableY:inner?.scrollTop||0};
+      const ms=Math.round(performance.now()-origin);
+      frames.push({...pos,ms,spread:sheet.classList.contains('spread')});
       base??=pos;
       last={};
       for(const [key,value] of Object.entries(pos)){
         const delta=value-base[key];
         last[key]=delta;
         if(!peaks[key]||Math.abs(delta)>Math.abs(peaks[key].delta))
-          peaks[key]={delta,ms:Math.round(performance.now()-origin)};
+          peaks[key]={delta,ms};
       }
       count++;
     }
@@ -37,7 +40,7 @@ async function measure(p,anchor,action,delay=450,trackBlockX=false){
     frame();
     window.__stopViewportProbe=()=>{
       cancelAnimationFrame(raf);sample();delete window.__stopViewportProbe;
-      return {id,address,count,missing,peaks,last};
+      return {id,address,count,missing,peaks,last,frames};
     };
   },trackBlockX);
   let report;
@@ -53,7 +56,7 @@ function deviations(result){
   if(result.missing||result.count<3)drift.push(['lost anchor',{frames:result.missing,samples:result.count}]);
   return drift;
 }
-module.exports=async function viewport({p,click,tick,press,fixture,run,record,operations}){
+module.exports=async function viewport({p,click,tick,press,fixture,run,record,operations,boundaries}){
   if(operations)return require('./viewport-operations.cjs')({p,click,tick,fixture,run,record,measure,deviations});
   const cell=(r,c=0)=>p.locator('.adcn-table [data-address="'+r+':'+c+'"]').first();
   const center=async n=>{
@@ -70,6 +73,97 @@ module.exports=async function viewport({p,click,tick,press,fixture,run,record,op
     console.log('viewport',name,'peak',peak.toFixed(2),'px, scroll',scroll.toFixed(2),'px',report.count,'samples');
     assert.equal(drift.length,0,name+' '+JSON.stringify({drift,final:report.last,cell:report.address}));
   };
+  const group=boundaries?process.env.ADC_BOUNDARY:undefined;
+  const enabled=name=>!group||group===name;
+  const make=async(name,rows,columns,merged=false)=>{
+    await fixture(name,false);
+    await p.evaluate(async({rows,columns,merged})=>{
+      const a=window.adcNotebook,section=(await a.getState()).sections[0].id;
+      const values=Array.from({length:rows},(_,i)=>Array.from({length:columns},(_,j)=>
+        merged?['group','DAC','VDD','Signal timing and synchronization. '.repeat(3),'0','source','0','0','0'][j]:String(i+j)).join('\t'));
+      const result=await a.pasteExcelTable(section,values.join('\n'));
+      if(!result.ok)throw Error(result.message);
+      const block=result.state.sections[0].blocks.at(-1).id;
+      const edit=async cmd=>{
+        const res=await a.edit({section,block,...cmd});if(!res.ok)throw Error(res.message)
+      };
+      if(merged)await edit({action:'cells',keys:values.map((_,i)=>(i-1)+':0'),change:{op:'merge'}});
+      await edit({action:'resize',size:{kind:'table',
+        columnWidthsPx:merged?[52,75,62,183,55,66,53,52,53]:Array(columns).fill(105),
+        rowHeightsPx:Array(rows).fill(merged?244:48)}});
+      await window.__adcnRenderFromMain();
+    },{rows,columns,merged});
+    await tick(450);
+  };
+  if(enabled('calibration'))await run('detector calibration',async()=>{
+    await make('calibration',60,4);
+    const anchor=cell(22);await center(anchor);
+    const still=await measure(p,anchor,()=>{},140);
+    assert.deepEqual(deviations(still),[]);
+    record('stable baseline');
+    // Calibrate both sides of the 2px threshold, even for a one-frame shift.
+    for(const [axis,px] of [['scrollY',15],['x',1],['x',2]]){
+      const r=await measure(p,anchor,()=>anchor.evaluate((node,{axis,px})=>new Promise(done=>{
+        const pane=document.querySelector('#pane-center'),top=pane.scrollTop,old=node.style.translate;
+        requestAnimationFrame(()=>{
+          if(axis==='scrollY')pane.scrollTop+=px;else node.style.translate=px+'px 0';
+          requestAnimationFrame(()=>{pane.scrollTop=top;node.style.translate=old;done()});
+        });
+      }),{axis,px}),140);
+      const key=axis==='scrollY'?'y':axis;
+      assert.ok(Math.abs(Math.abs(r.peaks[key].delta)-px)<0.1);
+      assert.deepEqual(deviations(r).map(([k])=>k),px>=2?[key]:[]);
+      assert.ok(Math.abs(r.last[axis])<2);
+      record('calibrate '+axis+' '+px+'px');
+    }
+  });
+  // Start below, at and above the switching point, including a second edit
+  // across the threshold and history replay back to the initial state.
+  if(enabled('heading'))for(const count of [79,80,81])await run('heading viewport at '+count+' blocks',async()=>{
+    await fixture('Heading threshold '+count,false);
+    await p.evaluate(async count=>{
+      const a=window.adcNotebook,root=(await a.getState()).sections[0].id;
+      for(let i=3;i<60;i++){
+        if(i%5===0)await a.insertMathBlock(root,'\\frac{1}{1+s}',undefined,false);
+        else await a.insertParagraph(root,'ADC gain $A_0$\n'.repeat(4));
+      }
+      const h=await a.insertSection({parentSectionId:root,level:2,titleText:'Response'});
+      const id=h.state.sections.at(-1).id;
+      for(let i=60;i<count;i++)await a.insertParagraph(id,'Body '+i+'\nSecond line');
+      await window.__adcnRenderFromMain();
+    },count);
+    const card=p.locator('#doc-view .adcn-section-card').last();
+    const title=card.locator('.adcn-title-preview'),rows=card.locator('.paragraph');
+    await center(title);
+    // Offscreen formulas above the heading can finish layout after navigation.
+    if(count>80)await center(title);
+    const insert=count<=80;
+    if(insert)await title.dblclick();
+    else await rows.first().locator('.tag-gutter').click();
+    await tick(150);
+    const keys=count===79?['Enter','Alt+Enter','Control+z','Control+z','Control+y','Control+y']:
+      [insert?'Enter':'Delete','Control+z','Control+y'];
+    let expected=count;
+    for(const key of keys){
+      await check(expected+' blocks '+key,card,()=>p.keyboard.press(key));
+      expected+=(key==='Control+z'?-1:1)*(insert?1:-1);
+      const state=await p.evaluate(()=>window.adcNotebook.getState());
+      assert.equal(state.statusBar.blockCount,expected);
+      assert.equal(state.windowed,expected>80);
+      if(insert){
+        const added=expected>count;
+        const field=added?rows.nth(expected-count-1).locator('textarea'):card.locator('.adcn-title-input');
+        assert.ok(await field.evaluate(n=>document.activeElement===n));
+        assert.equal(await rows.first().locator('textarea').inputValue(),added?'':'Body 60\nSecond line');
+      }
+    }
+  });
+  const context={p,click,tick,press,fixture,run,check,record,center,measure};
+  if(enabled('switch'))await require('./viewport-switch-boundaries.cjs')(context);
+  if(enabled('fold'))await require('./viewport-fold-boundaries.cjs')(context);
+  if(enabled('grid'))await require('./viewport-grid-boundaries.cjs')(context);
+  if(enabled('zoom'))await require('./viewport-zoom-boundaries.cjs')(context);
+  if(boundaries)return;
   // A scroll offset may need to change by one row to keep the reading position.
   for(const key of ['Delete','Alt+Enter'])await run('history after wheel '+key,async()=>{
     await fixture('history '+key,false);
@@ -187,45 +281,6 @@ module.exports=async function viewport({p,click,tick,press,fixture,run,record,op
     }
   });
 
-  const make=async(name,rows,columns,merged=false)=>{
-    await fixture(name,false);
-    await p.evaluate(async({rows,columns,merged})=>{
-      const a=window.adcNotebook,section=(await a.getState()).sections[0].id;
-      const values=Array.from({length:rows},(_,i)=>Array.from({length:columns},(_,j)=>
-        merged?['group','DAC','VDD','Signal timing and synchronization. '.repeat(3),'0','source','0','0','0'][j]:String(i+j)).join('\t'));
-      const result=await a.pasteExcelTable(section,values.join('\n'));
-      if(!result.ok)throw Error(result.message);
-      const block=result.state.sections[0].blocks.at(-1).id;
-      const edit=async cmd=>{
-        const res=await a.edit({section,block,...cmd});if(!res.ok)throw Error(res.message)
-      };
-      if(merged)await edit({action:'cells',keys:values.map((_,i)=>(i-1)+':0'),change:{op:'merge'}});
-      await edit({action:'resize',size:{kind:'table',
-        columnWidthsPx:merged?[52,75,62,183,55,66,53,52,53]:Array(columns).fill(105),
-        rowHeightsPx:Array(rows).fill(merged?244:48)}});
-      await window.__adcnRenderFromMain();
-    },{rows,columns,merged});
-    await tick(450);
-  };
-  await run('detector calibration',async()=>{
-    await make('calibration',60,4);
-    const anchor=cell(22);await center(anchor);
-    const still=await measure(p,anchor,()=>{},140);
-    assert.deepEqual(deviations(still),[]);
-    // These deliberate one-frame jumps must be seen even when the final position is correct.
-    for(const axis of ['scrollY','x']){
-      const r=await measure(p,anchor,()=>anchor.evaluate((node,axis)=>new Promise(done=>{
-        const pane=document.querySelector('#pane-center'),top=pane.scrollTop,old=node.style.translate;
-        requestAnimationFrame(()=>{
-          if(axis==='scrollY')pane.scrollTop+=15;else node.style.translate='12px 0';
-          requestAnimationFrame(()=>{pane.scrollTop=top;node.style.translate=old;done()});
-        });
-      }),axis),140);
-      assert.ok(deviations(r).some(([key])=>key===(axis==='scrollY'?'y':axis)),'undetected '+axis);
-      assert.ok(Math.abs(r.last[axis])<2);
-      record('detected transient '+axis);
-    }
-  });
   for(const spread of [false,true]){
     const view=spread?'spread':'single';
     await run(view+' table',async()=>{
@@ -356,3 +411,6 @@ module.exports=async function viewport({p,click,tick,press,fixture,run,record,op
     }
   });
 };
+
+module.exports.measure=measure;
+module.exports.deviations=deviations;

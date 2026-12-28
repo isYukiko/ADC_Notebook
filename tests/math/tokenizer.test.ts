@@ -211,6 +211,88 @@ it('mathWrap breaks long equations cleanly at top-level equals signs without dis
   assert.equal(mathWrap.wrap(already),already);
 });
 
+describe('width-aware math layout', () => {
+  const adc = '\\frac{D_{out}[11:0] + ADC_{OFS}}{4096}\\cdot V_{ref} =\\frac{1}{10}V_{dac}+\\frac{1}{2}V_{ref}=\\frac{D_{dac}[11:0]}{4096}\\cdot 2.5V-1.25V+\\frac{1}{2}V_{ref}=\\frac{D_{dac}[11:0]}{4096}\\cdot 2.5V';
+  const offsets = [230, 335, 425, 641, 709, 785];
+
+  it('fits the ADC derivation to its actual width, keeping the wide fraction and adjacent equalities together', () => {
+    const points = mathWrap.breaks(adc);
+    assert.deepEqual(points.map(p => adc[p.index]), ['=', '+', '=', '-', '+', '=']);
+    assert.equal(mathWrap.plan(adc, 1000, 1000, 20, offsets), adc);
+
+    const twoRows = mathWrap.plan(adc, 600, 1000, 20, offsets);
+    assert.equal(twoRows, '\\begin{aligned}&' + adc.slice(0, points[2]!.index)
+      + ' \\\\ &' + adc.slice(points[2]!.index) + '\\end{aligned}');
+    assert.ok(render(twoRows, true).ok);
+    assert.equal(mathWrap.plan(adc, 600, 1000, 20), twoRows);
+    assert.equal(mathWrap.wrap(adc, 60), twoRows);
+
+    const aligned = mathWrap.plan(adc, 840, 1000, 20, offsets);
+    assert.equal(aligned.split('\\\\').length, 2);
+    assert.ok(aligned.startsWith('\\begin{aligned}' + adc.slice(0, points[0]!.index) + '&='));
+    assert.ok(render(aligned, true).ok);
+    assert.equal(mathWrap.plan(adc, 450, 1000, 20, offsets).split('\\\\').length, 3);
+  });
+
+  it('balances the fewest rows and prefers relations, with indented binary signs as a fallback', () => {
+    assert.equal(mathWrap.plan('a=b=c=d=e=f', 90, 120, 10, [10, 32, 54, 76, 98]),
+      '\\begin{aligned}a&=b=c \\\\ &=d=e=f\\end{aligned}');
+    const source = 'a=b+c=d';
+    assert.equal(mathWrap.plan(source, 70, 100, 10, [8, 50, 64]),
+      '\\begin{aligned}a&=b+c \\\\ &=d\\end{aligned}');
+    const sum = mathWrap.plan(source, 60, 100, 10, [8, 50, 64]);
+    assert.equal(sum, '\\begin{aligned}&a=b \\\\ &\\quad +c=d\\end{aligned}');
+    assert.ok(render(sum, true).ok);
+    assert.equal(mathWrap.plan('a=b', 50, 95, 10, [46]),
+      '\\begin{aligned}&a \\\\ &=b\\end{aligned}');
+    assert.equal(mathWrap.plan('a=b', 50, 95, 10, [20]), 'a=b');
+    assert.equal(mathWrap.plan('a+b', 55, 100, 10, [45]), 'a+b', 'indent must also fit');
+  });
+
+  it('excludes nested operators, script limits, and unary signs from the measured positions', () => {
+    const lhs = '  -x_{i=1}^{n-1}';
+    const rhs = '\\frac{1+a-b}{c=d}\\left\\langle x-y\\right\\rangle\\bigl(u=v+w\\bigr)'
+      + '[k+1]\\{a+b\\}\\lvert q-z\\rvert|a=b|\\sum\\limits_{j=0}^{n-1}-x_j';
+    const source = lhs + '=' + rhs + '\\approx -a\\cdot -b + c\\equiv +d';
+    assert.deepEqual(mathWrap.breaks(source), [
+      { index: lhs.length, kind: 'eq' },
+      { index: source.indexOf('\\approx'), kind: 'eq' },
+      { index: source.indexOf('+ c'), kind: 'add' },
+      { index: source.indexOf('\\equiv'), kind: 'eq' },
+    ]);
+    assert.deepEqual(mathWrap.breaks('x≈-y≡+z−w'), [
+      { index: 1, kind: 'eq' }, { index: 4, kind: 'eq' }, { index: 7, kind: 'add' },
+    ]);
+  });
+
+  it('leaves manual rows, unsplittable terms and incomplete expressions byte-for-byte intact', () => {
+    for (const tex of [
+      '  \\begin{aligned}a&=b\\\\&=c\\end{aligned}  ',
+      'z=\\begin{matrix}a+b\\end{matrix}=c', 'x=y\\\\z=w', 'a=b\\newline c=d',
+      '\\frac{a+b}{c=d}', '\\left(a+b\\right.', '  a=b+(c-d', 'x=', 'a=b% comment',
+      'x\\not= -y', 'z\\Rightarrow -x', '\\color{blue}x=y+z',
+    ]) {
+      assert.deepEqual(mathWrap.breaks(tex), []);
+      assert.equal(mathWrap.plan(tex, 240, 300, 10), tex);
+      assert.equal(mathWrap.wrap(tex, 1), tex);
+    }
+    assert.equal(mathWrap.wrap('  a=b  '), '  a=b  ');
+    assert.equal(mathWrap.plan(adc, 600, 1000, 20, [NaN]), mathWrap.plan(adc, 600, 1000, 20));
+  });
+
+  it('bounds work on long pasted formulas and avoids recursive estimation of extreme nesting', () => {
+    const chain = 'a' + '=b'.repeat(100);
+    const positions = Array.from({ length: 100 }, (_, i) => 10 + 20 * i);
+    const result = mathWrap.plan(chain, 230, 2010, 10, positions);
+    assert.equal(result.split('\\\\').length, 10);
+    assert.ok(render(result, true).ok);
+    const huge = 'a' + '+x'.repeat(12000);
+    assert.equal(mathWrap.plan(huge, 90000, 100000, 10), huge);
+    const deep = 'x=' + '\\frac{1}{'.repeat(3000) + 'a+b' + '}'.repeat(3000);
+    assert.equal(mathWrap.wrap(deep), deep);
+  });
+});
+
 it('display shortcut matches edited dollar pairs, including paste and closing the opener last',()=>{
   const match=punctuation.completedDisplay;
   assert.deepEqual(match('a $$x$$ b',0,9),{start:2,end:7,tex:'x'});

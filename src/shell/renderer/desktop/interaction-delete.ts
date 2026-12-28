@@ -83,7 +83,7 @@ export async function removeTags(selection:HTMLElement[]){
     const row=sessionState.currentState.sections.find(item=>item.id===section);
     const single=!allContent&&selection.length===1&&row;
     showPanel(allContent?'Delete All Tags?':single?'Delete section?':'Delete Selected Tags?',
-      allContent?'This will remove all headings and content from the document. Continue?':single?pick(
+      allContent?t('This will remove all headings and content from the document. Continue?'):single?pick(
         '<p>Delete <strong>'+esc(single.titleText||single.number)+'</strong> and its contents? This removes '+summary+'.</p>',
         '<p>确定删除 <strong>'+esc(single.titleText||single.number)+'</strong> 及其内容？将移除 '+summary+'。</p>',
       ):pick(

@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import * as zlib from 'node:zlib';
 import type { BlockId, Document, InlineNode, InlineTextMark, Project, TableBlock } from '../contracts';
 import { renderReferences, type Captions } from '../editor/equation-refs';
-import { mathWrap, tokenize } from '../math';
+import { mathWrap, render, tokenize } from '../math';
 import { computeDocumentCaptions } from '../media';
 import { buildOutlineItems } from '../outline';
 import { exportRecord } from '../shell/ic-records';
@@ -14,6 +14,7 @@ import { texToOmml } from './tex-omml';
 const crc32 = require('buffer-crc32') as { unsigned(data: Buffer): number };
 
 const PRINTABLE_WIDTH_TWIPS = 8306; // A4 (11906) - left (1800) - right (1800)
+const MATH_EM_TWIPS = 10.5 * 20; // Inherited from the Normal style.
 const MAX_IMAGE_WIDTH_PX = 553;     // 8306 twips / 15
 const MAX_IMAGE_HEIGHT_PX = 760;
 const EMU_PER_PX = 9525;
@@ -96,11 +97,18 @@ function resolveEqRefs(text: string, captions?: Captions): string {
   return renderReferences(text, (s) => s, captions, true);
 }
 
-function inlineNodesToXml(nodes: readonly InlineNode[], captions?: Captions, extra?: Parameters<typeof buildRunProps>[1]): string {
+function wordDisplayTex(tex: string, widthTwips: number): string {
+  if (widthTwips <= 0) return tex;
+  // Offline export estimates two visual units per em. Word lays out the final OMML.
+  const wrapped = mathWrap.wrap(tex, widthTwips * 2 / MATH_EM_TWIPS);
+  return wrapped !== tex && render(wrapped, true).ok ? wrapped : tex;
+}
+
+function inlineNodesToXml(nodes: readonly InlineNode[], captions?: Captions, extra?: Parameters<typeof buildRunProps>[1], displayWidth = 0): string {
   return nodes
     .map((n) => {
       if (n.kind === 'math') {
-        return texToOmml(n.tex, false);
+        return texToOmml(n.display ? wordDisplayTex(n.tex, displayWidth) : n.tex, false);
       }
       const resolved = resolveEqRefs(n.text, captions);
       return textRuns(resolved, n.marks, extra);
@@ -648,6 +656,7 @@ export function writeWord(
 
     for (const id of sec.blockIds) {
       const b = doc.blocks[id]!;
+      const displayWidth = b.tags.wrapEquation === false ? 0 : PRINTABLE_WIDTH_TWIPS;
       if (b.kind === 'table' && b.tags.showLabels) {
         const label = captions.get(id)?.tablePrefix;
         if (label || b.tags.labels.length) {
@@ -658,6 +667,8 @@ export function writeWord(
       switch (b.kind) {
         case 'paragraph': {
           const lines = splitParagraphLines(b.nodes);
+          const lineXml = (line: InlineNode[], indent = 0) =>
+            inlineNodesToXml(line, captions, {color:'000000'}, displayWidth - indent);
           const hasOrdered = lines.some((l) => l[0]?.kind === 'text' && /^\d{1,9}\. /.test(l[0].text));
           const hasBullet = lines.some((l) => l[0]?.kind === 'text' && /^• /.test(l[0].text));
           const alignment=paragraphAlignment(b);
@@ -676,7 +687,7 @@ export function writeWord(
                 const stripped = stripPrefix(line, ordMatch[0].length);
                 bodyParts.push(
                   paragraphXml(
-                    inlineNodesToXml(stripped, captions, {color:'000000'}),
+                    lineXml(stripped, 420),
                     `<w:pStyle w:val="a8"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="${activeOrderedId}"/></w:numPr>`,
                   ),
                 );
@@ -685,18 +696,18 @@ export function writeWord(
                 const stripped = stripPrefix(line, bulMatch[0].length);
                 bodyParts.push(
                   paragraphXml(
-                    inlineNodesToXml(stripped, captions, {color:'000000'}),
+                    lineXml(stripped, 420),
                     '<w:pStyle w:val="a8"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>',
                   ),
                 );
               } else {
                 activeOrderedId = null;
-                bodyParts.push(paragraphXml(inlineNodesToXml(line, captions, {color:'000000'})));
+                bodyParts.push(paragraphXml(lineXml(line)));
               }
             }
           } else {
             const pPr = alignment ? '<w:jc w:val="'+alignment+'"/>' : '';
-            bodyParts.push(tagParagraphs(lines, pPr, line => inlineNodesToXml(line, captions, {color:'000000'})));
+            bodyParts.push(tagParagraphs(lines, pPr, line => lineXml(line)));
           }
           break;
         }
@@ -709,13 +720,15 @@ export function writeWord(
             '<w:spacing w:before="120" w:after="120" w:line="360" w:lineRule="auto"/>';
           const label = textRuns('Conclusion: ', undefined, { bold: true, color: '1D4ED8' });
           bodyParts.push(tagParagraphs(splitParagraphLines(b.nodes), pPr,
-            (line, i) => (i === 0 ? label : '') + inlineNodesToXml(line, captions)));
+            (line, i) => (i === 0 ? label : '') + inlineNodesToXml(line, captions, undefined, displayWidth - 240 - 120)));
           break;
         }
 
         case 'math': {
           const num = captions.get(id)?.number;
-          const tex = b.tags.wrapEquation !== false ? mathWrap.wrap(b.tex) : b.tex;
+          // Reserve half an em per number character on both sides of the center tab.
+          const reserved = num === undefined ? 0 : `(${num})`.length * MATH_EM_TWIPS;
+          const tex = wordDisplayTex(b.tex, displayWidth - reserved);
           if (num !== undefined) {
             // Centered equation with flush-right equation number via tab stops.
             const pPr =

@@ -42,6 +42,7 @@ namespace UiI18n {
     'New Project': '新建项目',
     'Open Project': '打开项目',
     'Project Home': '项目首页',
+    'The destination document is no longer available.': '目标文档已不可用。',
     'Search': '搜索',
     'Settings': '设置',
     'Language': '语言',
@@ -133,22 +134,22 @@ namespace UiI18n {
     'Next (Enter)': '下一个 (Enter)',
     'Replace with': '替换为',
     'Replace': '替换',
-    'Replace all': '全部替换',
+    'Replace All': '全部替换',
     'Searching…': '搜索中…',
     'No matches': '无匹配结果',
     'Search failed. Try again.': '搜索失败，请重试。',
 
     // Create project & document dialogs
-    'New project': '新建项目',
-    'Project name': '项目名称',
+    'Project Name': '项目名称',
+    'A project with this name already exists.': '已有同名项目，请换一个名称。',
     'Example: ADC_24bit': '例如：ADC_24bit',
-    'Storage location': '存储位置',
+    'Storage Location': '存储位置',
     'Choose a parent folder': '选择一个父文件夹',
-    'Create project': '创建项目',
+    'Create Project': '创建项目',
     'New Document': '新建文档',
-    'Document name': '文档名称',
+    'Document Name': '文档名称',
     'Example: presim': '例如：presim',
-    'Create document': '创建文档',
+    'Create Document': '创建文档',
     'Choose a folder outside the application. Keep the entire project folder together when moving or backing it up.': '请选择程序目录以外的文件夹。移动或备份时请保留整个项目文件夹完整。',
 
     // Home view & project list
@@ -200,7 +201,7 @@ namespace UiI18n {
     'Move Right': '右移',
     'Save image as…': '另存原图…',
     'Save Image As…': '另存原图…',
-    'Document properties': '文档属性',
+    'Document Properties': '文档属性',
     'Delete document…': '删除文档…',
     'Delete document': '删除文档',
     'Delete documents': '删除文档',
@@ -210,7 +211,7 @@ namespace UiI18n {
     'Headings': '标题',
     'Content': '内容',
     'IC Design': 'IC 设计',
-    'Tag groups': '标签组',
+    'Tag Groups': '标签组',
     'Text': '正文',
     'Math': '公式',
     'Image': '图片',
@@ -224,35 +225,35 @@ namespace UiI18n {
     'Spec': '指标',
     'Custom fields': '自定义字段',
     '+ New group': '+ 新建标签组',
-    'Undo deletion': '撤销删除',
-    'Insert group': '插入标签组',
+    'Undo Deletion': '撤销删除',
+    'Insert Group': '插入标签组',
     'Click to insert · Right-click to edit, duplicate or delete': '点击插入 · 右键编辑、复制或删除',
     'Group removed. Existing entries are unchanged.': '已删除标签组，已有内容不受影响。',
-    'Tag group': '标签组',
+    'Tag Group': '标签组',
     '+ Block': '+ 添加块',
-    'Save group': '保存标签组',
+    'Save Group': '保存标签组',
     'Find a Tag': '查找标签',
     'No tags found': '未找到匹配标签',
     'OTA Design': 'OTA 设计',
 
     // Properties & media sizing
     'Select a section or block.': '请选择一个章节或内容块。',
-    'Heading level': '标题级别',
+    'Heading Level': '标题级别',
     'Exceeds H4': '超过 H4 级别',
     'Labels': '标签',
     'Show Equation Number': '显示公式编号',
     'Equation Auto Wrap': '公式自动换行',
     'Row Numbers & Column Letters': '显示行号与列标',
-    'Show labels above': '在上方显示题注',
-    'Show labels below': '在下方显示题注',
+    'Show Labels Above': '在上方显示题注',
+    'Show Labels Below': '在下方显示题注',
     'Size (px)': '尺寸 (px)',
     'Width': '宽度',
     'Height': '高度',
-    'Lock aspect ratio': '锁定纵横比',
+    'Lock Aspect Ratio': '锁定纵横比',
     'Column': '列',
-    'Column width': '列宽',
+    'Column Width': '列宽',
     'Row': '行',
-    'Row height': '行高',
+    'Row Height': '行高',
     'Header': '表头',
     'AutoFit': '自动适应',
     'AutoFit Contents': '自动适应内容',
@@ -288,9 +289,8 @@ namespace UiI18n {
     'Copy Path': '复制路径',
     'Copy Results': '复制结果',
     'Edit Equation': '编辑公式',
-    'Insert equation': '插入公式',
-    'Edit equation': '编辑公式',
-    'Save equation': '保存公式',
+    'Insert Equation': '插入公式',
+    'Save Equation': '保存公式',
     'Inline': '行内',
     'Display': '独立公式',
     'Markdown Math': 'Markdown 公式',
@@ -326,9 +326,9 @@ namespace UiI18n {
     'Insert table': '插入表格',
     'Insert equation reference': '插入公式引用',
     'Templates': '模板',
-    'Template name': '模板名称',
-    'Save template': '保存模板',
-    'Template saved': '模板已保存',
+    'Template Name': '模板名称',
+    'Save Template': '保存模板',
+    'Template Saved': '模板已保存',
     'Script versions': '脚本版本',
     'Compare with previous': '与上一版本对比',
     'Import file…': '导入文件…',
@@ -463,6 +463,40 @@ namespace UiI18n {
     'Open': '待处理',
     'Investigating': '排查中',
     'Resolved': '已解决',
+    'Extension': '扩展',
+    'Saving…': '保存中…',
+    'Tag Saved': '标签已保存',
+    'Save Tag': '保存标签',
+    'Add to TagLib': '添加到 TagLib',
+    'Restore Heading': '恢复标题',
+    'Sort TagLib': '排序 TagLib',
+    'Allows Images': '允许添加图片',
+    'Create Tag': '创建标签',
+    'New Tag Name': '新标签名称',
+    'Remove Screenshot': '移除截图',
+    'Could not save the selected tag.': '无法保存所选标签。',
+    'Enter a unique tag name.': '请输入不重复的标签名称。',
+    'Could not read the screenshot.': '无法读取截图。',
+    'Auto': '自动',
+    'Color': '颜色',
+    'Unsaved Changes': '有未保存的更改',
+    'Save your changes before closing?': '关闭前是否保存更改？',
+    'Keep Editing': '继续编辑',
+    'Discard': '放弃更改',
+    'New Extension': '新建扩展',
+    'Extension Properties': '扩展属性',
+    'IC Icons': 'IC 图标',
+    'Office Icons': '办公图标',
+    'Reset': '重置',
+    'Remove from Tools': '从工具栏移除',
+    'Enter an extension name.': '请输入扩展名称。',
+    'This name is already in use.': '此名称已被使用。',
+    'Extension Name': '扩展名称',
+    'Create': '创建',
+    'Overwrite': '覆盖',
+    'Delete All Tags?': '删除全部标签？',
+    'This will remove all headings and content from the document. Continue?': '此操作将移除本文档中的全部标题和内容。是否继续？',
+    'Undo (Ctrl+Z)': '撤销（Ctrl+Z）',
     'Verified': '已验证',
   };
 
@@ -507,7 +541,7 @@ namespace UiI18n {
     // Header
     setButtonLabel('new-project', t('New Project'), true);
     setButtonLabel('open-project', t('Open Project'), false);
-    setTitle('project-home', t('Project Home'));
+    setTitle('project-home', t('Project Home'), true);
     setButtonLabel('search', t('Search'), true);
     setTitle('search', t('Find and replace or search project'));
     setTitle('settings', t('Settings'), true);
@@ -539,6 +573,7 @@ namespace UiI18n {
       browseBtn.setAttribute('aria-label', label);
     }
     setTitle('btn-undo', t('Undo Ctrl+Z'));
+    setAttr('btn-undo', 'aria-label', t('Undo'));
     setTitle('btn-redo', t('Redo (Ctrl+Y or Ctrl+Shift+Z)'));
     setAttr('btn-redo', 'aria-label', t('Redo'));
     setTitle('btn-save', t('Save Ctrl+S'));
@@ -603,23 +638,23 @@ namespace UiI18n {
     setAttr('zoom-in', 'aria-label', t('Zoom in'));
 
     // Dialogs
-    setText('#create-project h2', t('New project'));
-    setText('#create-project label[for="input-new-project"]', t('Project name'));
+    setText('#create-project h2', t('New Project'));
+    setText('#create-project label[for="input-new-project"]', t('Project Name'));
     const inputNewProj = document.getElementById('input-new-project') as HTMLInputElement | null;
     if (inputNewProj) inputNewProj.placeholder = t('Example: ADC_24bit');
-    setText('#create-project label[for="storage-path"]', t('Storage location'));
+    setText('#create-project label[for="storage-path"]', t('Storage Location'));
     const storagePath = document.getElementById('storage-path') as HTMLInputElement | null;
     if (storagePath) storagePath.placeholder = t('Choose a parent folder');
     setText('#choose-storage', t('Browse…'));
     setText('#create-project [data-close]', t('Cancel'));
-    setText('#btn-new-project', t('Create project'));
+    setText('#btn-new-project', t('Create Project'));
 
     setText('#create-doc h2', t('New Document'));
-    setText('#create-doc label[for="input-new-doc"]', t('Document name'));
+    setText('#create-doc label[for="input-new-doc"]', t('Document Name'));
     const inputNewDoc = document.getElementById('input-new-doc') as HTMLInputElement | null;
     if (inputNewDoc) inputNewDoc.placeholder = t('Example: presim');
     setText('#create-doc [data-close]', t('Cancel'));
-    setText('#btn-new-doc', t('Create document'));
+    setText('#btn-new-doc', t('Create Document'));
 
     const panelClose = document.querySelector<HTMLElement>('#panel [data-close]');
     if (panelClose) panelClose.title = t('Close');

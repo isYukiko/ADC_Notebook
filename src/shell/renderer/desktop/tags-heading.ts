@@ -11,7 +11,6 @@ import {WIRED_TAG_IDS, api, interaction, isBrowseMode, outlineCaptions, sessionS
 import {editPreview, positionCaret} from './tags-caret.js';
 import {formula} from './tags-equation.js';
 import {draftFocus} from './tags-text.js';
-import {showContextMenu} from './ui-context-menu.js';
 import {button} from './ui-dialogs.js';
 import {toggleFold} from './ui-folding.js';
 import {tones} from './ui-icons.js';
@@ -52,14 +51,6 @@ export function createSectionCard(sec:HeadingView){
     }else if(!target.closest('.adcn-title-preview')){interaction.replace([sec.id]);card.classList.add('picked')}
     interaction.block=block?.dataset.block??null;
     selectCard(sec.id,true);
-  };
-  card.oncontextmenu=ev=>{
-    ev.preventDefault();
-    const target=ev.target as Element;
-    const id=target.closest<HTMLElement>('.adcn-block-item')?.dataset.block;
-    if(id)ev.stopPropagation();
-    showContextMenu(ev.clientX,ev.clientY,sec.id,id,
-      target instanceof HTMLInputElement||target instanceof HTMLTextAreaElement?target:undefined);
   };
   card.addEventListener('dragover', (ev) => {
     if(isBrowseMode())return;
@@ -107,9 +98,9 @@ export function createSectionCard(sec:HeadingView){
       // Only inline math uses the pointer's text offset. Display math
       // belongs at the same block boundary as the other tools.
       if(tagId==='tag-math'&&host instanceof HTMLTextAreaElement){
-        formula(sec.id,host,index,undefined,(tex,numbered)=>{
+        formula(sec.id,host,{placement:'display',onDisplay:(tex,numbered)=>{
           void insertFromPanel(sec.id,index,()=>api.insertMathBlock(sec.id,tex,index,numbered));
-        });
+        }});
       }else addTag(tagId,sec.id,host,index);
     }
   });

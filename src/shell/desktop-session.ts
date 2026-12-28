@@ -87,12 +87,12 @@ import {
   reeditMathInHostWithTx,
   updateInlineFieldWithTx,
 } from '../editor';
-import { mathInput, mathWrap, render, serialize, type InlineNode as MathInlineNode } from '../math';
+import { mathInput, render, serialize, type InlineNode as MathInlineNode } from '../math';
 import { deleteBlockWithTx, type OutlineItem } from '../outline';
 import { BUILTIN_TOOLBOX_TAGS, resolveTagDropAction, type ToolboxTagItem } from '../tags';
 import {type GridResult} from '../tables/engineering';
 import { createTableBlockFromTsv, editTableCells, changeCells, type CellAction } from '../tables';
-import type { WorkspaceLayoutState, WorkspaceStatusBar } from '../workspace';
+import { DuplicateProjectNameError, type WorkspaceLayoutState, type WorkspaceStatusBar } from '../workspace';
 
 export interface DesktopProjectSummary {
   readonly missing:boolean;
@@ -155,7 +155,9 @@ export interface DesktopSectionView {
   readonly blocks: readonly DesktopBlockView[];
 }
 
+export type CommandScope={projectId:string|null;documentId:string|null;session:number};
 export interface DesktopViewState {
+  readonly commandScope: CommandScope;
   readonly windowed:boolean;
   readonly renderTokens?:Readonly<Record<string,number>>;
   readonly deletedDocuments:readonly {id:string;name:string}[];
@@ -165,6 +167,7 @@ export interface DesktopViewState {
   readonly libraryRoot: string;
   readonly offlineOnly: boolean;
   readonly readOnly: boolean;
+  readonly canUndo: boolean;
   readonly canRedo: boolean;
   readonly historyCursor?:{undo?:string;redo?:string;ids?:string[]};
   readonly projects: readonly DesktopProjectSummary[];
@@ -255,7 +258,7 @@ export class DesktopSessionController {
   }
   public pendingDocuments(){
     return (this.app.recovery?.pending()??[]).flatMap(d=>d.ids.map(id=>({
-      project:d.work.id,id,name:d.work.name+' / '+d.work.documents[id]!.name
+      project:d.work.id,id,name:this.app.workspace.projectDisplayName(d.work)+' / '+d.work.documents[id]!.name
     })));
   }
   public linkedDraftIds(id:string){
@@ -301,15 +304,9 @@ export class DesktopSessionController {
           active.project.documents[entry.targetDocumentId]?.blocks[entry.targetBlockId];
         if(target&&target.kind!=='reference')blocks[entry.id]=block={...target,id:entry.id};
       }
-      if(wrap&&(block.kind==='paragraph'||block.kind==='conclusion')&&block.nodes.some(n=>n.kind==='math'&&n.display)){
-        const nodes=block.nodes.map(n=>{
-          if(n.kind!=='math'||!n.display)return n;
-          const tex=mathWrap.wrap(n.tex);
-          return tex!==n.tex&&render(tex,true).ok?{...n,tex}:n;
-        });
-        blocks[block.id]={...block,nodes};
-      }
-      if(block.kind==='math'&&wrap!==(block.tags.wrapEquation!==false))
+      // The output surface determines its line width. Keep the original TeX intact.
+      if((block.kind==='math'||((block.kind==='paragraph'||block.kind==='conclusion')&&
+        block.nodes.some(n=>n.kind==='math'&&n.display)))&&wrap!==(block.tags.wrapEquation!==false))
         blocks[block.id]={...block,tags:{...block.tags,wrapEquation:wrap}};
     }
     return {...active,document:{...active.document,blocks}};
@@ -435,6 +432,23 @@ export class DesktopSessionController {
     const before=this.frames.current;
     return (reply:DesktopCommandResult)=>before?packChange(base,before,this.frames.current,reply,cell):reply;
   }
+  // A second visit to the same project and document must reject first-visit commands.
+  private scope:CommandScope={projectId:null,documentId:null,session:0};
+  private currentScope():CommandScope{
+    const projectId=this.app.workspace.getActiveProject()?.id??null;
+    const documentId=this.app.workspace.getActiveDocument()?.id??null;
+    if(projectId!==this.scope.projectId||documentId!==this.scope.documentId)
+      this.scope={projectId,documentId,session:this.scope.session+1};
+    return this.scope;
+  }
+
+  public checkScope(expected?:CommandScope):DesktopCommandResult|undefined{
+    if(!expected)return;
+    const current=this.currentScope();
+    if(current.session!==expected.session||current.projectId!==expected.projectId||current.documentId!==expected.documentId)
+      return {ok:false,code:'STALE_COMMAND',state:this.getState()};
+  }
+
   public getState(): DesktopViewState {
     const ws = this.app.workspace;
     const activeProj = ws.getActiveProject();
@@ -448,7 +462,7 @@ export class DesktopSessionController {
 
     const projects: DesktopProjectSummary[] = ws.getProjects().map((p) => ({
       id: p.id,
-      name: p.name,
+      name: ws.projectDisplayName(p),
       revision: p.revision,
       folder:this.app.storageFor(p.id).libraryRoot,missing:this.folders.missing(p),
       createdAt:p.createdAt,updatedAt:p.updatedAt,documentCount: p.documentOrder.length,
@@ -481,10 +495,13 @@ export class DesktopSessionController {
       offlineOnly: true,
       readOnly: this.app.storage.isReadOnly(),
       historyCursor:this.app.historyCursor(),
+      canUndo: !this.app.storage.isReadOnly() && this.app.canUndo(),
       canRedo: !this.app.storage.isReadOnly() && this.app.canRedo(),
       projects,
-      tagClipboard:this.tagClip?{count:this.tagClip.ids.length,cut:this.tagClip.cut,source:this.tagClip.source.id,ids:this.tagClip.ids}:undefined,
+      tagClipboard:this.tagClip&&(!this.tagClip.cut||this.tagClip.source.projectId===activeProj?.id)
+        ?{count:this.tagClip.ids.length,cut:this.tagClip.cut,source:this.tagClip.source.id,ids:this.tagClip.ids}:undefined,
       activeProjectId: activeProj?.id ?? null,
+      commandScope:this.currentScope(),
       activeProjectFile: activeProj ? this.app.storageFor(activeProj.id).projectPath(activeProj.id) : undefined,
       activeDocumentId: activeDoc?.id ?? null,
       documents,
@@ -525,7 +542,7 @@ export class DesktopSessionController {
 
   private missingMessage(){
     const p=this.app.workspace.getProjects().find(p=>this.folders.missing(p)&&this.app.getAutosaveState(p.id)?.pendingDirty);
-    return p?'Storage unavailable for '+p.name+'. Choose Change storage location to save the open project.':undefined;
+    return p?'Storage unavailable for '+this.app.workspace.projectDisplayName(p)+'. Choose Change storage location to save the open project.':undefined;
   }
 
   private async ensureSavedBeforeContextSwitch(): Promise<
@@ -664,7 +681,7 @@ export class DesktopSessionController {
         try{
           const name=copyToProject(project,doc,target,this.app.storageFor(project.id).libraryRoot,
             this.app.storageFor(target.id).libraryRoot,next=>this.app.saveDocumentList(next));
-          return {...this.okResult(),message:'Copied “'+name+'” to '+target.name+'.'};
+          return {...this.okResult(),message:'Copied “'+name+'” to '+ws.projectDisplayName(target)+'.'};
         }catch(err){
           const error=err as NodeJS.ErrnoException;
           return this.failResult('COPY_FAILED',error.code?'Unable to copy attachments. Check the files and destination permissions.':error.message);
@@ -708,7 +725,7 @@ export class DesktopSessionController {
       if(!this.app.saveDocumentList({...project,documents,documentOrder:order,deletedDocuments:trash}))
         return this.failResult('STORAGE','Document unchanged. Check the project location and permissions.');
       if(close)ws.returnToProjectHome();
-      if(c.operation==='delete'&&this.tagClip?.source.id===id)this.tagClip=undefined;
+      if(c.operation==='delete'&&this.tagClip?.source.id===id&&this.tagClip.source.projectId===project.id)this.tagClip=undefined;
       return this.okResult();
     }catch{return this.failResult('STORAGE','Could not update documents. Check the project folder.')}
     finally{this.busy=false}
@@ -737,7 +754,7 @@ export class DesktopSessionController {
       try{
         const result=c.action==='deleteTags'?deleteTags(ctx.document,c.ids,c.headingOnly):reshapeText(ctx.document,c.ids,c.action);
         this.app.commitTagTransfer(result);
-        if(this.tagClip?.cut&&this.tagClip.source.id===ctx.document.id)this.tagClip=undefined;
+        if(this.tagClip?.cut&&this.tagClip.source.id===ctx.document.id&&this.tagClip.source.projectId===ctx.project.id)this.tagClip=undefined;
         return this.okResult();
       }catch(err){return this.failResult('INVALID_SELECTION',(err as Error).message)}
     }
@@ -839,23 +856,26 @@ export class DesktopSessionController {
         bin.archive(target.id);
         this.app.detachSavedProject(target);
       } else {
-        const name = (c.name ?? target.name).trim();
-        if (!name || name.length > 120 || projects.some(p=>p.id!==target.id && p.name.toLowerCase()===name.toLowerCase()))
+        const previousName = c.action === 'restore' ? target.name : ws.projectDisplayName(target);
+        const name = (c.name ?? previousName).trim();
+        if (!name || name.length > 120)
           return this.failResult('NAME','Choose a unique project name (1–120 characters).');
         if (c.action === 'restore') {
+          if(ws.projectNameTaken(name))throw new DuplicateProjectNameError();
           bin.restore(target);
           this.app.attachSavedProject(target);
           ws.switchProject(target.id);
           ws.returnToProjectHome();
         }
-        if (target.name !== name) {
+        if (previousName !== name) {
           this.app.renameProject(target,name);
           const result = await this.ensureSavedBeforeContextSwitch();
           if (!result.ok) return this.failResult(result.code,result.message);
         }
       }
       return this.okResult();
-    } catch {
+    } catch (err) {
+      if(err instanceof DuplicateProjectNameError)return this.failResult(err.code,err.message);
       return this.failResult('STORAGE','Operation incomplete. Check permissions and refresh the Recycle Bin.');
     } finally { this.busy = false; }
   }
@@ -1157,7 +1177,7 @@ export class DesktopSessionController {
       const saved=await this.ensureSavedBeforeContextSwitch();
       if(!saved.ok)return this.failResult(saved.code,saved.message);
       const known=new Set(this.app.workspace.getProjects().map(p=>p.id));
-      const id=name===undefined?await this.folders.mount(folder,undefined,reconnect):this.folders.create(name.trim(),folder);
+      const id=name===undefined?await this.folders.mount(folder,undefined,reconnect):this.folders.create(name,folder);
       const base=this.app.recovery?.baseline(id);
       if(base)void base.documents;
       if(base&&!known.has(id)&&this.chooseRecovery&&!this.app.storage.isReadOnly()&&!this.app.storageFor(id).isReadOnly()){
@@ -1167,6 +1187,7 @@ export class DesktopSessionController {
       this.app.workspace.returnToProjectHome();
       return this.okResult();
     }catch(err){
+      if(err instanceof DuplicateProjectNameError)return this.failResult(err.code,err.message);
       const error=err as NodeJS.ErrnoException;
       return this.failResult('PROJECT_FOLDER',error.code?'Cannot access the project folder. Check the location and permissions.':error.message);
     }finally{this.busy=false}
@@ -1184,20 +1205,32 @@ export class DesktopSessionController {
     return this.okResult();
   }
 
-  public async switchProject(projectId: ProjectId,homeOnly=false): Promise<DesktopCommandResult> {
+  public async switchProject(projectId: ProjectId,homeOnly=false,resume?:DocumentId): Promise<DesktopCommandResult> {
     const saved = await this.ensureSavedBeforeContextSwitch();
     if (!saved.ok) {
       return this.failResult(saved.code, saved.message);
     }
-    // Resolve the deferred project before moving away from the current document.
-    try{void this.app.workspace.getProjects().find(p=>p.id===projectId)?.documents}
+    // A project tab must have a valid destination before leaving the editor.
+    const target=this.app.workspace.getProjects().find(p=>p.id===projectId);
+    try{
+      const documents=target?.documents;
+      if(!homeOnly&&resume&&this.app.workspace.getActiveDocument()&&
+         (!documents?.[resume]||!target?.documentOrder.includes(resume))){
+        return this.failResult('STALE_TAB','The destination document is no longer available.');
+      }
+    }
     catch{return this.failResult('STORAGE','Project changed or is unavailable. Reopen the library.')}
     const res = this.app.workspace.switchProject(projectId);
     if (!res.ok) {
       return this.failResult(res.code, res.message);
     }
-    if (!homeOnly && res.project.documentOrder.length > 0) {
-      this.app.workspace.openDocument(res.project.documentOrder[0]!);
+    // Resolve the remembered tab in this project before returning a single view.
+    // An obsolete tab must never redirect to the first document.
+    if (!homeOnly) {
+      const doc=resume??res.project.documentOrder[0];
+      if(doc&&res.project.documentOrder.includes(doc)&&res.project.documents[doc]){
+        this.app.workspace.openDocument(doc);
+      }
     }
     return this.okResult();
   }
@@ -1688,9 +1721,10 @@ export class DesktopSessionController {
   // Ordinary typing cannot change the outline or sibling blocks. Keep the full
   // command path for errors, structural edits and clients with an older revision.
   public commitDraft(document:string,revision:number,section:string,id:BlockId,
-    field:'body'|'conclusion',value:string,group?:string){
+    field:'body'|'conclusion',value:string,group?:string,sourceProject?:string|null){
     const before=this.app.workspace.getActiveDocument();
-    if(!before||before.id!==document||!before.sections[section as SectionId]?.blockIds.includes(id))
+    if(!before||before.id!==document||(sourceProject!==undefined&&sourceProject!==before.projectId)||
+       !before.sections[section as SectionId]?.blockIds.includes(id))
       return this.failResult('STALE_DRAFT','Document changed. Draft not saved.');
     const failure=this.applyInlineText(id,field,value,group);
     if(failure)return failure;
@@ -1702,6 +1736,7 @@ export class DesktopSessionController {
     const at=frame?.locations.get(id);
     const block=frame&&at?frame.sections[at.section]!.blocks[at.index]!:this.projection.draft(doc,project,doc.blocks[id]!);
     return {ok:true as const,block,token:frame?.tokens[id],revision:doc.revision,updatedAt:doc.updatedAt,
+      canUndo:!this.app.storage.isReadOnly()&&this.app.canUndo(),
       historyCursor:this.app.historyCursor(),projectRevision:project.revision,projectUpdatedAt:project.updatedAt,statusBar:this.app.workspace.getStatusBar()};
   }
   public updateBlockInlineText(id:BlockId,field:'body'|'conclusion',value:string):DesktopCommandResult{
@@ -1883,13 +1918,18 @@ export class DesktopSessionController {
     return this.okResult();
   }
 
-  public redo(): DesktopCommandResult {
+  public redo(scope?:CommandScope): DesktopCommandResult {
+    const stale=this.checkScope(scope);
+    if(stale)return stale;
     if(this.app.storage.isReadOnly())return this.failResult('READ_ONLY','Open a writable document.');
     const result=this.app.redo();
     return result.ok?this.okResult():this.failResult(result.code,result.message);
   }
 
-  public undo(expected?:{documentId:string;revision:number}): DesktopCommandResult {
+  public undo(expected?:{documentId:string;revision:number},scope?:CommandScope): DesktopCommandResult {
+    const stale=this.checkScope(scope);
+    if(stale)return stale;
+    if(this.app.storage.isReadOnly())return this.failResult('READ_ONLY','Open a writable document.');
     if(expected){
       const doc=this.getActiveDocumentAndProject()?.document;
       if(!doc||doc.id!==expected.documentId||doc.revision!==expected.revision)
@@ -1907,7 +1947,9 @@ export class DesktopSessionController {
     return saved.ok?null:this.failResult(saved.code,saved.message);
   }
 
-  public saveProject(homeProject:string):DesktopCommandResult {
+  public saveProject(homeProject:string,scope?:CommandScope):DesktopCommandResult {
+    const stale=this.checkScope(scope);
+    if(stale)return stale;
     const project=this.app.workspace.getActiveProject();
     if(!project||project.id!==homeProject||this.app.workspace.getLayoutState().activeView!=='home')
       return {ok:false,code:'STALE_SAVE',message:'The active project or document changed.',state:this.getState()};
@@ -1916,7 +1958,9 @@ export class DesktopSessionController {
     return draft?this.resolveChanges(true,draft.ids):this.okResult();
   }
 
-  public async saveNow(): Promise<DesktopCommandResult> {
+  public async saveNow(scope?:CommandScope): Promise<DesktopCommandResult> {
+    const stale=this.checkScope(scope);
+    if(stale)return stale;
     this.app.endHistoryGroup();
     if(this.app.recovery){
       const id=this.app.workspace.getActiveDocument()?.id;

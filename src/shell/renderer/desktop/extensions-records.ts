@@ -140,16 +140,16 @@ export function recordForm(section:string,input:Input,index?:number,block?:ViewB
   if(editor){
     simulationTemplates(form,layoutKey,layouts,editor.collect);
     const prompt=document.createElement('dialog');prompt.className='extension-confirm';
-    prompt.innerHTML='<h2>Unsaved Changes</h2><p>Save your changes before closing?</p><div class="actions"></div>';
+    prompt.innerHTML='<h2>'+t('Unsaved Changes')+'</h2><p>'+t('Save your changes before closing?')+'</p><div class="actions"></div>';
     panel.append(prompt);
     const row=prompt.querySelector<HTMLElement>('.actions')!;
-    button(row,'Keep Editing',()=>prompt.close(),'outline');
-    button(row,'Discard',()=>{prompt.close();panel.close()},'outline');
+    const keep=button(row,t('Keep Editing'),()=>prompt.close(),'outline');
+    button(row,t('Discard'),()=>{prompt.close();panel.close()},'outline danger');
     button(row,t('Save'),()=>{prompt.close();void save()},'solid');
     function requestClose(){
       if(gate.busy||prompt.open)return;
       if(!editor!.hasChanges()){panel.close();return}
-      prompt.showModal();
+      prompt.showModal();keep.focus({preventScroll:true});
     }
     const handleCancel=(e:Event)=>{
       if(e.target!==panel)return;

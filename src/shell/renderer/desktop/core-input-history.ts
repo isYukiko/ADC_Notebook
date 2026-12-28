@@ -32,7 +32,7 @@ class CellSession {
   private readonly past:Step[]=[];
   private readonly future:Step[]=[];
   private bytes=0;
-  constructor(readonly field:DraftField){}
+  constructor(readonly field:DraftField,readonly canUndoBefore:boolean){}
   private size(step:Step){return 2*(step.before.value.length+step.after.value.length)}
   push(id:string,before:Sample,after:Sample){
     this.future.length=0;
@@ -49,6 +49,7 @@ class CellSession {
     while(this.past.length>1&&(this.past.length>200||this.bytes>4*1024*1024))
       this.bytes-=this.size(this.past.shift()!);
   }
+  get canUndo(){return this.past.length>0}
   get canRedo(){return this.future.length>0}
   replay(direction:EditorCommands.Direction){
     const undo=direction==='undo';
@@ -66,8 +67,8 @@ class CellSession {
 }
 
 let session:CellSession|undefined;
-export function cellSession(field:DraftField){
-  if(session?.field!==field)session=new CellSession(field);
+export function cellSession(field:DraftField,canUndoBefore:boolean){
+  if(session?.field!==field)session=new CellSession(field,canUndoBefore);
   return session;
 }
 export function leaveCell(field:DraftField){

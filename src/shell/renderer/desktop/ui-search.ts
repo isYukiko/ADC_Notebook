@@ -4,8 +4,9 @@ import {folded, tagFilter} from './core-view-state.js';
 import {anchorJump, cancelJump, reveal} from './interaction-navigation.js';
 import {type EditorPoint, editorPoint} from './interaction-point.js';
 import {restorePoint} from './interaction-restore.js';
+import {mountPendingInline} from './render-math.js';
 import {layoutPages, spread, viewZoom} from './render-zoom.js';
-import {api, el, homeView, isBrowseMode, pick, sessionState, t} from './runtime.js';
+import {api, el, homeView, isBrowseMode, pick, sessionState, t, windowedView} from './runtime.js';
 import {button, closePanel, panel, panelActions, showPanel} from './ui-dialogs.js';
 import {applyFold, expandPath} from './ui-folding.js';
 import {clearFormat} from './ui-format-selection.js';
@@ -99,7 +100,7 @@ function showMatch(scroll:boolean){
     pre.scrollTop=area.scrollTop;pre.scrollLeft=area.scrollLeft;
   }
   const pane=el('pane-center'),box=pane.getBoundingClientRect();
-  if(sessionState.currentState?.windowed&&!spread&&!pre){
+  if(windowedView()&&!spread&&!pre){
     anchorJump(()=>match.range.startContainer.isConnected,()=>{
       const offset=match.range.getBoundingClientRect().top-box.top-box.height/2;
       if(Math.abs(offset)>1)pane.scrollTop+=offset;
@@ -131,6 +132,7 @@ export function scan(scroll=true){
   CSS.highlights.set('adc-match',highlights);
   const needle=query.value;
   if(!needle){restoreSearchLayout();showMatch(false);return}
+  mountPendingInline(el('doc-view'));
   const pattern=new RegExp(needle.replace(/[.*+?^$()|[\]\\]/g,'\\$&'),'gi');
   const fields=document.querySelectorAll<HTMLElement>('#pane-center .adcn-title-preview,#pane-center .adcn-rich-preview,#pane-center .source pre,#pane-center .adcn-table th,#pane-center .adcn-table td');
   for(const field of fields){

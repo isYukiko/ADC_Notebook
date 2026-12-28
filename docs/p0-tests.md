@@ -32,3 +32,18 @@ Run `npm run test:viewport` separately to test scrolling without the full intera
 The probe samples the visible anchor's bounding rectangle in CSS pixels on animation frames before, during and after each operation. It also records document and table scroll offsets. Every action starts after intentional navigation or zoom. Horizontal or vertical displacement of at least 2 CSS pixels, a missing anchor or insufficient samples fails the check, even if the final displacement is zero. Scroll changes are diagnostic because layout compensation can keep the visible content stationary.
 
 Calibration requires a stable baseline and two detected one-frame movements (vertical scroll and horizontal content shift). The scenarios cover single and spread layouts, clipped cells, offscreen range selection in both directions, a locked table with a merged column, insert/undo after wheel movement, document tags and image properties. Inspect the failure trace for the action, peak time, displacement and final offsets. The observation window is bounded and cannot guarantee detection of later asynchronous changes or movements between sampled frames.
+
+### Boundary and interaction tests
+
+Run `node tests/shell/p0.cjs --boundaries` after building, or append the path to the portable executable. This subset uses an isolated library, generated PNGs and synthetic documents. It does not need the system clipboard. It also runs as part of `--viewport`. To repeat a single group, set `ADC_BOUNDARY` to `calibration`, `heading`, `switch`, `fold`, `grid` or `zoom` before using `--boundaries`. Unset the variable for a complete boundary run.
+
+| Group | Scenario and failure criteria |
+| --- | --- |
+| calibration | A stationary anchor and a one-frame 1 px shift pass. A 2 px horizontal shift and a 15 px vertical scroll must be detected even after they reverse. |
+| heading | Start with 79, 80 or 81 blocks. Cross the threshold in both directions with heading Enter, Alt+Enter, Delete, undo and redo. Verify focus, content, counts and viewport position. |
+| switch | Check every displayed tab against its own saved location from its first frame. Exercise rapid return, editing and history, a tall paragraph and two real images released in reverse order after the initial restore period. |
+| fold | Insert and remove content around nested folds, insert into a closed branch and confirm deletion of the entire collapsed subtree. Follow a surviving anchor through undo and redo. |
+| grid | Use a locked wide grid with a vertically merged first column. Insert and delete next to a zero, replay history, scroll across screens and insert again. Verify the actual cell, focus, span, values and dimensions. |
+| zoom | Derive the single/spread boundary from the pane width. Compare the expected scaled anchor with every preview and committed frame. Changing columns is allowed. Subsequent drift or losing the reading position fails. |
+
+The `checked` counter includes attempted probes. The `failures` counter counts failed scenarios, which can contain multiple failing transitions. A failed check returns a nonzero exit code. See the [packaged build findings](viewport-boundary-report.md) for the known reproductions.

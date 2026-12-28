@@ -23,6 +23,7 @@ import {initializeLanguageKeywords} from './desktop/tags-language.js';
 import {closeQuickTags} from './desktop/tags-text.js';
 import {bindUiDialogEvents} from './desktop/ui-dialog-events.js';
 import {bindUiDialogs} from './desktop/ui-dialogs.js';
+import {bindTagMenus} from './desktop/ui-context-menu.js';
 import {bindUiExport} from './desktop/ui-export.js';
 import {bindUiFiles} from './desktop/ui-files.js';
 import {bindUiFormatting} from './desktop/ui-formatting.js';
@@ -73,6 +74,7 @@ if('adcNotebook' in window){
   bindInteractionBrowse();
   exposeDesktopHooks();
   bindCanvasSelection();
+  bindTagMenus();
   bindDocumentCommands();
   bindUiFiles();
   bindRenderLayout();

@@ -2,7 +2,7 @@ import type {ViewBlock} from './contracts.js';
 import {insertFromPanel, runAction} from './core-commands.js';
 import {editorFocus} from './interaction-focus.js';
 import {jumpTo} from './interaction-navigation.js';
-import {autoWrap, equationHtml, mountMath} from './render-math.js';
+import {watchDisplay, equationHtml, mountMath} from './render-math.js';
 import {api, el, isBrowseMode, pick, sessionState, t} from './runtime.js';
 import {MATH_PRESET_GROUPS, type MathPreset, normalizeFieldValue, numberControl} from './tags-math-input.js';
 import {button, panel, panelActions, showPanel, tip} from './ui-dialogs.js';
@@ -32,6 +32,7 @@ export function equationPicker(field:HTMLTextAreaElement){
       void runAction(()=>api.updateBlockInlineText(id,block.classList.contains('conclusion')?'conclusion':'body',next));
     },'eq-choice');
     row.title=b.tex??'';
+    watchDisplay(row.querySelector<HTMLElement>('div')!,row.title);
   }
   el('eq-list').querySelector('button')?.focus();
 }
@@ -59,16 +60,28 @@ function normalizeFormulaField(event:Event){
 let activeMathPresetTab='ops-matrix-braces';
 
 export function editEquation(section:string,block:ViewBlock){
-  formula(section,null,undefined,{id:block.id,tex:block.tex??'',numbered:block.tags.numberEquation});
+  formula(section,null,{existing:{id:block.id,tex:block.tex??'',numbered:block.tags.numberEquation}});
 }
 
-export function formula(section:string,host:HTMLInputElement|HTMLTextAreaElement|null,index?:number,existing?:{id:string;tex:string;numbered?:boolean},onDisplay?:(tex:string,numbered:boolean)=>void){
+type EquationOptions={
+  index?:number;
+  placement?:'inline'|'display';
+  existing?:{id:string;tex:string;numbered?:boolean};
+  onDisplay?:(tex:string,numbered:boolean)=>void;
+};
+
+export function formula(section:string,host:HTMLInputElement|HTMLTextAreaElement|null,
+    {index,placement,existing,onDisplay}:EquationOptions={}){
   if(isBrowseMode())return;
   const target=host?.isConnected&&host.closest('section')?.dataset.section===section?host:null;
+  if(!target&&placement==='inline')return;
   const start=target?.selectionStart??0,end=target?.selectionEnd??start;
-  showPanel(existing?'Edit equation':'Insert equation','<div class="math-presets" id="math-presets"></div><label>'+t('Markdown Math')+'</label><textarea id="tex" rows="3" placeholder="'+pick('Example: A_0 or \\frac{V_{ref}}{2}','例如：A_0 或 \\frac{V_{ref}}{2}')+'"></textarea><div id="math-view"></div>',true);
+  showPanel(existing?'Edit Equation':'Insert Equation','<div class="math-presets" id="math-presets"></div><label>'+t('Markdown Math')+'</label><textarea id="tex" rows="3" placeholder="'+pick('Example: A_0 or \\frac{V_{ref}}{2}','例如：A_0 或 \\frac{V_{ref}}{2}')+'"></textarea><div id="math-view"></div>',true);
   const insert=target instanceof HTMLTextAreaElement?paragraphInsert.get(target):undefined;
-  let display=!target||!!insert&&index!==undefined;
+  // The selection becomes the equation source. Only surrounding text needs inline placement.
+  const standalone=!!insert&&!!target&&!target.value.slice(0,start).trim()&&!target.value.slice(end).trim();
+  // A block index locates the insertion. Only an explicit command or a drop overrides the text default.
+  let display=!target||!!insert&&(placement?placement==='display':standalone);
   let insertedBlock=false;
   if(!target||insert){
     el('math-view').insertAdjacentHTML('afterend',
@@ -95,8 +108,8 @@ export function formula(section:string,host:HTMLInputElement|HTMLTextAreaElement
     if(display&&onDisplay){onDisplay(tex,numbered);return}
     if(display&&target&&insert){
       if(!target.isConnected)return;
-      const from=start>0&&target.value[start-1]==='\n'?start-1:start;
-      const to=target.value[end]==='\n'?end+1:end;
+      const from=standalone?0:start>0&&target.value[start-1]==='\n'?start-1:start;
+      const to=standalone?target.value.length:target.value[end]==='\n'?end+1:end;
       insert({kind:'math',tex,numbered},from,to);
     }else if(target){
       target.focus();target.setSelectionRange(start,end);
@@ -113,10 +126,12 @@ export function formula(section:string,host:HTMLInputElement|HTMLTextAreaElement
   const preview=()=>{
     const tex=source();
     apply.disabled=true;
+    watchDisplay(el('math-view'),'');
     if(!tex){el('math-view').textContent='';return}
     const renderOpts={displayMode:display||!!insert,trust:false,throwOnError:true,maxExpand:500,maxSize:25};
     try{
-      MathWrap.layout(tex,display&&autoWrap,t=>katexApi.render(MathPunctuation.forRender(t),el('math-view'),renderOpts));
+      katexApi.render(MathPunctuation.forRender(tex),el('math-view'),renderOpts);
+      if(display)watchDisplay(el('math-view'),tex);
       apply.disabled=false;
     }catch{el('math-view').textContent=t('Check the formula syntax.')}
   };

@@ -1,10 +1,10 @@
 import {selectCard, syncTagSelection, tagId, tagNodes} from './interaction-selection.js';
 import {spread} from './render-zoom.js';
-import {docView, el, interaction, sessionState} from './runtime.js';
+import {docView, el, interaction, sessionState, windowedView} from './runtime.js';
 import {expandPath} from './ui-folding.js';
 
 export function jumpTo(target:HTMLElement,block:'start'|'center'){
-  ViewportController.navigate(target,block,!!docView?.classList.contains('large-doc')&&!spread);
+  ViewportController.navigate(target,block,windowedView()&&!spread);
 }
 
 export function jumpToSection(id:string){
@@ -46,7 +46,7 @@ export function jumpDocument(end:boolean){
   const pane=el('pane-center');
   pendingJump?.abort();
   pane.scrollTop=end?pane.scrollHeight:0;
-  if(!end||!sessionState.currentState?.windowed)return;
+  if(!end||!sessionState.currentState||!windowedView())return;
   // Offscreen rows have estimated heights until Chromium lays out the new viewport.
   const gesture=pendingJump=new AbortController(),doc=sessionState.currentState.activeDocumentId;
   const stop=()=>gesture.abort();

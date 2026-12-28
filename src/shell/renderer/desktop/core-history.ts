@@ -1,17 +1,17 @@
 import {runAction, updateWorkspace} from './core-commands.js';
 import {draftsReady} from './core-draft-queue.js';
-import {cellHistory, enqueueDocument, historyKey, viewHistory} from './core-history-log.js';
+import {cellHistory, enqueueDocument, enqueueHomeSave, historyKey, navigationPending, viewHistory} from './core-history-log.js';
 import {activeCellHistory, breakInput, draftReplay} from './core-input-history.js';
 import {editorPoint} from './interaction-point.js';
 import {prepareHistoryView} from './interaction-restore.js';
 import {api, el, isBrowseMode, pendingDraftFlushes, sessionState} from './runtime.js';
 import {tip} from './ui-dialogs.js';
-import {redoButton, updateRedo} from './ui-history-controls.js';
+import {redoButton, undoButton, updateHistoryButtons} from './ui-history-controls.js';
 
 function replay(direction:EditorCommands.Direction){
-  if(isBrowseMode())return;
+  if(navigationPending()||isBrowseMode())return;
   breakInput();
-  if(activeCellHistory()?.replay(direction)){updateRedo();return}
+  if(activeCellHistory()?.replay(direction)){updateHistoryButtons();return}
   void replayDocument(direction);
 }
 
@@ -26,15 +26,12 @@ export function bindCoreHistory(){
     event.preventDefault();
     replay(event.inputType==='historyUndo'?'undo':'redo');
   },true);
-  // Keep a live cell session focused while its local undo/redo runs.
-  redoButton.onmousedown=e=>e.preventDefault();
-  redoButton.onclick=redo;
   for(const event of ['input','focusin','focusout'])
-    document.addEventListener(event,()=>queueMicrotask(updateRedo));
+    document.addEventListener(event,()=>queueMicrotask(updateHistoryButtons));
 }
 
 export function replayNativeDraft(key:string,direction:EditorCommands.Direction){
-  if(isBrowseMode())return;
+  if(navigationPending()||isBrowseMode())return;
   breakInput();
   void replayDocument(direction,key);
 }
@@ -56,6 +53,8 @@ function replayDocument(direction:EditorCommands.Direction,nativeKey?:string){
 }
 
 export async function applyHistory(direction:EditorCommands.Direction,expected?:{documentId:string;revision:number},nativeKey?:string){
+  const scope=sessionState.currentState?.commandScope;
+  if(!scope)return;
   const field=document.activeElement;
   const key=field instanceof HTMLElement?field.dataset.draftKey:undefined;
   if(!expected&&key&&(!nativeKey||key===nativeKey)){
@@ -69,13 +68,13 @@ export async function applyHistory(direction:EditorCommands.Direction,expected?:
     if(local&&document.activeElement===field){
       local();
       await pendingDraftFlushes.get(key)?.();
-      updateRedo();
+      updateHistoryButtons();
       return;
     }
   }
   await runAction(async()=>{
     const point=editorPoint();
-    const result=direction==='undo'?await api.undo(expected):await api.redo();
+    const result=direction==='undo'?await api.undo(expected,scope):await api.redo(scope);
     const cursor=result.state.historyCursor;
     const tx=direction==='undo'?cursor?.redo:cursor?.undo;
     const matched=tx&&sessionState.currentState?.historyCursor?.[direction]===tx;
@@ -104,25 +103,28 @@ export function canSaveDocument(){
 }
 
 export function saveDocument(){
+  if(navigationPending())return;
   breakInput();
   const state=sessionState.currentState;
-  if(state?.layout.activeView==='home'){
+  if(!state)return;
+  const scope=state.commandScope;
+  if(state.layout.activeView==='home'){
     const project=state.activeProjectId;
-    if(project&&!state.readOnly)void updateWorkspace(()=>api.saveNow(project))
+    if(project&&!state.readOnly)void enqueueHomeSave(()=>updateWorkspace(()=>api.saveNow(project,scope)))
       .catch(()=>tip('Save failed. Press Ctrl+S to retry.'));
     return;
   }
-  if(canSaveDocument())void enqueueDocument(()=>updateWorkspace(()=>api.saveNow()))
+  if(canSaveDocument())void enqueueDocument(()=>updateWorkspace(()=>api.saveNow(undefined,scope)))
     .catch(()=>tip('Could not save the document. Please try again.'));
 }
-
-const undoDocumentButton=el('btn-undo');
 
 const saveButton=el('btn-save');
 
 export function bindHistoryButtons(){
-  undoDocumentButton.onmousedown=e=>e.preventDefault();
-  undoDocumentButton.onclick=undoDocument;
+  // Keep a live cell session focused while its local undo/redo runs.
+  undoButton.onmousedown=redoButton.onmousedown=e=>e.preventDefault();
+  undoButton.onclick=undoDocument;
+  redoButton.onclick=redo;
   saveButton.onmousedown=e=>{if(e.button===0)e.preventDefault()};
   saveButton.onclick=()=>{saveButton.blur();saveDocument()};
 }

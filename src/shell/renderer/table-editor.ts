@@ -23,7 +23,16 @@ namespace TableEditing {
   type Cell=HTMLTableCellElement;
   type Data=import('../../tables/engineering').GridResult;
   type Spans=Record<string,import('../../contracts').CellSpan>;
-  let lastCopy:{text:string;origin?:[number,number];token?:string;spans?:Spans}|undefined;
+  type CellCopy={text:string;tsv?:string;origin?:[number,number];token?:string;spans?:Spans};
+  let lastCopy:CellCopy|undefined;
+  function copiedCells(text:string,html:string){
+    if(!lastCopy||lastCopy.token&&!html.includes('adc-'+lastCopy.token))return;
+    if(lastCopy.text===text||lastCopy.text===text.replace(/\r\n/g,'\n'))return lastCopy;
+  }
+  const needsQuotes=(value:string)=>/[\t\n"\r]/.test(value);
+  const tsvCell=(value:string)=>needsQuotes(value)?'"'+value.replace(/"/g,'""')+'"':value;
+  const htmlCell=(value:string)=>value.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\r?\n/g,'<br style="mso-data-placement:same-cell">');
+
   // Quote even empty cells so a single blank cell survives the TSV parser.
   export function markdownGrid(text:string){
     if(text.includes('\t'))return;
@@ -40,6 +49,8 @@ namespace TableEditing {
   // Excel's CF_HTML fragment can start at <col> or <tr>, inside the table.
   export function clipboardTable(text:string,html:string){
     if(!/<(?:table|tr)\b/i.test(html))return;
+    const source=copiedCells(text,html);
+    if(source?.tsv)return {tsv:source.tsv,spans:source.spans};
     const template=document.createElement('template');
     template.innerHTML=/<table\b/i.test(html)?html:'<table>'+html+'</table>';
     const table=template.content.querySelector('table');
@@ -61,7 +72,7 @@ namespace TableEditing {
         }
         if(fallback){
           const value=(cell.textContent??'').trim();
-          line[c]=/[\t\n"\r]/.test(value)?'"'+value.replace(/"/g,'""')+'"':value;
+          line[c]=tsvCell(value);
         }
         c+=cols;
       }
@@ -84,11 +95,9 @@ namespace TableEditing {
     show:(title:string,html:string)=>void;
     spans?:Readonly<Spans>;
     styles?:Readonly<Record<string,Style>>;
-    fit?:(()=>void)|undefined;
     paints:Record<'color'|'background',string>;
     palette:(tool:HTMLElement,kind:'color'|'background',apply:(value:string)=>void)=>void;
     place:(menu:HTMLElement,x:number,y:number)=>void;
-    history:(menu:HTMLElement)=>void;
     commit:(keys:string[],change:Action)=>Promise<void>;
     enqueue:(task:()=>Promise<void>)=>Promise<void>;
     popup:(x:number,y:number,items:[string,()=>void][],menu?:HTMLElement)=>void;
@@ -100,6 +109,7 @@ namespace TableEditing {
   const col=(cell:Cell)=>Number(cell.dataset.col);
   const merged=(cell:Cell)=>cell.rowSpan>1||cell.colSpan>1;
   let active:Grid|undefined;
+  let gutterSelection:CellSelection|undefined;
   const grids=new WeakMap<HTMLTableElement,Grid>();
 
   // The selection swatch is independent of the remembered palette shortcut.
@@ -110,6 +120,7 @@ namespace TableEditing {
     button.style.setProperty('--paint',mixed?'transparent':value??(ink?'var(--fg)':'transparent'));
   }
   export function clear(){
+    gutterSelection=undefined;
     const table=active?.table;
     if(table)document.dispatchEvent(new CustomEvent('adc-cell-clear',{detail:table}));
     GridTools.stats();active?.reset();active=undefined;bar.hidden=true;bar.replaceChildren();
@@ -141,6 +152,9 @@ namespace TableEditing {
   export function editLast(table:HTMLTableElement){
     grids.get(table)?.editLast();
   }
+  export function transpose(table:HTMLTableElement){
+    grids.get(table)?.transpose();
+  }
   export interface CellSelection {id:string;keys:string[];anchor?:string;focus?:string}
   export function restore(table:HTMLTableElement,keys:string[],point?:CellSelection){
     grids.get(table)?.restore(keys,point);
@@ -148,11 +162,19 @@ namespace TableEditing {
   const cellStatus='#cell-stats,#table-dimensions';
   const selectionControls=cellStatus+',#cell-bar,#paint-options,#adcn-context-menu';
   document.addEventListener('pointerdown',e=>{
-    if(!active)return;
     const target=e.target as Element;
+    if(gutterSelection&&!target.closest('#adcn-context-menu'))gutterSelection=undefined;
+    if(!active)return;
+    // Keep only the current menu's addresses. Selecting the Tag clears the grid.
+    if(e.button===2&&!active.isReadOnly()&&target.closest('.tag-gutter,.tag-bar')?.closest('[data-block]')?.contains(active.table)){
+      const point=active.selection();
+      clear();
+      gutterSelection=point;
+      return;
+    }
     // Tools uses the cell's owning table as its insertion anchor.
     if(e.button===0&&target.closest('#tools-tab,#toolbox-list [data-tag]'))return;
-    if(!active.table.contains(target)&&!target.closest(selectionControls+',.grid-axes,#btn-undo,#btn-redo'))clear();
+    if(!active.table.contains(target)&&!target.closest(selectionControls+',.grid-axes,#btn-undo,#btn-redo,#project-home,#project-tabs,.tab'))clear();
   },true);
   document.addEventListener('focusin',event=>{
     if(active&&!active.table.contains(event.target as Node)&&
@@ -177,6 +199,7 @@ namespace TableEditing {
     ['Ctrl+Shift+X','strike'],['Ctrl+Shift+C','color'],['Ctrl+Shift+H','fill'],
   ]);
   document.addEventListener('keydown',event=>{
+    if(event.key==='Escape'||event.key==='Tab')gutterSelection=undefined;
     if(!active||event.isComposing||document.querySelector('dialog[open],#adcn-context-menu:not([hidden])'))return;
 
     if(active.key(event)){event.stopImmediatePropagation();event.preventDefault();return}
@@ -233,8 +256,6 @@ namespace TableEditing {
         const cell=(e.target as Element).closest<Cell>('[data-address]');
         if(!cell)return;
         if(!this.selected.has(cell)){this.partialAxis=false;this.select([cell],cell)}
-        const field=e.target;
-        if(field instanceof HTMLTextAreaElement&&field===document.activeElement&&field.selectionStart!==field.selectionEnd)return;
         if(!cell.contains(document.activeElement))this.focus(cell);
         e.preventDefault();e.stopPropagation();
         this.menu(e.clientX,e.clientY,cell);
@@ -452,10 +473,28 @@ namespace TableEditing {
       this.select(cells,anchor);this.focus(anchor);
       if(e?.type==='contextmenu')this.menu(e.clientX,e.clientY,anchor);
     }
+    private lastCell(){
+      const last=recentCells.get(this.opts.memoryKey);
+      return (last&&this.cells.find(c=>address(c)===last))||this.cells[0];
+    }
+    transpose(){
+      if(this.isReadOnly()||!this.table.isConnected)return;
+      // Restore before commit so history captures the pre-transpose range.
+      const point=gutterSelection;
+      gutterSelection=undefined;
+      if(point&&point.id===this.table.closest<HTMLElement>('[data-block]')?.dataset.block)
+        this.restore(point.keys,point);
+      const keys=Array.from(this.selected,address);
+      if(!keys.length){
+        const cell=this.lastCell();
+        if(!cell)return;
+        keys.push(address(cell));
+      }
+      void this.opts.commit(keys,{op:'transpose'});
+    }
     editLast(){
       if(this.isReadOnly())return;
-      const last=recentCells.get(this.opts.memoryKey);
-      const cell=(last&&this.cells.find(c=>address(c)===last))||this.cells[0];
+      const cell=this.lastCell();
       if(!cell)return;
       this.select([cell],cell);
       this.edit(cell);
@@ -562,32 +601,46 @@ namespace TableEditing {
       for(const c of cells){y=Math.min(y,row(c));x=Math.min(x,col(c));b=Math.max(b,row(c)+c.rowSpan);r=Math.max(r,col(c)+c.colSpan)}
       if((b-y)*(r-x)>250000){this.opts.tip(UiI18n.t('Copy a smaller range.'));return}
       const lines=Array.from({length:b-y},()=>Array<string>(r-x).fill(''));
+      let special=false,formula=false;
       for(const cell of cells){
         const raw=cell.querySelector('textarea')!.value;
-        const s=values?this.opts.data.display[address(cell)]??raw:raw;
-        lines[row(cell)-y]![col(cell)-x]=/[\t\n"\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;
+        const value=values?this.opts.data.display[address(cell)]??raw:raw;
+        lines[row(cell)-y]![col(cell)-x]=value;
+        special||=needsQuotes(value);
+        formula||=raw.startsWith('=');
       }
-      let text=lines.map(r=>r.join('\t')).join('\n');
-      let html:string|undefined,token:string|undefined,spans:Spans|undefined;
-      if(!values&&cells.some(merged)){
-        // TSV has no spans. Supply an HTML table for spreadsheets and identify
-        // our own copy without trusting arbitrary HTML from the clipboard.
-        token=crypto.randomUUID();spans={};
-        const rows=lines.map(line=>line.map(()=>'<td></td>'));
-        for(const cell of cells){
-          const i=row(cell)-y,j=col(cell)-x;
-          const raw=cell.querySelector('textarea')!.value;
-          if(merged(cell)){
-            spans[i+':'+j]={rows:cell.rowSpan,cols:cell.colSpan,lengths:this.opts.spans?.[address(cell)]?.lengths};
-            for(let k=i;k<i+cell.rowSpan;k++)rows[k]!.fill('',j,j+cell.colSpan);
+      // Plain-text consumers need literal cell contents, including quotes and
+      // newlines. Keep escaped TSV private to the matching clipboard item.
+      const mergedRange=!values&&cells.some(merged);
+      const single=cells.length===1;
+      const text=single&&lines[0]![0]||lines.map(line=>line.join('\t')).join('\n');
+      const origin:[number,number]|undefined=!cut&&!values&&formula?[y,x]:undefined;
+      let html:string|undefined,source:CellCopy|undefined;
+      if(mergedRange||special||text.endsWith('\n')){
+        const token=crypto.randomUUID();
+        let tsv=single&&!mergedRange?tsvCell(text):lines.map(line=>line.map(tsvCell).join('\t')).join('\n');
+        if(tsv.endsWith('\n'))tsv+='""';
+        const spans:Spans|undefined=mergedRange?{}:undefined;
+        source={text,tsv,token,origin,spans};
+        if(single&&!mergedRange){
+          // A one-cell HTML table would turn a normal paste in Word or
+          // a Text Tag into a table.
+          html='<span id="adc-'+token+'" style="white-space:pre-wrap">'+htmlCell(text)+'</span>';
+        }else{
+          const rows=lines.map(line=>line.map(()=>'<td></td>'));
+          for(const cell of cells){
+            const i=row(cell)-y,j=col(cell)-x;
+            const h=values?1:cell.rowSpan,w=values?1:cell.colSpan;
+            if(spans&&merged(cell)){
+              spans[i+':'+j]={rows:h,cols:w,lengths:this.opts.spans?.[address(cell)]?.lengths};
+              for(let k=i;k<i+h;k++)rows[k]!.fill('',j,j+w);
+            }
+            rows[i]![j]='<td rowspan="'+h+'" colspan="'+w+'">'+htmlCell(lines[i]![j]!)+'</td>';
           }
-          const body=raw.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\r?\n/g,'<br>');
-          rows[i]![j]='<td rowspan="'+cell.rowSpan+'" colspan="'+cell.colSpan+'">'+body+'</td>';
+          html='<table id="adc-'+token+'">'+rows.map(line=>'<tr>'+line.join('')+'</tr>').join('')+'</table>';
         }
-        html='<table id="adc-'+token+'">'+rows.map(line=>'<tr>'+line.join('')+'</tr>').join('')+'</table>';
-        if(text.endsWith('\n'))text+='""';
-      }
-      return {text,html,token,spans,origin:cut||values||!cells.some(c=>c.querySelector('textarea')!.value.startsWith('='))?undefined:[y,x] as [number,number]};
+      }else if(origin)source={text,origin};
+      return {text,html,source};
     }
     copySelection(data:DataTransfer,cut=false){
       if(cut&&this.isReadOnly())return false;
@@ -596,17 +649,15 @@ namespace TableEditing {
       if(!clip?.text)return false;
       data.setData('text/plain',clip.text);
       if(clip.html)data.setData('text/html',clip.html);
-      lastCopy=clip.origin||clip.spans?{text:clip.text,origin:clip.origin,token:clip.token,spans:clip.spans}:undefined;
+      lastCopy=clip.source;
       if(cut)this.apply({op:'erase'});
       return true;
     }
     paste(text:string,html=''){
       if(!text||this.isReadOnly())return;
-      const normalize=(s:string)=>s.replace(/\r\n/g,'\n');
-      const source=lastCopy&&normalize(lastCopy.text)===normalize(text)&&
-        (!lastCopy.token||html.includes('adc-'+lastCopy.token))?lastCopy:undefined;
-      const table=source?.spans?undefined:clipboardTable(text,html);
-      this.apply({op:'paste',text:table?.tsv??text,origin:source?.origin,spans:source?.spans??table?.spans});
+      const source=copiedCells(text,html);
+      const table=source?.tsv?source:clipboardTable(text,html);
+      this.apply({op:'paste',text:table?.tsv??text,origin:source?.origin,spans:table?.spans});
     }
     private menu(x:number,y:number,cell:Cell,toolbar=false){
       type Items=[string,()=>void][];
@@ -627,7 +678,7 @@ namespace TableEditing {
             'text/html':new Blob([clip.html],{type:'text/html'})
           })]);
           else await navigator.clipboard.writeText(clip.text);
-          lastCopy=clip.origin||clip.spans?{text:clip.text,origin:clip.origin,token:clip.token,spans:clip.spans}:undefined;
+          lastCopy=clip.source;
           if(cut)commit({op:'erase'});
         }catch{this.opts.tip(t('Use the keyboard shortcut to copy cells.'))}
       };
@@ -670,17 +721,18 @@ namespace TableEditing {
         this.opts.place(menu,x,y);
         return;
       }
-      const eng=keys.every(k=>this.opts.styles?.[k]?.engineering);
+      const eng=this.markState('engineering');
       const engLabel=t('Engineering Notation');
       const moreLabel=t('More');
-      const actions:Items=[[engLabel,()=>commit({op:'style',style:{engineering:!eng}})],
+      const actions:Items=[[engLabel,()=>commit({op:'style',style:{engineering:eng!=='true'}})],
         [t('Conditional Formatting…'),()=>GridTools.rulePanel(this.opts.styles?.[address(cell)]?.rule,this.opts.show,rule=>commit({op:'rule',rule}))],
-        [t('Copy Values'),()=>transfer(false,true)],[t('Transpose Table'),()=>commit({op:'transpose'})]];
+        [t('Copy Values'),()=>transfer(false,true)]];
       const markEngineering=(container:HTMLElement)=>{
         const toggle=Array.from(container.querySelectorAll('button')).find(b=>b.textContent===engLabel);
         if(toggle){
+          toggle.classList.add('control-switch');
           toggle.setAttribute('role','menuitemcheckbox');
-          toggle.setAttribute('aria-checked',String(eng));
+          toggle.setAttribute('aria-checked',eng);
         }
       };
       if(toolbar){
@@ -704,21 +756,15 @@ namespace TableEditing {
       }],[t('Select All'),()=>{this.select(this.cells,this.cells[0]!);this.focus(this.cells[0]!)}]);
       const sides=['above','below','left','right'] as const;
       sub(t('Insert'),labels().map((label,i)=>[label,()=>insert(sides[i]!)]));
-      sub(t('Delete'),[[t('Clear Contents'),()=>commit({op:'erase'})],[t('Delete Rows'),()=>commit({op:'deleteRows'})],
-        [t('Delete Columns'),()=>commit({op:'deleteCols'})]]);
       if(this.canMerge())main.push([t('Merge Cells'),()=>commit({op:'merge'})]);
       if([...this.selected].some(merged))main.push([t('Split Cells'),()=>commit({op:'split'})]);
-      if(this.opts.fit)actions.push([t('AutoFit Contents'),this.opts.fit]);
-      sub(moreLabel,[...actions,
-        [t('Fill…'),()=>this.palette('fill')],
-        [t('Automatic Text Color'),()=>commit({op:'resetColor',key:'color'})]]);
+      sub(moreLabel,actions);
+      sub(t('Delete'),[[t('Clear Contents'),()=>commit({op:'erase'})],[t('Delete Rows'),()=>commit({op:'deleteRows'})],
+        [t('Delete Columns'),()=>commit({op:'deleteCols'})]]);
       this.opts.popup(x,y,main);
       const menu=document.getElementById('adcn-context-menu')!;
       const edit=document.createElement('div');edit.className='menu-row';
       edit.append(...Array.from(menu.children).slice(0,4));menu.prepend(edit);
-      const more=menu.lastElementChild!;
-      this.opts.history(menu);
-      menu.append(more);
       menu.querySelectorAll('button').forEach(btn=>{
         const items=branches.get(btn.textContent!);
         if(items)this.opts.branch(btn,child=>{
@@ -743,7 +789,7 @@ namespace TableEditing {
           }
           markEngineering(child);
         });
-        if(btn.textContent===moreLabel)btn.classList.add('menu-break');
+        if(btn.textContent===t('Delete'))btn.classList.add('menu-break');
       });
       this.opts.place(menu,x,y);
     }
@@ -770,7 +816,7 @@ namespace TableEditing {
         button.title+=' · Conditional formatting overrides manual fill';
       }
     }
-    private markState(key:'bold'|'italic'|'underline'|'strike'){
+    private markState(key:'bold'|'italic'|'underline'|'strike'|'engineering'){
       let value:boolean|undefined;
       for(const c of this.selected){
         const on=this.opts.styles?.[address(c)]?.[key]??false;
@@ -808,7 +854,7 @@ namespace TableEditing {
         return px===undefined?10:px*3/4;
       }));
       const value=points.size===1?String(points.values().next().value):'';
-      size.value=value;
+      GridTools.showFontSize(size,value);
       if(value&&size.selectedIndex<0){
         const legacy=new Option(value,value);legacy.hidden=true;size.add(legacy);size.value=value;
       }
@@ -857,9 +903,11 @@ namespace TableEditing {
         bar.append(b);
       }
       bar.append(extra);
-      const framed=[...this.selected].every(cell=>(this.opts.styles?.[address(cell)]?.borders??15)===15);
+      const framed=keys.every(key=>(this.opts.styles?.[key]?.borders??15)===15);
+      const partial=!framed&&keys.some(key=>(this.opts.styles?.[key]?.borders??15)!==0);
+      if(partial)icons.borders='M3 3h18v18H3z M7 12h10';
       const borders=tool('borders','',t('Borders'),()=>this.apply({op:'borders',mode:framed?'none':'all'}));
-      borders.setAttribute('aria-pressed',String(framed));
+      borders.setAttribute('aria-pressed',partial?'mixed':String(framed));
       const canMerge=this.canMerge();
       const splitOnly=this.selected.size===1&&merged(this.selected.values().next().value!);
       const merge=tool('merge',t('Merge'),t('Merge Cells'),()=>this.apply({op:'merge'}));

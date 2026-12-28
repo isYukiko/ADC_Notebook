@@ -34,6 +34,7 @@ export const sessionState:Pick<typeof editorStore,
   'setBrowseMode'|'setStatusNote'|'setZoom'|'setSaveStatus'|'repaint'>=editorStore;
 
 export const unlockedDocs = new Set<string>();
+export const tabKey=(project:string|null,doc:string)=>JSON.stringify([project,doc]);
 
 export const isBrowseMode = () => sessionState.browseMode && sessionState.currentState?.layout.activeView === 'document';
 
@@ -67,6 +68,9 @@ export const el = (id: string) => document.getElementById(id)!;
 
 // Preserve the editor nodes across zoom, selection and IME changes.
 export const pagePane=el('pane-center'),sheet=el('doc-view');
+
+// A mounted document can still contain deferred rows after an undo or deletion.
+export function windowedView(){return sheet.classList.contains('large-doc')}
 
 export function initializeLocale(){
   UiI18n.applyStatic();

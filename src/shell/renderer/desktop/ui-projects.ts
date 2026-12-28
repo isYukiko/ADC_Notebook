@@ -11,7 +11,7 @@ export function projectDialog(p:{id:string;name:string},action:'rename'|'archive
   const title=t({rename:'Rename project',archive:'Move to Recycle Bin',restore:'Restore project'}[action]);
   showPanel(title,(action==='archive'
     ?pick('<p>Move <b>'+esc(p.name)+'</b> and its documents to the app Recycle Bin?</p>','<p>将 <b>'+esc(p.name)+'</b> 及其文档移至应用回收站？</p>')
-    :'<label>'+t('Project name')+'<input maxlength="120" value="'+esc(p.name)+'"></label>'));
+    :'<label>'+t('Project Name')+'<input maxlength="120" value="'+esc(p.name)+'"></label>'));
   const input=details.querySelector('input');
   input?.select();
   const apply=button(panelActions(),title,()=>{

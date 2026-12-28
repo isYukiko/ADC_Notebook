@@ -50,7 +50,7 @@ export function imageControls(panel:HTMLElement,frame:HTMLElement,img:HTMLImageE
     label.append(input);dims.append(label);return input;
   }
   const width=number('width'),height=number('height');
-  const lock=document.createElement('input');lock.type='checkbox';
+  const lock=document.createElement('input');lock.type='checkbox';lock.role='switch';
   const label=document.createElement('label');label.className='sim-check';label.append(lock,' '+t('Lock Aspect Ratio'));box.append(label);
   lock.onchange=()=>{remember(checkpoint());item.size={...base(),lockAspect:lock.checked};set(base().widthPx,base().heightPx,'width')};
   button(box,t('Reset Size'),()=>{if(item.size){remember(checkpoint());delete item.size;repaint()}},'outline');
@@ -96,6 +96,6 @@ export async function loadImage(container: HTMLElement, doc: string, block?: str
   image.src = src;
 }
 
-export const mediaControls=new WeakMap<HTMLElement,{locked:()=>boolean;properties:(pane:HTMLElement)=>void;reset:()=>void;fit?:()=>void;cycleAlignment?:()=>void}>();
+export const mediaControls=new WeakMap<HTMLElement,{properties:(pane:HTMLElement)=>void;transpose?:()=>void;cycleAlignment?:()=>void}>();
 
 export const clampPx=(value:number,min=1)=>Math.max(min,Math.min(32768,Math.round(value)));

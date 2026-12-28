@@ -38,6 +38,13 @@ export type WorkspaceActionResult<T = Record<string, never>> =
   | ({ readonly ok: true } & T)
   | { readonly ok: false; readonly code: string; readonly message: string };
 
+export class DuplicateProjectNameError extends Error {
+  readonly code = 'DUPLICATE_PROJECT_NAME';
+  constructor() {
+    super('A project with this name already exists.');
+  }
+}
+
 const TAG_ACCENT_COLORS = ['#2563eb', '#0d9488', '#7c3aed', '#d97706', '#dc2626'] as const;
 
 function nowIso(): string {
@@ -52,6 +59,7 @@ function nowIso(): string {
 export class WorkspaceController {
   private projects = new Map<ProjectId, Project>();
   private projectOrder: ProjectId[] = [];
+  private displayNames?: Map<ProjectId, string>;
   private activeProjectId: ProjectId | null = null;
   private activeDocumentId: DocumentId | null = null;
   private docSessions = new Map<string, DocumentViewSession>();
@@ -80,6 +88,32 @@ export class WorkspaceController {
     return this.projectOrder
       .map((id) => this.projects.get(id))
       .filter((p): p is Project => Boolean(p));
+  }
+
+  // Independent folders and older libraries can contain identical names.
+  // Only label them in the workspace so saving a document never renames its project.
+  public projectDisplayName(project: Project): string {
+    if (!this.displayNames) {
+      const names = new Map<ProjectId, string>();
+      const taken = new Set<string>();
+      for (const p of this.getProjects()) {
+        const base = p.name.trim() || 'Untitled';
+        let name = base;
+        for (let i = 2; taken.has(name.toLowerCase()); i++) {
+          const suffix = ` (${i})`;
+          name = base.slice(0, 120 - suffix.length).trimEnd() + suffix;
+        }
+        taken.add(name.toLowerCase());
+        names.set(p.id, name);
+      }
+      this.displayNames = names;
+    }
+    return this.displayNames.get(project.id) ?? project.name;
+  }
+
+  public projectNameTaken(name: string, except?: ProjectId): boolean {
+    const key = name.trim().toLowerCase();
+    return this.getProjects().some(p => p.id !== except && this.projectDisplayName(p).toLowerCase() === key);
   }
 
   public getActiveProject(): Project | null {
@@ -111,11 +145,9 @@ export class WorkspaceController {
     if (!trimmed) {
       return { ok: false, code: 'EMPTY_NAME', message: 'Enter a project name.' };
     }
-    const duplicate = this.getProjects().some(
-      (p) => p.name.toLowerCase() === trimmed.toLowerCase(),
-    );
-    if (duplicate) {
-      return { ok: false, code: 'DUPLICATE_PROJECT_NAME', message: `Project "${trimmed}"  already exists.` };
+    if (this.projectNameTaken(trimmed)) {
+      const { code, message } = new DuplicateProjectNameError();
+      return { ok: false, code, message };
     }
 
     const ts = nowIso();
@@ -132,8 +164,7 @@ export class WorkspaceController {
       updatedAt: ts,
     };
 
-    this.projects.set(id, project);
-    this.projectOrder.push(id);
+    this.replaceProject(project);
     this.activeProjectId = id;
     this.activeDocumentId = null;
     this.layout = { ...this.layout, activeView: 'home' };
@@ -354,6 +385,7 @@ export class WorkspaceController {
 
   public removeProject(id: ProjectId): void {
     this.projects.delete(id);
+    this.displayNames = undefined;
     this.projectOrder = this.projectOrder.filter(item => item !== id);
     if (this.activeProjectId === id) {
       this.activeProjectId = this.projectOrder[0] ?? null;
@@ -367,6 +399,7 @@ export class WorkspaceController {
   }
 
   public replaceProject(project: Project): void {
+    if (this.projects.get(project.id)?.name !== project.name) this.displayNames = undefined;
     this.projects.set(project.id, project);
     if (!this.projectOrder.includes(project.id)) {
       this.projectOrder.push(project.id);
@@ -377,7 +410,7 @@ export class WorkspaceController {
     const proj = this.getActiveProject();
     const doc = this.getActiveDocument();
     return {
-      projectName: proj?.name ?? 'No project selected',
+      projectName: proj ? this.projectDisplayName(proj) : 'No project selected',
       documentName: doc?.name ?? null,
       revision: doc?.revision ?? proj?.revision ?? 0,
       saveStatus: this.saveStatus,

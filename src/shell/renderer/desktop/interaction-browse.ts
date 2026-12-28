@@ -16,11 +16,11 @@ import {
   isDocReadOnly,
   sessionState,
   t,
-  unlockedDocs
+  tabKey, unlockedDocs
 } from './runtime.js';
 import {hideContextMenu, tip} from './ui-dialogs.js';
 import {clearFormat} from './ui-format-selection.js';
-import {updateRedo} from './ui-history-controls.js';
+import {updateHistoryButtons} from './ui-history-controls.js';
 import {findPanel, projectScope} from './ui-search.js';
 import {updateChromeFromState} from './ui-status.js';
 
@@ -33,12 +33,11 @@ export function syncBrowseMode(mounted?:HTMLElement[]){
   const label=t(sessionState.browseMode?'Exit Browse Mode':'Browse Mode');
   browseButton.title=label;
   browseButton.setAttribute('aria-label',label);
-  (el('btn-undo') as HTMLButtonElement).disabled=locked;
   for(const id of ['btn-save','save-menu']){
     (el(id) as HTMLButtonElement).disabled=!canSaveDocument();
   }
   renderButton.disabled=locked||savingEquations.has(sessionState.currentState?.activeDocumentId??'');
-  updateRedo();
+  updateHistoryButtons();
   if(!findPanel.hidden)el('replace-row').hidden=projectScope||locked;
   for(const btn of el('toolbox-list').querySelectorAll<HTMLButtonElement>('button')){
     const tag=btn.dataset.tag;
@@ -81,8 +80,9 @@ export async function setBrowseMode(next:boolean,restore=true){
   browseButton.blur();
   sessionState.setBrowseMode(next);
   if(sessionState.currentState?.activeDocumentId){
-    if(next)unlockedDocs.delete(sessionState.currentState.activeDocumentId);
-    else unlockedDocs.add(sessionState.currentState.activeDocumentId);
+    const key=tabKey(sessionState.currentState.activeProjectId,sessionState.currentState.activeDocumentId);
+    if(next)unlockedDocs.delete(key);
+    else unlockedDocs.add(key);
   }
   syncBrowseMode();
   if(spread)schedulePages();

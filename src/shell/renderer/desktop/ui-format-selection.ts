@@ -39,7 +39,7 @@ function showFormatting(runs?:FormatRuns){
   const parts=runs?.filter(([a,b])=>a<end&&b>start)??[];
   const sizes=new Set(parts.map(([, ,marks])=>marks.find(m=>m.startsWith('font-size:'))));
   const size=sizes.values().next().value;
-  textSize.value=sizes.size>1?'':GridTools.fontName(size?parseFloat(size.slice(10)):normalTextSize,normalTextSize);
+  GridTools.showFontSize(textSize,sizes.size>1?'':GridTools.fontName(size?parseFloat(size.slice(10)):normalTextSize,normalTextSize));
   for(const btn of formatButtons){
     const kind=btn.dataset.format!;
     const paint=kind==='color'||kind==='background';

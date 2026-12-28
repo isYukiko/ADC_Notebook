@@ -91,7 +91,7 @@ export function addTag(id:string,section=interaction.section,host=interaction.ho
   // Resolve the first block only on commit, so cancelling a picker leaves no section.
   if(!sessionState.currentState?.sections.length&&sessionState.currentState?.activeDocumentId)section='intro-'+sessionState.currentState.activeDocumentId;
   if(!section){tip('Add a section first.');return}
-  if(id==='tag-math'){formula(section,host,index);return}
+  if(id==='tag-math'){formula(section,host,{index});return}
   if(id.startsWith('group-')){
     const group=stored<Group[]>('groups',[starter])[Number(id.slice(6))];
     if(group)void runAction(()=>api.ic({action:'group',section,index,items:group.items}),section);

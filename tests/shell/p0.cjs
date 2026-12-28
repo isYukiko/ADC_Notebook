@@ -7,13 +7,14 @@ const steps = Number(process.env.ADC_STEPS || 60);
 assert.ok(seeds.every(n=>Number.isInteger(n)&&n>0&&n<=0xffffffff));
 assert.ok(Number.isSafeInteger(steps)&&steps>0);
 const operations = process.argv.includes('--operations');
-const suite = operations||process.argv.includes('--viewport')?'viewport':process.env.ADC_SUITE || 'all';
-assert.ok(['all','matrix','random','burst','viewport'].includes(suite));
+const boundaries = process.argv.includes('--boundaries');
+const suite = operations||boundaries||process.argv.includes('--viewport')?'viewport':process.env.ADC_SUITE || 'all';
+assert.ok(['all','matrix','random','burst','viewport','check-controls','ui-consistency','cell-clipboard','text-window-focus','equation-width','equations','equation-selection','tag-menus'].includes(suite));
 
 (async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'adc-p0-'));
  const args=['--library',path.join(dir,'library'),'--user-data-dir='+path.join(dir,'profile')];
- const exe=process.argv.slice(2).find(arg=>arg!=='--viewport'&&arg!=='--operations');
+ const exe=process.argv.slice(2).find(arg=>!['--viewport','--operations','--boundaries'].includes(arg));
  const app=await _electron.launch({
    ...(exe?{executablePath:path.resolve(exe)}:{executablePath:require('electron')}),
    args:exe?args:[path.resolve('dist/src/shell/main.js'),...args],timeout:20000
@@ -44,6 +45,7 @@ assert.ok(['all','matrix','random','burst','viewport'].includes(suite));
      dialog.showMessageBox=(win,opts)=>opts?.title==='Unsaved Changes'?
        Promise.resolve({response:0,checkboxChecked:false}):show(win,opts);
    },storage);
+   await p.waitForFunction(()=>typeof document.getElementById('new-project')?.onclick==='function');
    await click('#new-project');await p.fill('#input-new-project','P0');
    await click('#choose-storage');await click('#btn-new-project');
    await p.locator('.project-path').first().waitFor();
@@ -71,6 +73,13 @@ assert.ok(['all','matrix','random','burst','viewport'].includes(suite));
        await p.reload();await tick(500);
      }
    }
+   if(suite==='all'||suite==='check-controls'){
+     await require('./check-controls.cjs')({p,click,tick,press,fixture,run,record:name=>{trace.push(name);checked++}});
+   }
+   if(suite==='all'||suite==='equation-width'){
+     const {measure,deviations}=require('./viewport.cjs');
+     await require('./equation-width.cjs')({p,click,tick,press,fixture,run,measure,deviations,record:name=>{trace.push(name);checked++}});
+   }
    if(operations){
      const png=path.join(dir,'fixture.png');
      const data=await p.evaluate(()=>{
@@ -86,7 +95,10 @@ assert.ok(['all','matrix','random','burst','viewport'].includes(suite));
      },png);
    }
    if(suite==='viewport')await require('./viewport.cjs')({
-     p,click,tick,press,fixture,run,operations,record:name=>{trace.push(name);checked++}
+     p,click,tick,press,fixture,run,operations,boundaries,record:name=>{trace.push(name);checked++}
+   });
+   if(suite==='all'||suite==='tag-menus')await require('./tag-menus.cjs')({
+     p,click,tick,press,fixture,run,record:name=>{trace.push(name);checked++}
    });
    if(suite==='all'||suite==='matrix'){
      const destructive=['Delete','Backspace','Control+z','Control+y','Control+Alt+k','Control+b',
@@ -370,6 +382,194 @@ assert.ok(['all','matrix','random','burst','viewport'].includes(suite));
          checked++;
        }
      });
+   }
+   if(['all','equations','equation-selection'].includes(suite))await run('display equation selection',async()=>{
+     await fixture('Display equation selection',false);
+     const selected=p.locator('#doc-view .adcn-block-item.math.picked');
+     async function checkEquation(tex){
+       await selected.waitFor();
+       await tick(180);
+       assert.equal(await mode(),'Selected');
+       assert.equal(await p.locator('#doc-view .picked').count(),1);
+       await press('Enter');
+       await p.locator('#tex:focus').waitFor();
+       assert.equal(await p.inputValue('#tex'),tex);
+       await press('Escape');await press('Escape');
+       checked++;
+     }
+     await fields.first().focus();await press('Control+a');
+     await p.keyboard.type('$$x=1$$');
+     await checkEquation('x=1');
+     await fields.first().evaluate(n=>{n.focus();n.setSelectionRange(2,2)});
+     await p.keyboard.insertText('$$y=2$$');
+     await checkEquation('y=2');
+     assert.deepEqual(await fields.evaluateAll(ns=>ns.map(n=>n.value)),['be','ta','gamma']);
+     await fields.last().focus();await press('Control+a');
+     await p.keyboard.insertText('$$$$');
+     await p.fill('#tex','z=3');await press('Enter');
+     await checkEquation('z=3');
+     await fields.first().evaluate(n=>{
+       n.focus();n.setSelectionRange(n.value.length,n.value.length);
+       const clipboardData=new DataTransfer();
+       clipboardData.setData('text/plain','$$w=4$$');
+       n.dispatchEvent(new ClipboardEvent('paste',{clipboardData,cancelable:true,bubbles:true}));
+     });
+     await checkEquation('w=4');
+     await fields.last().focus();await press('Control+a');
+     await p.keyboard.type('$a$');await tick();
+     assert.equal(await mode(),'Editing');
+     assert.equal(await p.locator('#doc-view .adcn-block-item.math').count(),4);
+     checked++;
+     const placement=p.locator('#math-placement [aria-pressed="true"]');
+     await fields.first().focus();await press('Control+a');await press('Backspace');
+     await press('Alt+=');
+     assert.equal(await placement.innerText(),'Display');
+     await p.fill('#tex','u=5');await press('Enter');
+     await selected.waitFor();
+     const centered=await selected.evaluate(n=>{
+       const box=n.querySelector('.equation-content').getBoundingClientRect();
+       const math=n.querySelector('.katex-display').getBoundingClientRect();
+       return Math.abs((math.left-box.left)-(box.right-math.right))<2;
+     });
+     assert.ok(centered,'Standalone equation should be centered');
+     await checkEquation('u=5');
+     assert.equal(await fields.count(),1);
+     await fields.first().evaluate(n=>{n.focus();n.setSelectionRange(0,0)});
+     await press('Alt+=');
+     assert.equal(await placement.innerText(),'Inline');
+     await press('Escape');await press('Escape');
+     checked++;
+     await fields.first().focus();await press('Control+a');
+     await p.keyboard.insertText('  \n　');
+     await press('Alt+=');
+     assert.equal(await placement.innerText(),'Display');
+     await p.fill('#tex','v=6');await press('Enter');
+     await checkEquation('v=6');
+     assert.equal(await fields.count(),0);
+   });
+   if(['all','equations','equation-selection'].includes(suite))await run('equation entry placement',async()=>{
+     await fixture('Equation entry placement',false);
+     const placement=p.locator('#math-placement [aria-pressed=true]');
+     const insert=async tex=>{await p.fill('#tex',tex);await press('Enter');await tick(180)};
+     const slashMath=async()=>{await press('/');await p.keyboard.type('math');await press('Enter')};
+     const menu=label=>p.locator('button:visible').filter({hasText:new RegExp('^'+label+'$')}).last();
+     await fields.first().focus();await press('Control+a');await press('Backspace');await press('Escape');
+     await p.locator('#doc-view .paragraph > .tag-gutter').first().click({button:'right'});
+     await menu('Insert Tag').hover();
+     await menu('Inline Equation…').click();
+     assert.equal(await placement.innerText(),'Inline');
+     await insert('a');
+     assert.equal(await fields.first().inputValue(),'$a$');
+     assert.equal(await mode(),'Editing');
+     checked++;
+
+     await fields.nth(1).focus();await press('Control+a');await p.keyboard.insertText('left right');
+     await fields.nth(1).evaluate(n=>n.setSelectionRange(5,5));
+     await slashMath();
+     assert.equal(await placement.innerText(),'Inline');
+     await insert('b');
+     assert.equal(await fields.nth(1).inputValue(),'left $b$right');
+     assert.equal(await fields.count(),3);
+     assert.equal(await mode(),'Editing');
+     checked++;
+
+     await fields.last().focus();await press('Control+a');await press('Backspace');
+     await slashMath();
+     assert.equal(await placement.innerText(),'Display');
+     await insert('c');
+     const selected=p.locator('#doc-view .adcn-block-item.math.picked');
+     await selected.waitFor();
+     assert.equal(await mode(),'Selected');
+     await press('Control+z');
+     assert.equal(await fields.count(),3);
+     assert.equal(await fields.last().inputValue(),'');
+     await press('Control+y');
+     await selected.waitFor();
+     assert.equal(await fields.count(),2);
+     checked++;
+   });
+   if(suite==='all'||suite==='equations')await run('large document equation window',async()=>{
+     const file=path.join(dir,'equations.md');
+     const count=110;
+     fs.writeFileSync(file,'# Response\n\n'+Array.from({length:count},(_,i)=>
+       'Sample '+i+' $x_{'+i+'}$\n\n$$\nA_{'+i+'}=V_{in}+V_{ref}+V_{bias}=B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U\n$$').join('\n\n'));
+     await app.evaluate(({dialog},file)=>{
+       const original=dialog.showOpenDialog;
+       dialog.showOpenDialog=async()=>{dialog.showOpenDialog=original;return {canceled:false,filePaths:[file]}};
+     },file);
+     const peak=await p.evaluate(async()=>{
+       const result=await window.adcNotebook.importMarkdown();
+       if(!result?.ok)throw Error('Markdown fixture failed');
+       // A settled DOM alone misses a full mount followed by immediate disposal.
+       const sheet=document.querySelector('#doc-view');
+       let peak=0;
+       const observer=new MutationObserver(()=>{
+         peak=Math.max(peak,sheet.querySelectorAll('.math .equation-content').length);
+       });
+       observer.observe(sheet,{subtree:true,childList:true});
+       try{
+         await window.__adcnRenderFromMain();
+         await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+         return peak;
+       }finally{observer.disconnect()}
+     });
+     const math=p.locator('#doc-view.large-doc .adcn-block-item.math');
+     assert.equal(await math.count(),count);
+     assert.ok(peak<count/2,'Mounted '+peak+' equations on open');
+     const first=math.first(),last=math.last();
+     const inline=p.locator('#doc-view .paragraph .adcn-rich-preview');
+     await inline.first().locator('.katex').waitFor({state:'attached'});
+     assert.equal(await inline.last().locator('.katex').count(),0);
+     await first.locator('.katex').waitFor({state:'attached'});
+     assert.equal(await last.locator('.equation-content').count(),0);
+     const wrap=async()=>{
+       await click('#settings');
+       await click('#adcn-context-menu [role=menuitemcheckbox]');
+     };
+     const wrapped=await first.locator('.mtable').count();
+     await wrap();
+     assert.notEqual(await first.locator('.mtable').count(),wrapped);
+     assert.equal(await last.locator('.equation-content').count(),0);
+     await last.evaluate(n=>n.scrollIntoView({block:'center'}));
+     await last.locator('.katex').waitFor({state:'attached'});
+     await inline.last().locator('.katex').waitFor({state:'attached'});
+     assert.notEqual(await last.locator('.mtable').count(),wrapped);
+     await wrap();
+     assert.equal(await last.locator('.mtable').count(),wrapped);
+     await first.locator('.equation-content').waitFor({state:'detached'});
+     await first.evaluate(n=>n.scrollIntoView({block:'center'}));
+     await first.locator('.katex').waitFor({state:'attached'});
+     assert.equal(await first.locator('.mtable').count(),wrapped);
+     assert.ok(await inline.locator('.katex').count()<count/2);
+     await press('Control+f');
+     await p.fill('#find-q','Sample 55');
+     await inline.nth(55).locator('.katex').waitFor({state:'attached'});
+     assert.equal(await p.evaluate(()=>CSS.highlights.get('adc-match')?.size),1);
+     await click('#find-close');
+     // Tab history may keep IDs and geometry, never the old editor tree.
+     await p.evaluate(()=>{
+       window.oldRows=Array.from(document.querySelectorAll('#doc-view .adcn-block-item'),n=>new WeakRef(n));
+     });
+     await fixture('Tab memory probe',false);
+     const cdp=await p.context().newCDPSession(p);
+     try{
+       await cdp.send('HeapProfiler.collectGarbage');
+       assert.equal(await p.evaluate(()=>window.oldRows.filter(r=>r.deref()).length),0);
+     }finally{
+       await cdp.detach();
+       await p.evaluate(()=>delete window.oldRows);
+     }
+     checked++;
+   });
+   if(suite==='all'||suite==='cell-clipboard'){
+     await require('./cell-clipboard.cjs')({p,click,tick,press,fixture,run,app,record:name=>{trace.push(name);checked++}});
+   }
+   if(suite==='all'||suite==='text-window-focus'){
+     await require('./text-window-focus.cjs')({p,click,tick,press,fixture,run,app,record:name=>{trace.push(name);checked++}});
+   }
+   if(suite==='all'||suite==='ui-consistency'){
+     const ctx={p,click,tick,press,fixture,run,app,dir,record:name=>{trace.push(name);checked++}};
+     for(const test of ['ui-retry','ui-undo','ui-extension-keys','ui-controls'])await require('./'+test+'.cjs')(ctx);
    }
    console.log(JSON.stringify({checked,failures:failures.length,errors}));
    if(errors.length||failures.length||!checked)process.exitCode=1;

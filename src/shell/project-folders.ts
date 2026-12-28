@@ -4,7 +4,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import type {AdcNotebookApp} from '../app';
 import type {Block,Document,DocumentId,Project,ProjectId} from '../contracts';
 import {LocalLibraryStorage,LIBRARY_SCHEMA_VERSION} from '../storage';
-import {WorkspaceController} from '../workspace';
+import {DuplicateProjectNameError,WorkspaceController} from '../workspace';
 import {ProjectBin} from './project-bin';
 
 type Location={id:ProjectId;folder:string};
@@ -29,10 +29,11 @@ function independentCopy(source:Project,taken:Set<string>):Project{
       sections:Object.fromEntries(Object.values(doc.sections).map(sec=>[sec.id,{...sec,documentId}])),
       blocks:Object.fromEntries(Object.values(doc.blocks).map(b=>[b.id,remap(b)]))};
   }
-  let name=source.name;
+  const base=source.name.trim();
+  let name=base;
   for(let i=1;taken.has(name.toLowerCase());i++){
     const suffix=i===1?' - Copy':' - Copy '+i;
-    name=source.name.slice(0,120-suffix.length)+suffix;
+    name=base.slice(0,120-suffix.length).trimEnd()+suffix;
   }
   return {...source,id,name,documentOrder:source.documentOrder.map(key=>ids.get(key)!),
     documents:Object.fromEntries(Object.values(source.documents).map(doc=>[ids.get(doc.id)!,copy(doc)])),
@@ -138,7 +139,7 @@ export class ProjectFolders{
       if(duplicate){
         // Only a user-selected second directory may be forked. A startup
         // restore or reconnect must never rewrite project identity.
-        const copy=independentCopy(loaded.value,new Set(projects.map(p=>p.name.toLowerCase())));
+        const copy=independentCopy(loaded.value,new Set(projects.map(p=>this.app.workspace.projectDisplayName(p).toLowerCase())));
         const dir=path.join(folder,'projects'),original=path.join(dir,id+'.json');
         const backup=original+'.'+randomUUID()+'.bak';
         const saved=store.commitSync(copy,copy.revision);
@@ -160,10 +161,10 @@ export class ProjectFolders{
   }
   create(name:string,parent:string){
     this.writable();
+    name=name.trim();
     if(!name||name.length>120||/[<>:"/\\|?*\x00-\x1F]|[. ]$/.test(name)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(name))
       throw Error('Use a valid Windows folder name (1–120 characters).');
-    if(this.app.workspace.getProjects().some(p=>p.name.toLowerCase()===name.toLowerCase()))
-      throw Error('A project with this name already exists.');
+    if(this.app.workspace.projectNameTaken(name))throw new DuplicateProjectNameError();
     if(!path.isAbsolute(parent))throw Error('Select a storage folder first.');
     const folder=path.join(fs.realpathSync.native(parent),name);
     if(this.locations.some(l=>{

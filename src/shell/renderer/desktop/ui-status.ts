@@ -19,7 +19,7 @@ import {
 import {loadImage} from './tags-image-controls.js';
 import {button, showPanel, tip} from './ui-dialogs.js';
 import {expandPath} from './ui-folding.js';
-import {updateRedo} from './ui-history-controls.js';
+import {updateHistoryButtons} from './ui-history-controls.js';
 import {esc} from './ui-icons.js';
 
 export async function showFolder(id:string){
@@ -109,7 +109,7 @@ function updateError(state:DesktopViewStateLike,failedField?:HTMLElement){
     errorBanner.textContent=pick('Storage unavailable: '+missing.name+'. ','存储位置不可用：'+missing.name+'。');
     button(errorBanner,t('Change storage location…'),()=>requestLocationChange(missing.id),'outline');
   }else{
-    errorBanner.textContent=state.lastError;
+    errorBanner.textContent=state.lastError?t(state.lastError):null;
     const folder=state.errorFolder;
     const draft=failedField?.dataset.draftKey;
     const block=interaction.block,section=interaction.section;
@@ -188,7 +188,7 @@ const exportStatus=document.querySelector<HTMLElement>('#adcn-statusbar .export-
 const counts=el('document-counts');
 
 export function updateChromeFromState(state: DesktopViewStateLike,failedField?:HTMLElement): void {
-  updateRedo();
+  updateHistoryButtons();
   updateError(state,failedField);
   requestModeUpdate();
   const s=state.statusBar;

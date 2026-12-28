@@ -7,6 +7,17 @@ namespace GridTools {
   export function fontPixels(name:string,base:number){
     return Math.round(base*(name==='Smaller'?0.8:name==='Larger'?1.2:1));
   }
+  // Mixed is a display-only option. Never offer it as a formatting choice.
+  export function showFontSize(select:HTMLSelectElement,value:string){
+    const mixed=select.querySelector('option[value=""]');
+    if(value) mixed?.remove();
+    else if(!mixed){
+      const hint=new Option('—','');
+      hint.hidden=hint.disabled=true;
+      select.add(hint);
+    }
+    select.value=value;
+  }
   export function fontName(value:number,base:number){
     return value<base?'Smaller':value>base?'Larger':'Normal';
   }

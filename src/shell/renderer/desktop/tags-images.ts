@@ -9,7 +9,7 @@ import {selectCanvasTag} from './interaction-navigation.js';
 import {editorPoint,tagPoint} from './interaction-point.js';
 import {clearSelection, paintSelection, selectCard, tagId} from './interaction-selection.js';
 import {pinTable} from './render-layout.js';
-import {equationHtml, formulaBlocks, mathSizes} from './render-math.js';
+import {createEquationContent, formulaBlocks, mathSizes} from './render-math.js';
 import {documentBlocks, renderedBlocks} from './render-reuse.js';
 import {layoutPages, spread, viewZoom} from './render-zoom.js';
 import {
@@ -134,7 +134,10 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
   function paintAlignment(){
     const active=alignment??fallback;
     frame.dataset.align=active;
-    if(alignButton)TableEditing.showAlignment(alignButton,active,true);
+    if(alignButton&&alignButton.dataset.align!==active){
+      TableEditing.showAlignment(alignButton,active,true);
+      alignButton.append(t(active==='center'?'Center':active==='right'?'Right':'Left'));
+    }
   }
   function cycleAlignment(){
     if(isDocReadOnly())return;
@@ -523,11 +526,13 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
     table.addEventListener('focusin',syncTrack);
   }
   function properties(pane:HTMLElement){
-    const box=document.createElement('div');box.className='size-controls';
+    const box=document.createElement('div');box.className=image?'size-controls image-properties':'size-controls';
     pane.querySelector('.sep')!.after(box);
-    box.innerHTML='<div class="label">'+t('Size (px)')+'</div>';
+    const sizeTitle=document.createElement('div');
+    sizeTitle.className=image?'image-size-head':'label';
+    sizeTitle.textContent=t('Size (px)');box.append(sizeTitle);
     const protect=document.createElement('input');
-    protect.type='checkbox';protect.id='size-protect';protect.checked=locked();
+    protect.type='checkbox';protect.role='switch';protect.id='size-protect';protect.checked=locked();
     const lockLabel=document.createElement('label');
     lockLabel.append(protect,' '+pick('Lock Stretch','锁定尺寸'));
     if(!table)box.addEventListener('focusin',()=>{interaction.replace([tagId(node)]);paintSelection()});
@@ -554,8 +559,9 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
     const width=number('width',t('Width'),table?columns.children.length*32:1,v=>total('width',v));
     const height=number('height',t('Height'),table?rows.length*24:1,v=>total('height',v));
     if(image){
-      const lock=document.createElement('input');lock.type='checkbox';lock.id='size-lock';
-      const label=document.createElement('label');label.append(lock,' '+t('Lock aspect ratio'));box.append(label);
+      const lock=document.createElement('input');lock.type='checkbox';lock.role='switch';lock.id='size-lock';
+      const label=document.createElement('label');label.append(lock,' '+pick('Lock Aspect Ratio','锁定纵横比'));
+      box.append(lockLabel,label);
       lock.onchange=()=>{
         const base=measure();
         if(base.kind==='image')save(resize({...base,lockAspect:lock.checked},base.widthPx,base.heightPx,'width'));
@@ -572,17 +578,17 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
         label.append(list);grid.append(label);return list;
       };
       const column=select('column',t('Column'),columns.children.length,i=>col=i);
-      const cw=number('column-width',t('Column width'),32,v=>save(track(measure(),'col',col,v)));
+      const cw=number('column-width',t('Column Width'),32,v=>save(track(measure(),'col',col,v)));
       const line=select('row',t('Row'),rows.length,i=>row=i);
-      const rh=number('row-height',t('Row height'),24,v=>save(track(measure(),'row',row,v)));
+      const rh=number('row-height',t('Row Height'),24,v=>save(track(measure(),'row',row,v)));
       refresh=size=>{if(size.kind==='table'){
         const [w,h]=dimensions(size);width.value=String(w);height.value=String(h);
         column.selectedIndex=col;line.selectedIndex=row;
         cw.value=String(size.columnWidthsPx[col]);rh.value=String(size.rowHeightsPx[row]);
       }};
     }
-    box.append(lockLabel);
     if(table){
+      box.append(lockLabel);
       const axes=document.createElement('div');axes.className='size-grid size-actions';box.append(axes);
       const auto=button(axes,t('AutoFit')+' '+icon('ChevronDown'),()=>{},'outline',t('AutoFit'));
       auto.setAttribute('aria-haspopup','menu');
@@ -590,13 +596,13 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
       auto.onclick=e=>{e.stopPropagation();fitMenu(auto)};
       button(axes,t('Reset Size'),()=>save(null),'outline');
     }else{
-      const actions=document.createElement('div');actions.className='media-align';box.append(actions);
-      button(actions,t('Reset Size'),resetSize,'outline');
-      const restore=button(actions,t('Reset Crop'),()=>{
+      const resetIcon='<svg class="lucide" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></svg>';
+      button(sizeTitle,resetIcon+t('Reset Size'),resetSize,'image-reset');
+      const restore=button(box,resetIcon+pick('Reset Crop','重置裁剪'),()=>{
         if(saved?.kind!=='image'||!saved.crop)return;
         const {crop,...size}=saved;
         save({...size,widthPx:clampPx(size.widthPx/crop.width),heightPx:clampPx(size.heightPx/crop.height)});
-      },'outline');
+      },'image-reset');
       const update=refresh;
       restore.dataset.resetCrop='';
       refresh=size=>{update(size);restore.hidden=size.kind!=='image'||!size.crop};
@@ -612,10 +618,9 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
       syncLock();
     };
     syncLock();
-    const title=document.createElement('div');title.className='label';title.textContent=t('Alignment');
     if(image){
       const bar=document.createElement('div');bar.className='media-align';
-      box.append(title,bar);
+      bar.textContent=t('Alignment');box.append(bar);
       alignButton=button(bar,'',cycleAlignment);
       alignButton.disabled=isDocReadOnly();
       alignButton.onmousedown=e=>e.preventDefault();
@@ -626,7 +631,7 @@ export function wireMedia(node:HTMLElement,owner:()=>string,block:ViewBlock,cont
       box.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>('input,select,button').forEach(control=>{control.disabled=true});
     }
   }
-  mediaControls.set(node,{locked,properties,reset:resetSize,...(table?{fit:()=>fit()}:{cycleAlignment})});
+  mediaControls.set(node,{properties,...(table?{transpose:()=>TableEditing.transpose(table)}:{cycleAlignment})});
   function restoreSize(size:ViewBlock['size']){
     saved=size??null;
     paint(saved);updateFitLabel();
@@ -713,10 +718,7 @@ export function mountMedia(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docu
     blkEl.classList.add('math-pending');
     formulaBlocks.set(blkEl,blk);
   } else if(blk.kind==='math'){
-    const content=document.createElement('div');
-    content.className='equation-content';
-    content.innerHTML=equationHtml(blk);
-    blkEl.append(content);
+    blkEl.append(createEquationContent(blk));
   } else blkEl.innerHTML = blk.html;
   if(blk.kind==='math'){
     if(blk.equationNumber){

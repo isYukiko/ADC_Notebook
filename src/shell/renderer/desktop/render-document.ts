@@ -11,8 +11,7 @@ import {focusInsertion, restorePoint} from './interaction-restore.js';
 import {paintClipboard, selectCard, syncOutlineSelection} from './interaction-selection.js';
 import {patchLocalField} from './render-field.js';
 import {tableSpace} from './render-layout.js';
-import {formulaBlocks, formulaHtml, mathMeasure, mathSizes, nearbyMath} from './render-math.js';
-import {refreshEquationViews} from './render-refresh.js';
+import {displaySizes, formulaBlocks, formulaHtml, mathMeasure, mathSizes, nearbyMath} from './render-math.js';
 import {
   cardOrder,
   documentBlocks,
@@ -32,6 +31,7 @@ import {
   layoutPages,
   observed,
   paintZoomLabel,
+  setPreviewHeight,
   showZoom,
   sizes,
   spread,
@@ -48,16 +48,17 @@ import {
   pick,
   sessionState,
   t,
-  unlockedDocs
+  tabKey, unlockedDocs, windowedView
 } from './runtime.js';
-import {createBlock, openedThisSession} from './tags-block.js';
+import {createBlock} from './tags-block.js';
 import {createSectionCard} from './tags-heading.js';
 import {button, hideContextMenu, popup} from './ui-dialogs.js';
 import {applyFold} from './ui-folding.js';
 import {clearFormat} from './ui-format-selection.js';
 import {initPaint} from './ui-formatting.js';
 import {esc, icon} from './ui-icons.js';
-import {type TabView, projectOpenTabs, renderNavigation, restoreTabView, tabKey, tabViews} from './ui-navigation.js';
+import {renderNavigation} from './ui-navigation.js';
+import {type TabView,projectView} from './ui-project-tabs.js';
 import {navigationState} from './ui-project-list.js';
 import {closeFind, findPanel, findReturn, restoreCells, scan, searchLayout} from './ui-search.js';
 import {sidebarScroll} from './ui-sidebar.js';
@@ -65,6 +66,26 @@ import {countTimer, updateChromeFromState, updateCount} from './ui-status.js';
 import {renderTools} from './ui-tools.js';
 
 let lastLocationMarkup='';
+
+// Keep the geometry of deferred content, not the old editor nodes. Read the
+// preview box itself so skipped contents stay skipped. Preserve fractional
+// heights: rounding each paragraph can move a later one by several lines.
+function captureTabLayout(pane:HTMLElement):TabView['layout']{
+  if(!pane.scrollTop)return;
+  const heights=new Map<string,number>();
+  const images='.adcn-block-item.image > :is(.size-viewport,.image-loading)';
+  const selector=windowedView()&&!spread?images+',.adcn-rich-preview.windowed-text':images;
+  const scale=viewZoom/100;
+  for(const box of pane.querySelectorAll<HTMLElement>(selector)){
+    const id=box.parentElement?.dataset.block;
+    if(!id||(box.classList.contains('image-loading')&&!box.style.height))continue;
+    const height=box.getBoundingClientRect().height/scale;
+    // No need to store hidden boxes or the default CSS estimate.
+    if(!height||(height===28&&box.classList.contains('windowed-text')))continue;
+    heights.set(id,height);
+  }
+  return heights.size?{width:pane.clientWidth,zoom:viewZoom,heights}:undefined;
+}
 
 export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delta?:CellDelta,insertionFocus?:InsertionFocus): void {
   if(!insertionFocus&&!wheelPreview&&patchLocalField(state,publish)){
@@ -91,7 +112,7 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
       return;
     }
   }
-  if(wheelPreview&&state.activeDocumentId!==sessionState.currentState?.activeDocumentId)clearWheelPreview();
+  if(wheelPreview&&!sessionState.sameView(state))clearWheelPreview();
   TableEditing.clear();hideContextMenu();
   if(document.getElementById('undo-delete')){el('notice').hidden=true;el('notice').replaceChildren()}
   const pane=el('pane-center');
@@ -100,23 +121,23 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
     state.layout.activeView==='document'&&!pane.hidden;
   cancelJump();clearTimeout(countTimer);
   if(!sameDoc){
-    nearbyMath.disconnect();mathMeasure.disconnect();
+    nearbyMath.disconnect();mathMeasure.disconnect();displaySizes.disconnect();
     documentCards.clear();documentBlocks.clear();
   }
   let returning:TabView|undefined;
   if(!sameDoc){
     const old=sessionState.currentState;
-    if(old?.activeDocumentId&&old.layout.activeView==='document'&&
-       projectOpenTabs(old.activeProjectId).has(old.activeDocumentId)){
-      tabViews.set(tabKey(old.activeProjectId,old.activeDocumentId),{
+    const previousTabs=old&&projectView(old.activeProjectId)?.tabs;
+    if(old?.activeDocumentId&&old.layout.activeView==='document'&&previousTabs?.has(old.activeDocumentId)){
+      previousTabs.set(old.activeDocumentId,{
         ...ViewportController.capture(pane,spread),outline:sidebarScroll.scrollTop,
+        layout:captureTabLayout(pane),
         point:findReturn??(navigationState.tabOrigin?.doc===old.activeDocumentId?navigationState.tabOrigin:editorPoint()),browsing:browseState.browseReturn,
         folds:[...(searchLayout?.folded??folded)],filters:[...(searchLayout?.filters??tagFilter)]
       });
     }
     if(state.activeDocumentId&&state.layout.activeView==='document'){
-      const key=tabKey(state.activeProjectId,state.activeDocumentId);
-      returning=tabViews.get(key);tabViews.delete(key);
+      returning=projectView(state.activeProjectId)?.tabs.get(state.activeDocumentId);
     }
     tableSpace.remove();
     closeFind(false);folded.clear();tagFilter.clear();mathSizes.clear();formulaHtml.clear();
@@ -124,7 +145,9 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
     returning?.folds.forEach(id=>folded.add(id));
     returning?.filters.forEach(id=>tagFilter.add(id));
   }
-  const deferMath=state.windowed;
+  // Crossing the size threshold may defer new rows. Don't remount offscreen
+  // content on undo. Only a fresh document view resets the layout policy.
+  const deferMath=state.windowed||(sameDoc&&windowedView());
   clearFormat();
   const zoomChanged=viewZoom!==state.layout.zoomPercent;
   const scrollTop=sameDoc?pane.scrollTop:0;
@@ -152,10 +175,10 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
   const home=state.layout.activeView==='home'||!state.activeDocumentId;
   const openingDocument=!home&&!!docView&&!sameDoc;
   if(home){
-    unlockedDocs.clear();
+    // Home suspends the editor. Only closing a tab drops its per-document mode.
     sessionState.setBrowseMode(true);
   }else if(!sameDoc){
-    sessionState.setBrowseMode(!unlockedDocs.has(state.activeDocumentId!));
+    sessionState.setBrowseMode(state.readOnly||!unlockedDocs.has(tabKey(state.activeProjectId,state.activeDocumentId!)));
   }
   publish();
   if(firstLoad){initPaint('color');initPaint('background')}
@@ -191,6 +214,8 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
   const mounted:HTMLElement[]=[];
   if(retain&&!findPanel.hidden)restoreCells();
   renderNavigation(state,home,retain);
+  const cached=returning?.layout;
+  const heights=cached&&viewZoom===cached.zoom&&pane.clientWidth===cached.width?cached.heights:undefined;
   docView?.classList.toggle('large-doc',deferMath&&!home);
   if(home){
     docView?.replaceChildren();
@@ -252,9 +277,20 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
           if(typeof token==='number')renderTokens.set(block,token);
           const prior=documentBlocks.get(block.id);
           let node=prior;
-          if(!node||!reuseBlock(node,block,deferMath,delta)){
+          if(!node||!reuseBlock(node,block,delta)){
             if(prior)forgetBlock(prior);
             node=createBlock(heading,block,state.activeDocumentId!,loadedImages,deferMath);
+            const height=heights?.get(block.id);
+            if(height&&block.kind==='image'){
+              const placeholder=node.querySelector<HTMLElement>('.image-loading');
+              if(placeholder){
+                placeholder.style.display='block';
+                placeholder.style.height=height+'px';
+              }
+            }else if(height&&deferMath){
+              const preview=node.querySelector<HTMLElement>(':scope > .windowed-text');
+              if(preview)setPreviewHeight(preview,height);
+            }
             documentBlocks.set(block.id,node);
             mounted.push(node);
             if(formulaBlocks.has(node)){nearbyMath.observe(node);mathMeasure.observe(node)}
@@ -285,11 +321,6 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
       // Applying them later forces another layout when restoring the scroll position.
       if(openingDocument)syncBrowseMode();
       if(!retain||spread||viewZoom<100||layoutFrame||zoomChanged)layoutPages();
-      if(state.activeDocumentId&&!openedThisSession.has(state.activeDocumentId)){
-        openedThisSession.add(state.activeDocumentId);
-        if(!state.readOnly&&state.sections.some(s=>s.blocks.some(b=>b.kind==='math')))
-          refreshEquationViews(state);
-      }
       if(!findPanel.hidden)requestAnimationFrame(()=>scan(false));
       if(interaction.section)selectCard(interaction.section);
       else el('properties').textContent=t('Select a section or block.');
@@ -314,7 +345,8 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
   } else if(returning){
     if(isBrowseMode())browseState.browseReturn??=returning.point;
     else restorePoint(returning.point,false);
-    restoreTabView(pane,returning);
+    sidebarScroll.scrollTop=returning.outline;
+    ViewportController.preserve(pane,returning);
   } else if (sameDoc && activeDraftKey && !isBrowseMode()) {
     const targetEl = document.querySelector(
       `[data-draft-key="${activeDraftKey}"]`,

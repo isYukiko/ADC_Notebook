@@ -9,13 +9,16 @@ export function scrollContent(content:HTMLElement){
   wrapper.className='tag-scroll';wrapper.append(content);return wrapper;
 }
 
-export function hideContextMenu(): void {
+export function hideContextMenu(restoreFocus=false): void {
+  const owner=menuState.menuOwner??menuState.returnCell;
   menuState.menuOwner?.setAttribute('aria-expanded','false');
   menuState.menuOwner=undefined;
+  menuState.returnCell=undefined;
   if (contextMenuEl) {
     contextMenuEl.hidden = true;
     contextMenuEl.innerHTML = '';
   }
+  if(restoreFocus&&owner?.isConnected&&document.activeElement!==owner)owner.focus({preventScroll:true});
 }
 
 export const panelState={
@@ -167,6 +170,11 @@ export function popup(x:number,y:number,items:MenuChoices,menu=el('adcn-context-
 }
 
 export function placeMenu(menu:HTMLElement,x:number,y:number){
+  // Only the root owns the return point. Opening a flyout must not replace it.
+  if(menu===contextMenuEl){
+    const active=document.activeElement;
+    menuState.returnCell=active instanceof HTMLElement&&active.matches('#doc-view [data-address].cell-picked')?active:undefined;
+  }
   menu.setAttribute('role','menu');
   watchBranches(menu);
   menu.querySelectorAll('button:not([role])').forEach(b=>b.setAttribute('role','menuitem'));
@@ -213,4 +221,5 @@ export type MenuChoices=Array<[string,()=>void]>;
 
 export const menuState={
   menuOwner: (undefined) as HTMLElement|undefined,
+  returnCell: (undefined) as HTMLElement|undefined,
 };

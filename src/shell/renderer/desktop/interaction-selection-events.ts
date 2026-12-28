@@ -4,6 +4,7 @@ import {clearCanvasSelection, clearSelection, selectCard, tagId} from './interac
 import {pinTable, tableSpace, trimTableSpace} from './render-layout.js';
 import {el, interaction, isBrowseMode, isDocReadOnly, pagePane, sheet} from './runtime.js';
 import {hideContextMenu, menuState} from './ui-dialogs.js';
+import {clearFormat} from './ui-format-selection.js';
 import {navigationState} from './ui-project-list.js';
 import {openProperties} from './ui-properties.js';
 
@@ -15,6 +16,17 @@ const blankCanvas=(target:Element)=>target.matches('#pane-center,#doc-view,.adcn
 let blankPress=false;
 
 export function bindCanvasSelection(){
+  // Window deactivation emits focusout but Chromium retains the active
+  // textarea. Release it too, or reactivation silently resumes the draft.
+  window.addEventListener('blur',()=>{
+    const field=document.activeElement;
+    if(document.hasFocus()||!EditorFocus.textEditor(field)||
+       !field.matches('#doc-view .paragraph textarea.adcn-textarea'))return;
+    EditorFocus.leaveField(field);
+    hideContextMenu();
+    clearFormat();
+    clearCanvasSelection();
+  });
   el('pane-center').addEventListener('click',event=>{
     if(!blankPress||event.button!==0||!blankCanvas(event.target as Element)||!window.getSelection()?.isCollapsed)return;
     clearCanvasSelection();

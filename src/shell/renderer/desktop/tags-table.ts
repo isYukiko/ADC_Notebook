@@ -20,9 +20,7 @@ import {
 import {priorTracks, syncTracks} from './render-tracks.js';
 import {spread} from './render-zoom.js';
 import {api, interaction, isDocReadOnly, sessionState} from './runtime.js';
-import {mediaControls} from './tags-image-controls.js';
 import {wireMedia} from './tags-images.js';
-import {menuHistory} from './ui-context-menu.js';
 import {branch, placeMenu, popup, showPanel, tip} from './ui-dialogs.js';
 import {paints, palette} from './ui-formatting.js';
 import {findPanel, scan} from './ui-search.js';
@@ -195,7 +193,7 @@ export function mountTable(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docu
     memoryKey:JSON.stringify([documentId,blk.id]),
     pinSelection:key=>pinTable(table,key),
     axes:!!blk.tags.showCoordinates,readOnly:()=>isDocReadOnly(),data:blk.computed!,tip,show:showPanel,
-    spans:blk.spans,styles:blk.cellStyles,paints,palette,popup,branch,place:placeMenu,history:menuHistory,get fit(){const media=mediaControls.get(blkEl);return media&&!media.locked()?media.fit:undefined},
+    spans:blk.spans,styles:blk.cellStyles,paints,palette,popup,branch,place:placeMenu,
     commit:async(keys,change)=>{
       if(!await draftsReady()||!blkEl.isConnected)return;
       const before=editorPoint();
@@ -208,7 +206,7 @@ export function mountTable(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docu
         const next=section?.blocks.find(b=>b.id===blk.id);
         if(!section||!next)return {};
         // Keep the surrounding document and measured math heights intact.
-        let originalSelection=TableEditing.selection();
+        let originalSelection=change.op==='transpose'&&before?.mode==='Selected'?before.cells:TableEditing.selection();
         if(originalSelection?.id!==blk.id)originalSelection=undefined;
         const insertRow=change.op==='insert'&&(change.side==='above'||change.side==='below');
         const start=insertRow&&originalSelection?.focus?originalSelection.focus
@@ -295,7 +293,9 @@ export function mountTable(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docu
             };
             selection=keys.map(swap);
             remap=swap;
-            originalSelection=undefined;
+            if(originalSelection)originalSelection={...originalSelection,keys:selection,
+              anchor:originalSelection.anchor&&swap(originalSelection.anchor),
+              focus:originalSelection.focus&&swap(originalSelection.focus)};
           }
           if(change.op==='insert')originalSelection=undefined;
           finish(grid,{

@@ -115,10 +115,10 @@ SOFTWARE.
   <div id="adcn-app-root" class="screen">
     <header>
       <div class="logo"><img src="notebook.png" width="32" height="32" alt=""> ADC Notebook</div>
+      <button id="project-home" type="button" title="Project Home" aria-label="Project Home" hidden><svg class="lucide" aria-hidden="true"><use href="#ic-House"/></svg></button>
       <button id="new-project" class="solid"><svg class="lucide" aria-hidden="true"><use href="#ic-Plus"/></svg> New Project</button>
       <button id="open-project"><svg class="lucide" aria-hidden="true"><use href="#ic-FolderOpen"/></svg>Open Project</button>
-      <button id="project-home" title="Project Home" hidden><svg class="lucide" aria-hidden="true"><use href="#ic-FolderOpen"/></svg> <span></span></button>
-      <div class="space"></div>
+      <div id="project-tabs" class="space" role="group"></div>
       <button id="search" aria-controls="find-panel" aria-expanded="false" title="Find and replace or search project"><svg class="lucide" aria-hidden="true"><use href="#ic-Search"/></svg> Search</button>
       <button id="settings" title="Settings" aria-label="Settings"><svg class="lucide" aria-hidden="true"><use href="#ic-Settings"/></svg></button>
     </header>
@@ -148,7 +148,7 @@ SOFTWARE.
       <div id="cell-bar" class="format-strip" role="toolbar" aria-label="Table cells" hidden></div>
       <div class="nav-actions">
         <button id="btn-browse" title="Browse Mode" aria-label="Browse Mode" aria-pressed="false"><svg class="lucide" aria-hidden="true"><use href="#ic-Eye"/></svg></button>
-        <button id="btn-undo" title="Undo Ctrl+Z"><svg class="lucide" aria-hidden="true"><use href="#ic-Undo2"/></svg></button>
+        <button id="btn-undo" title="Undo Ctrl+Z" disabled><svg class="lucide" aria-hidden="true"><use href="#ic-Undo2"/></svg></button>
         <button id="btn-redo" title="Redo (Ctrl+Y or Ctrl+Shift+Z)" aria-label="Redo" disabled><svg class="lucide" aria-hidden="true"><use href="#ic-Undo2"/></svg></button>
         <div class="split"><button id="btn-save" title="Save Ctrl+S"><svg class="lucide" aria-hidden="true"><use href="#ic-Save"/></svg></button><button id="save-menu" aria-label="Save Options" title="Save Options"><svg class="lucide" aria-hidden="true"><use href="#ic-ChevronDown"/></svg></button></div>
         <button id="render-document" title="Re-render and Save All Equations" aria-label="Re-render and Save All Equations"><svg class="lucide" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 0 0-14-3L3 10m0-6v6h6M4 14a8 8 0 0 0 14 3l3-3m0 6v-6h-6"/></svg></button>
@@ -206,18 +206,18 @@ SOFTWARE.
   <div id="adcn-context-menu" class="context" hidden></div>
   <select id="select-project" hidden></select>
   <dialog id="create-project"><form>
-    <h2>New project</h2>
-    <label for="input-new-project">Project name</label>
+    <h2>New Project</h2>
+    <label for="input-new-project">Project Name</label>
     <input id="input-new-project" required maxlength="120" placeholder="Example: ADC_24bit" autocomplete="off">
-    <label for="storage-path">Storage location</label>
+    <label for="storage-path">Storage Location</label>
     <div class="row"><input id="storage-path" readonly placeholder="Choose a parent folder">
       <button id="choose-storage" type="button" class="outline">Browse…</button></div>
     <div id="folder-preview" class="dim"></div>
     <div id="folder-error" role="alert"></div>
     <div class="actions"><button type="button" data-close>Cancel</button>
-      <button id="btn-new-project" disabled class="solid">Create project</button></div>
+      <button id="btn-new-project" disabled class="solid">Create Project</button></div>
   </form></dialog>
-  <dialog id="create-doc"><form><h2>New Document</h2><label for="input-new-doc">Document name</label><input id="input-new-doc" maxlength="120" required placeholder="Example: presim"><div class="actions"><button type="button" data-close>Cancel</button><button id="btn-new-doc" class="solid">Create document</button></div></form></dialog>
+  <dialog id="create-doc"><form><h2>New Document</h2><label for="input-new-doc">Document Name</label><input id="input-new-doc" maxlength="120" required placeholder="Example: presim"><div class="actions"><button type="button" data-close>Cancel</button><button id="btn-new-doc" class="solid">Create Document</button></div></form></dialog>
   <dialog id="panel"><div class="row"><h2></h2></div><div id="details"></div><div id="panel-actions" class="actions"><button type="button" data-close>Close</button></div></dialog>
   <div id="notice" class="msg" hidden role="status"></div>
 </div>

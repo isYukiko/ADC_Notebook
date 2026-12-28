@@ -45,7 +45,9 @@ namespace ViewportController {
     if(!anchor||!row||row.closest('[hidden]')){pane.scrollTop=top;return}
     anchorJump(()=>row.isConnected&&pane.contains(row)&&!row.closest('[hidden]'),()=>{
       const delta=row.getBoundingClientRect().top-pane.getBoundingClientRect().top-anchor.offset;
-      if(Math.abs(delta)>0.5)pane.scrollTop+=delta;
+      // At 200% scaling a half CSS pixel is a full scroll step. Ignoring
+      // it on every tab restore lets the reading position slowly drift.
+      if(Math.abs(delta)*window.devicePixelRatio>0.5)pane.scrollTop+=delta;
     });
   }
   export function capture(pane:HTMLElement,spread:boolean){

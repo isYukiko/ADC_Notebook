@@ -124,188 +124,195 @@ namespace MathWrap {
     kind: 'eq' | 'add';
   }
 
-  function scanTopLevelBreaks(tex: string): { hasMultiline: boolean; breaks: BreakPoint[] } {
-    let brace = 0;
-    let paren = 0;
-    let bracket = 0;
-    let lr = 0;
-    let env = 0;
-    const breaks: BreakPoint[] = [];
+  // Bound the quadratic search and recursive width estimation before either
+  // the browser or the offline renderer starts measuring a huge paste.
+  const MAX_BREAKS = 512;
+  const MAX_GROUP_DEPTH = 64;
 
-    for (let i = 0; i < tex.length; i++) {
-      const ch = tex[i]!;
-      if (ch === '\\') {
-        if (tex.startsWith('\\begin{', i)) {
-          const end = tex.indexOf('}', i + 7);
-          const name = end > i ? tex.slice(i + 7, end).trim() : '';
-          if (/^(?:aligned|align\*?|gathered|gather\*?|multline\*?|split)$/.test(name)) {
-            return { hasMultiline: true, breaks: [] };
-          }
-          env++;
-          i = end > i ? end : i + 6;
-          continue;
-        }
-        if (tex.startsWith('\\end{', i)) {
-          const end = tex.indexOf('}', i + 5);
-          env = Math.max(0, env - 1);
-          i = end > i ? end : i + 4;
-          continue;
-        }
-        if (tex.startsWith('\\left', i) && !/[A-Za-z]/.test(tex[i + 5] ?? '')) {
-          lr++;
-          i += 4;
-          continue;
-        }
-        if (tex.startsWith('\\right', i) && !/[A-Za-z]/.test(tex[i + 6] ?? '')) {
-          lr = Math.max(0, lr - 1);
-          i += 5;
-          continue;
-        }
-        if (tex[i + 1] === '\\') {
-          if (brace === 0 && env === 0) return { hasMultiline: true, breaks: [] };
-          i++;
-          continue;
-        }
-        // Check top-level relation commands like \approx, \equiv, \simeq, \cong
-        const cmdMatch = /^\\([A-Za-z]+)/.exec(tex.slice(i));
-        if (cmdMatch) {
-          const cmd = cmdMatch[1]!;
-          if (brace === 0 && paren === 0 && bracket === 0 && lr === 0 && env === 0) {
-            if (cmd === 'approx' || cmd === 'equiv' || cmd === 'simeq' || cmd === 'cong') {
-              breaks.push({ index: i, kind: 'eq' });
-            }
-          }
-          i += cmd.length;
-          continue;
-        }
-        i++;
+  // Keep explicit layout and constructs that change the meaning of a whole
+  // cell intact. Indices refer to the original source, including whitespace.
+  export function breaks(tex: string): readonly BreakPoint[] {
+    const points: BreakPoint[] = [];
+    let braces = 0, delimiters = 0;
+    let canEnd = false, script = false, delimiterToken = false;
+    let args = 0;
+    const bars: string[] = [];
+    for (const match of tex.matchAll(/\\(?:[a-zA-Z]+|.)|\S/gs)) {
+      const token = match[0];
+      if (/^(?:\\\\|\\(?:begin|end|newline|linebreak|cr|crcr|tag|verb|over|atop|choose|above)|[&%])$/.test(token)) return [];
+      if (braces) {
+        if (token === '{') braces++;
+        if (token === '}') braces--;
+        if (braces > MAX_GROUP_DEPTH) return [];
         continue;
       }
-
-      if (ch === '{') { brace++; continue; }
-      if (ch === '}') { brace = Math.max(0, brace - 1); continue; }
-      if (ch === '(') { paren++; continue; }
-      if (ch === ')') { paren = Math.max(0, paren - 1); continue; }
-      if (ch === '[') { bracket++; continue; }
-      if (ch === ']') { bracket = Math.max(0, bracket - 1); continue; }
-
-      if (brace === 0 && paren === 0 && bracket === 0 && lr === 0 && env === 0) {
-        if (ch === '=' || ch === '≈' || ch === '≡') {
-          breaks.push({ index: i, kind: 'eq' });
-        } else if (ch === '+' || ch === '-' || ch === '−') {
-          // Ignore unary leading +/- right after start or another operator.
-          const before = tex.slice(0, i).trimEnd();
-          if (before.length > 0 && !/[=≈≡+\-−(,\[{<≤>≥]$/.test(before)) {
-            breaks.push({ index: i, kind: 'add' });
-          }
-        }
+      if (delimiterToken) {
+        delimiterToken = false;
+        continue;
       }
+      if (token === '}') return [];
+      if (token === '{') braces++;
+      // Scripts and unbraced arguments each consume a single TeX token.
+      if (script) {
+        script = false;
+        continue;
+      }
+      if (args) {
+        canEnd = --args === 0;
+        continue;
+      }
+      if (token === '{') {
+        canEnd = true;
+        continue;
+      }
+      if (/^\\(?:left|[bB]igg?l)$/.test(token)) {
+        delimiterToken = true;
+        delimiters++;
+        continue;
+      }
+      if (/^\\(?:right|[bB]igg?r)$/.test(token)) {
+        delimiterToken = true;
+        if (--delimiters < 0) return [];
+        canEnd = true;
+        continue;
+      }
+      if (/^(?:[(\[⟨⌈⌊]|\\(?:\{|lbrace|lbrack|lparen|langle|lceil|lfloor|lvert|lVert|lgroup|lmoustache))$/.test(token)) {
+        delimiters++;
+        continue;
+      }
+      if (/^(?:[)\]⟩⌉⌋]|\\(?:\}|rbrace|rbrack|rparen|rangle|rceil|rfloor|rvert|rVert|rgroup|rmoustache))$/.test(token)) {
+        if (--delimiters < 0) return [];
+        canEnd = true;
+        continue;
+      }
+      if (delimiters) continue;
+      if (/^(?:\||\\(?:\||vert|Vert))$/.test(token)) {
+        if (bars.at(-1) === token) bars.pop();
+        else bars.push(token);
+        canEnd = true;
+        continue;
+      }
+      if (bars.length) continue;
+      // A declaration at top level would lose its scope across a new cell.
+      if (/^\\(?:color|textstyle|scriptstyle|scriptscriptstyle|def|gdef|newcommand|renewcommand)$/.test(token)) return [];
+      if (/^\\(?:[,;:! ]|quad|qquad|enspace|thinspace|limits|nolimits|displaystyle)$/.test(token)) continue;
+      if (token === '^' || token === '_') {
+        script = true;
+        continue;
+      }
+      if (/^\\(?:[dt]?frac|[dt]?binom)$/.test(token)) {
+        args = 2;
+        continue;
+      }
+      const eq = /^(?:[=≈≡]|\\(?:approx|equiv|simeq|cong))$/.test(token);
+      if (eq || /^[+\-−]$/.test(token)) {
+        if (canEnd) points.push({ index: match.index, kind: eq ? 'eq' : 'add' });
+        if (points.length > MAX_BREAKS) return [];
+        canEnd = false;
+        continue;
+      }
+      // A sign immediately after a relation, binary operator or large
+      // operator (including its limits) belongs to the following operand.
+      canEnd = !/^[*/×÷±∓,;:<>≤≥≠→⇒]$/.test(token)
+        && !/^\\(?:not|cdot|times|div|pm|mp|leq?|geq?|neq?|to|in|implies|iff|mapsto|[rR]ightarrow|[lL]eftrightarrow)$/.test(token)
+        && !/^\\(?:sum|prod|i{1,3}nt|oint|lim|sin|cos|tan|log|ln|exp|sqrt)$/.test(token);
     }
-
-    return { hasMultiline: false, breaks };
+    if (braces || delimiters || bars.length || script || args || delimiterToken || !canEnd) return [];
+    return points;
   }
 
-  function wrapAddSegments(expr: string, maxVisual = 46): string[] {
-    const { hasMultiline, breaks } = scanTopLevelBreaks(expr);
-    if (hasMultiline) return [expr.trim()];
-    const adds = breaks.filter((b) => b.kind === 'add').map((b) => b.index);
-    if (!adds.length) return [expr.trim()];
-
-    const parts: string[] = [];
-    let prev = 0;
-    for (const idx of adds) {
-      parts.push(expr.slice(prev, idx).trim());
-      prev = idx;
+  // Each term is estimated once. Scaling the cumulative widths also works
+  // when the host can measure the entire formula but has no operator boxes.
+  function estimates(tex: string, points: readonly BreakPoint[]): number[] {
+    const x = [0];
+    let start = 0, total = 0;
+    for (const { index } of points) {
+      total += visualLength(tex.slice(start, index));
+      x.push(total);
+      start = index;
     }
-    parts.push(expr.slice(prev).trim());
-
-    const lines: string[] = [];
-    let current = parts[0]!;
-    for (let i = 1; i < parts.length; i++) {
-      const next = parts[i]!;
-      if (visualLength(current) + visualLength(next) > maxVisual && visualLength(current) > 8) {
-        lines.push(current);
-        current = next;
-      } else {
-        current = current + ' ' + next;
-      }
-    }
-    if (current) lines.push(current);
-    return lines;
+    x.push(total + visualLength(tex.slice(start)));
+    return x;
   }
 
-  /**
-   * Automatically wraps a long single-line display equation into an aligned multi-line
-   * equation, breaking primarily at top-level equals signs (`=`, `\approx`, `\equiv`)
-   * and falling back to top-level `+`/`-` terms when needed. Short equations that fit
-   * within `maxVisual` remain on a single line.
-   */
+  interface Choice {
+    rows: number;
+    cost: number;
+    next: number;
+  }
+
+  function better(a: Choice, b: Choice | undefined): boolean {
+    return !b || a.rows < b.rows || (a.rows === b.rows && a.cost < b.cost);
+  }
+
+  // x contains both ends as well as the break positions. Work backwards so
+  // each suffix has one best plan. The first row must include the alignment
+  // anchor. A hanging layout leaves the left column empty on every row.
+  function choose(points: readonly BreakPoint[], x: readonly number[], available: number, em: number, anchor: number) {
+    const end = x.length - 1;
+    const best: Choice[] = [];
+    best[end] = { rows: 0, cost: 0, next: end };
+    for (let i = end - 1; i >= 0; i--) {
+      if (i && i <= anchor) continue;
+      const add = points[i - 1]?.kind === 'add';
+      const indent = i ? x[anchor]! + (add ? em : 0) : 0;
+      for (let j = Math.max(i, anchor) + 1; j <= end; j++) {
+        const width = x[j]! - x[i]!;
+        if (width + indent > available) break;
+        const rest = best[j];
+        if (!rest) continue;
+        // Minimize rows first, then favor balanced content and keep sums
+        // together when a nearby relation gives a comparable layout.
+        const cost = rest.cost + (1 - width / available) ** 2 + (add ? 0.2 : 0);
+        const choice = { rows: rest.rows + 1, cost, next: j };
+        if (better(choice, best[i])) best[i] = choice;
+      }
+    }
+    return best;
+  }
+
+  function arrange(tex: string, points: readonly BreakPoint[], x: readonly number[], available: number, em: number): string {
+    if (x[x.length - 1]! <= available) return tex;
+    let anchor = points.findIndex(p => p.kind === 'eq') + 1;
+    let best = anchor ? choose(points, x, available, em, anchor) : [];
+    const hanging = choose(points, x, available, em, 0);
+    if (hanging[0] && better(hanging[0], best[0])) {
+      best = hanging;
+      anchor = 0;
+    }
+    if (!best[0]) return tex;
+
+    const rows: string[] = [];
+    for (let i = 0; i <= points.length; i = best[i]!.next) {
+      const next = best[i]!.next;
+      const start = points[i - 1]?.index ?? 0;
+      const finish = points[next - 1]?.index ?? tex.length;
+      const split = !i && anchor ? points[anchor - 1]!.index : start;
+      const indent = points[i - 1]?.kind === 'add' ? '\\quad ' : '';
+      rows.push(tex.slice(start, split) + '&' + indent + tex.slice(split, finish));
+    }
+    return '\\begin{aligned}' + rows.join(' \\\\ ') + '\\end{aligned}';
+  }
+
+  /** All widths in px. Offsets are positions before the operators returned by breaks(). */
+  export function plan(tex: string, available: number, natural: number, em: number, offsets?: readonly number[]): string {
+    if (natural <= available || ![available, natural, em].every(v => Number.isFinite(v) && v > 0)) return tex;
+    const points = breaks(tex);
+    if (!points.length) return tex;
+    if (offsets?.length === points.length && offsets.every((v, i) => v > (offsets[i - 1] ?? 0) && v < natural)) {
+      return arrange(tex, points, [0, ...offsets, natural], available, em);
+    }
+    const widths = estimates(tex, points);
+    const scale = natural / widths[widths.length - 1]!;
+    return arrange(tex, points, widths.map(w => w * scale), available, em);
+  }
+
+  /** Offline fallback in visual units (two units per em). */
   export function wrap(tex: string, maxVisual = 46): string {
-    const trimmed = tex.trim();
-    if (!trimmed) return tex;
-    const { hasMultiline, breaks } = scanTopLevelBreaks(trimmed);
-    if (hasMultiline) return trimmed;
-    if (visualLength(trimmed) <= maxVisual) return trimmed;
-
-    const eqs = breaks.filter((b) => b.kind === 'eq').map((b) => b.index);
-
-    // Case 1: Multiple top-level equals signs (e.g. A = B = C) -> align at every `=`
-    if (eqs.length >= 2) {
-      const lhs = trimmed.slice(0, eqs[0]!).trim();
-      const rhsTerms: string[] = [];
-      for (let i = 0; i < eqs.length; i++) {
-        const start = eqs[i]!;
-        const end = i + 1 < eqs.length ? eqs[i + 1]! : trimmed.length;
-        rhsTerms.push(trimmed.slice(start, end).trim());
-      }
-      const lines: string[] = [];
-      rhsTerms.forEach((term, idx) => {
-        // Also wrap an excessively long individual RHS term at top-level +/- if needed.
-        const eqOpLen = term.startsWith('\\') ? (/^\\[A-Za-z]+/.exec(term)?.[0].length ?? 1) : 1;
-        const eqOp = term.slice(0, eqOpLen);
-        const body = term.slice(eqOpLen).trim();
-        const subLines = visualLength(body) > maxVisual ? wrapAddSegments(body, maxVisual) : [body];
-        if (idx === 0) {
-          lines.push(`${lhs} &${eqOp} ${subLines[0]}`);
-        } else {
-          lines.push(`&${eqOp} ${subLines[0]}`);
-        }
-        for (let k = 1; k < subLines.length; k++) {
-          lines.push(`&\\quad ${subLines[k]}`);
-        }
-      });
-      return `\\begin{aligned}${lines.join(' \\\\ ')}\\end{aligned}`;
-    }
-
-    // Case 2: Single top-level equals sign (e.g. LHS = a + b + c)
-    if (eqs.length === 1) {
-      const idx = eqs[0]!;
-      const lhs = trimmed.slice(0, idx).trim();
-      const rest = trimmed.slice(idx).trim();
-      const eqOpLen = rest.startsWith('\\') ? (/^\\[A-Za-z]+/.exec(rest)?.[0].length ?? 1) : 1;
-      const eqOp = rest.slice(0, eqOpLen);
-      const rhs = rest.slice(eqOpLen).trim();
-      const rhsLines = wrapAddSegments(rhs, maxVisual);
-      if (rhsLines.length > 1) {
-        const lines = [`${lhs} &${eqOp} ${rhsLines[0]}`];
-        for (let k = 1; k < rhsLines.length; k++) {
-          lines.push(`&\\quad ${rhsLines[k]}`);
-        }
-        return `\\begin{aligned}${lines.join(' \\\\ ')}\\end{aligned}`;
-      }
-      // Single equals sign with no top-level +/- break: break right at `=`
-      if (lhs && rhs) {
-        return `\\begin{aligned}&${lhs} \\\\ &${eqOp} ${rhs}\\end{aligned}`;
-      }
-      return trimmed;
-    }
-
-    // Case 3: No top-level equals sign -> wrap at top-level +/-
-    const addLines = wrapAddSegments(trimmed, maxVisual);
-    if (addLines.length > 1) {
-      return `\\begin{aligned}${addLines.map((line) => '&' + line).join(' \\\\ ')}\\end{aligned}`;
-    }
-    return trimmed;
+    if (!Number.isFinite(maxVisual) || maxVisual <= 0) return tex;
+    const points = breaks(tex);
+    if (!points.length) return tex;
+    return arrange(tex, points, estimates(tex, points), maxVisual, 2);
   }
 }
 if (typeof module !== 'undefined') module.exports = MathWrap;

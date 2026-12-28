@@ -22,6 +22,70 @@ async function session(t:TestContext){
   return {s,file,disk,shared:doc.id};
 }
 
+test('save and history reject stale project, document and round-trip sessions without moving either checkpoint',async t=>{
+  const {s,disk,shared}=await session(t);
+  const open=async (id:string)=>(await s.switchProject(id,false,shared)).state.commandScope;
+  const first=await open('alpha');
+  assert.ok(s.updateSectionTitle('sec-01','Alpha edit').ok);
+  const beta=await open('beta');
+  assert.ok(s.updateSectionTitle('sec-01','Beta edit').ok);
+  const before=s.getState().historyCursor;
+  const saved=disk('beta');
+  for(const owner of [first,{...beta,projectId:'alpha'},{...beta,documentId:'other'}]){
+    assert.equal((await s.saveNow(owner)).code,'STALE_COMMAND');
+    assert.equal(s.undo(undefined,owner).code,'STALE_COMMAND');
+    assert.equal(s.redo(owner).code,'STALE_COMMAND');
+  }
+  assert.equal(disk('beta'),saved);
+  assert.deepEqual(s.getState().historyCursor,before);
+  assert.ok(s.undo(undefined,beta).ok);
+  const again=await open('alpha');
+  assert.notEqual(again.session,first.session);
+  assert.equal(s.undo(undefined,first).code,'STALE_COMMAND');
+  assert.equal((await s.saveNow(first)).code,'STALE_COMMAND');
+  assert.ok((await s.saveNow(again)).ok);
+  assert.ok(disk('alpha').includes('Alpha edit'));
+  const second=await open('beta');
+  assert.equal(s.redo(beta).code,'STALE_COMMAND');
+  assert.equal(s.redo(second).state.sections[0]!.titleText,'Beta edit');
+  const home=s.returnToHome().state.commandScope;
+  assert.equal(s.saveProject('beta',second).code,'STALE_COMMAND');
+  assert.equal(disk('beta'),saved);
+  assert.ok(s.saveProject('beta',home).ok);
+  assert.ok(disk('beta').includes('Beta edit'));
+});
+
+test('Project resume is scoped to the target project and never substitutes an unrelated document',async t=>{
+  const {s,shared}=await session(t);
+  await s.switchProject('alpha');
+  assert.ok(s.updateSectionTitle('sec-01','Alpha draft').ok);
+  const second=s.createDocument('Alpha only').state.activeDocumentId!;
+  s.returnToHome();
+  const missing=await s.switchProject('beta',false,second);
+  assert.ok(missing.ok);
+  assert.equal(missing.state.layout.activeView,'home');
+  assert.equal(missing.state.activeDocumentId,null);
+  const resumed=await s.switchProject('alpha',false,second);
+  assert.equal(resumed.state.activeDocumentId,second);
+  assert.deepEqual(resumed.state.dirtyDocuments,[shared,second]);
+  const stale=await s.switchProject('beta',false,second);
+  assert.equal(stale.code,'STALE_TAB');
+  assert.equal(stale.state.activeProjectId,'alpha');
+  assert.equal(stale.state.activeDocumentId,second);
+  assert.equal(stale.state.layout.activeView,'document');
+  assert.deepEqual(stale.state.dirtyDocuments,[shared,second]);
+  s.returnToHome();
+  const beta=await s.switchProject('beta',false,shared);
+  assert.equal(beta.state.activeDocumentId,shared);
+  assert.notEqual(beta.state.sections[0]!.titleText,'Alpha draft');
+  const late=s.commitDraft(shared,0,'sec-01','blk-para-01','body','late from Alpha',undefined,'alpha');
+  assert.ok(!late.ok&&late.code==='STALE_DRAFT');
+  assert.deepEqual(s.getState().dirtyDocuments,[]);
+  s.returnToHome();
+  assert.equal((await s.switchProject('alpha',false,shared)).state.sections[0]!.titleText,'Alpha draft');
+  assert.equal((await s.switchProject('beta',true,shared)).state.activeDocumentId,null);
+});
+
 test('Home saves all local drafts together and leaves the other project untouched',async t=>{
   const {s,disk,shared}=await session(t);
   const other=disk('beta');

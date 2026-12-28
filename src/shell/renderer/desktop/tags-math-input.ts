@@ -1,7 +1,7 @@
 import {t} from './runtime.js';
 
 export function numberControl(id:string,checked=false){
-  return '<label class="equation-number-option"><input type="checkbox" id="'+id+'" '+(checked?'checked':'')+'> '+t('Show Equation Number')+'</label>';
+  return '<label class="equation-number-option"><input type="checkbox" role="switch" id="'+id+'" '+(checked?'checked':'')+'> '+t('Show Equation Number')+'</label>';
 }
 
 export function normalizeFieldValue(field:HTMLInputElement|HTMLTextAreaElement,activeCaret?:number){

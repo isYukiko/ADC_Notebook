@@ -3,7 +3,7 @@ import type {Block,Document,Project,TableBlock,MathBlock} from '../contracts';
 import type {DesktopBlockView,DesktopSectionView} from './desktop-session';
 import {readRecord} from './ic-records';
 import {renderRichTextReadOnly} from '../editor';
-import {mathWrap,render,serialize,type InlineNode as MathInlineNode} from '../math';
+import {render,serialize,type InlineNode as MathInlineNode} from '../math';
 import {calculate,calculateCellEdit} from '../tables/engineering';
 import {cellText,renderCellMath,renderTableForPrint} from '../tables';
 import {buildOutlineItems} from '../outline';
@@ -50,7 +50,7 @@ export class EditorProjection {
     return value;
   }
   primeMath(block:MathBlock){
-    this.renderedBlocks.set(block,this.renderMathHtml(block.tex,block.tags.wrapEquation));
+    this.renderedBlocks.set(block,render(block.tex,true).html);
   }
   cachedTable(block:TableBlock):DesktopBlockView|undefined{
     return this.stable.get(block)?.view;
@@ -97,14 +97,11 @@ export class EditorProjection {
     return view;
   }
   private readonly renderedBlocks=new WeakMap<Block,string>();
-  private renderMathHtml(tex:string,wrap?:boolean){
-    return mathWrap.layout(tex,wrap!==false,t=>render(t,true),r=>r.ok).html;
-  }
   private blockHtml(block:Extract<Block,{kind:'math'|'paragraph'|'conclusion'}>,
     captions:ReturnType<typeof computeDocumentCaptions>){
     const cached=this.renderedBlocks.get(block);
     if(cached!==undefined)return cached;
-    const html=block.kind==='math'?this.renderMathHtml(block.tex,block.tags.wrapEquation):renderRichTextReadOnly(block.nodes,captions).html;
+    const html=block.kind==='math'?render(block.tex,true).html:renderRichTextReadOnly(block.nodes,captions).html;
     if(block.kind==='math'||!usesCaptions(block))
       this.renderedBlocks.set(block,html);
     return html;

@@ -1,7 +1,7 @@
 import type {ViewBlock} from './contracts.js';
 import {recordView} from './extensions-preview.js';
 import {addSelectionBar} from './interaction-block-actions.js';
-import {equationHtml} from './render-math.js';
+import {equationHtml, watchDisplay} from './render-math.js';
 import {type SectionView, renderedBlocks} from './render-reuse.js';
 import {interaction, pick, t} from './runtime.js';
 import {mountCode} from './tags-code.js';
@@ -32,13 +32,16 @@ export function createBlock({id:sectionId}:Pick<SectionView,"id">,blk:ViewBlock,
           preview.textContent=t('Loading image…');
           void loadImage(preview,link.document,link.block);
         }
-        else if(link.kind==='math')preview.innerHTML=equationHtml({...blk,tex:link.tex,html:''});
+        else if(link.kind==='math'){
+          preview.innerHTML=equationHtml({...blk,tex:link.tex,html:''});
+          watchDisplay(preview,link.tex??'');
+        }
         else if(blk.html&&['paragraph','conclusion','table'].includes(link.kind))preview.innerHTML=blk.html;
         else preview.textContent=blk.text;
       }
     }else if(blk.record)recordView(blkEl,owner,blk,documentId);
     else if (blk.kind === 'paragraph' || blk.kind === 'conclusion') {
-      mountParagraph(blkEl,blk,owner,documentId);
+      mountParagraph(blkEl,blk,owner,documentId,deferMath);
 
     } else if(blk.kind==='code'){
       mountCode(blkEl,blk,owner,documentId);
@@ -56,5 +59,3 @@ export function createBlock({id:sectionId}:Pick<SectionView,"id">,blk:ViewBlock,
     renderedBlocks.set(blkEl,blk);
     return blkEl;
 }
-
-export const openedThisSession=new Set<string>();

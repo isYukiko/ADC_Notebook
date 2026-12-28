@@ -40,9 +40,10 @@ export function bindUiTabs(){
     caption.className='menu-caption';caption.textContent=counts.size?t('Filter by Tag'):t('No tags to filter');menu.append(caption);
     const choices=Array.from(counts.keys(),key=>({key,label:filterLabel(key)})).sort((a,b)=>a.label.localeCompare(b.label));
     for(const {key,label} of choices){
-      const option=button(menu,'<span class="check"></span>'+esc(label)+
+      const option=button(menu,esc(label)+
         '<small>'+counts.get(key)+'</small>',()=>{},'tag-choice');
       option.dataset.kind=key;
+      option.setAttribute('role','menuitemcheckbox');
       option.onclick=event=>{
         event.stopPropagation();
         if(!tagFilter.delete(key))tagFilter.add(key);
@@ -54,13 +55,11 @@ export function bindUiTabs(){
       for(const option of menu.querySelectorAll<HTMLElement>('.tag-choice')){
         const key=option.dataset.kind!;
         const checked=tagFilter.has(key);
-        option.setAttribute('role','menuitemcheckbox');
         option.setAttribute('aria-checked',String(checked));
-        option.querySelector('.check')!.textContent=checked?'✓':'';
       }
     }
     const rect=el('tag-filter').getBoundingClientRect();
-    menu.hidden=false;placeMenu(menu,rect.right-menu.offsetWidth,rect.bottom+4);updateChecks();
+    updateChecks();menu.hidden=false;placeMenu(menu,rect.right-menu.offsetWidth,rect.bottom+4);
   });
   document.addEventListener('keydown',e=>{
     if(e.isComposing||document.querySelector('dialog[open]'))return;

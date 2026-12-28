@@ -1,5 +1,6 @@
 import type {DesktopCommandResultLike, DesktopViewStateLike} from './contracts.js';
 import {draftsReady} from './core-draft-queue.js';
+import {enqueueTransition} from './core-history-log.js';
 import {beginEdit, type CommitEdit} from './editor-commit.js';
 import {folded, tagFilter} from './core-view-state.js';
 import type {CellDelta, InsertionFocus} from './editor-store.js';
@@ -83,7 +84,7 @@ export function runAction(actionFn:()=>Promise<ActionResult>,insertSection?:stri
 
 // Only navigation and project commands can replace the active document.
 export function runTransition(actionFn:()=>Promise<ActionResult>){
-  return execute('transition',actionFn,true);
+  return enqueueTransition(()=>execute('transition',actionFn,true));
 }
 
 async function execute(mode:'local'|'transition',actionFn:()=>Promise<ActionResult>,record:boolean,

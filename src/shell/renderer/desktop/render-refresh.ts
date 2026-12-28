@@ -2,13 +2,10 @@ import type {DesktopViewStateLike} from './contracts.js';
 import {renderButton, savingEquations} from './core-view-state.js';
 import {beginEdit} from './editor-commit.js';
 import {
-  equationHtml,
+  createEquationContent,
+  displaySizes,
   formulaBlocks,
-  formulaHtml,
-  mathSizes,
-  mountMath,
-  nearbyMath,
-  updateDisplayMath
+  formulaHtml
 } from './render-math.js';
 import {renderedBlocks} from './render-reuse.js';
 import {api, docView, isBrowseMode, pick, sessionState, win} from './runtime.js';
@@ -16,20 +13,20 @@ import {tip} from './ui-dialogs.js';
 import {updateChromeFromState} from './ui-status.js';
 
 export function refreshEquationViews(state:DesktopViewStateLike){
-  formulaHtml.clear();mathSizes.clear();
-  for(const preview of docView!.querySelectorAll('.adcn-rich-preview:has([data-display-tex])'))updateDisplayMath(preview);
+  formulaHtml.clear();
   const math=new Map(state.sections.flatMap(s=>s.blocks.filter(b=>b.kind==='math').map(b=>[b.id,b] as const)));
   for(const node of docView!.querySelectorAll<HTMLElement>('.adcn-block-item.math')){
     const block=math.get(node.dataset.block!);
     if(!block)continue;
     renderedBlocks.set(node,block);
     if(formulaBlocks.has(node))formulaBlocks.set(node,block);
+    // Pending equations already have a viewport observer. It will read the
+    // latest block and wrap setting when the equation becomes visible.
+    if(node.classList.contains('math-pending'))continue;
     const content=node.querySelector<HTMLElement>(':scope > .equation-content');
-    if(content)content.innerHTML=equationHtml(block);
-    else{
-      mountMath(node);
-      nearbyMath.unobserve(node);
-      nearbyMath.observe(node);
+    if(content){
+      displaySizes.unobserve(content);
+      content.replaceWith(createEquationContent(block));
     }
   }
 }

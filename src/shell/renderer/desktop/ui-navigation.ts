@@ -2,8 +2,8 @@ import type {DesktopCommandResultLike, DesktopViewStateLike} from './contracts.j
 import {runTransition} from './core-commands.js';
 import {persist, stored, wave} from './core-preferences.js';
 import {documentDragType, shellState} from './core-view-state.js';
-import {type EditorPoint, editorPoint} from './interaction-point.js';
-import {api, docView, el, homeView, pick, sessionState, t, unlockedDocs} from './runtime.js';
+import {editorPoint} from './interaction-point.js';
+import {api, docView, el, homeView, pick, sessionState, t, tabKey, unlockedDocs} from './runtime.js';
 import {saveImageAs} from './tags-images.js';
 import {button, clearDocumentDrag, hideContextMenu, panel, panelActions, popup, showPanel, tip} from './ui-dialogs.js';
 import {category, esc, icon, tones} from './ui-icons.js';
@@ -11,57 +11,37 @@ import {bindMenu} from './ui-menus.js';
 import {renderDocumentOutline} from './ui-outline.js';
 import {navigationState, selectedHomeDocs, showSortMode, type sortPaths, syncHomeDocSelection} from './ui-project-list.js';
 import {changeLocation, openProject, projectDialog} from './ui-projects.js';
+import {ensureProjectView,leaveProject,projectView,renderProjectTabs,visitProject} from './ui-project-tabs.js';
 import {properties} from './ui-properties.js';
 import {archiveProject} from './ui-settings.js';
-import {sidebarScroll, syncSidebars} from './ui-sidebar.js';
+import {syncSidebars} from './ui-sidebar.js';
 import {coverObserver, paintHomeDrafts, showFolder} from './ui-status.js';
 import {createDoc, saveTemplate} from './ui-templates.js';
 import {newDocumentMenu} from './ui-workspace.js';
-
-// Session-only navigation state belongs to an open tab, never to an edit transaction.
-type ViewAnchor=ViewportController.ViewAnchor;
-
-export function restoreTabView(pane:HTMLElement,view:TabView){
-  sidebarScroll.scrollTop=view.outline;
-  ViewportController.preserve(pane,view);
-}
-
-export type TabView={anchor?:ViewAnchor;outline:number;point?:EditorPoint;browsing?:EditorPoint;top:number;left:number;folds:string[];filters:string[]};
-
-export const tabViews=new Map<string,TabView>();
-
-export const tabKey=(project:string|null,doc:string)=>JSON.stringify([project,doc]);
-
-const openTabsByProject=new Map<string,Set<string>>();
-
-export function projectOpenTabs(projectId:string|null){
-  if(!projectId)return new Set<string>();
-  let tabs=openTabsByProject.get(projectId);
-  if(!tabs){tabs=new Set<string>();openTabsByProject.set(projectId,tabs)}
-  return tabs;
-}
 
 let selectedHomeProjectId:string|null=null;
 
 let navigationKey='';
 
 export function renderNavigation(s:DesktopViewStateLike,home:boolean,retain=false){
+  const area=el('adcn-workspace-body');
+  const previous=projectView(selectedHomeProjectId);
+  if(!homeView!.hidden&&previous)previous.homeTop=area.scrollTop;
   const active=s.documents.find(d=>d.id===s.activeDocumentId);
   el('adcn').toggleAttribute('data-home',home);
   el('pane-center').hidden=home;
   syncSidebars(s,home);
   document.querySelector('nav')!.hidden=home;
-  el('new-project').hidden=el('open-project').hidden=!home;el('project-home').hidden=home;
-  const projectLabel=el('project-home').querySelector('span')!;
-  if(projectLabel.textContent!==s.statusBar.projectName)projectLabel.textContent=s.statusBar.projectName;
+  el('new-project').hidden=el('open-project').hidden=!home;
+  el('project-home').hidden=home;
   const total=el('total'),count=String(s.projects.length);
   if(total.textContent!==count)total.textContent=count;
-  const tabs=projectOpenTabs(s.activeProjectId);
-  if(!home&&active)tabs.add(active.id);
+  const view=ensureProjectView(s.activeProjectId,home?undefined:active?.id);
+  const openTabs=view.tabs;
   // The tab callbacks depend on order, label, properties and open state, not content revisions.
   const key=home?'':JSON.stringify([UiI18n.isZh(),s.activeProjectId,s.activeDocumentId,s.readOnly,
     s.statusBar.projectName,stored('doc-sort','manual'),s.documents.map(d=>[
-      d.id,d.name,d.starred,d.tags,tabs.has(d.id),d!==active&&s.dirtyDocuments?.includes(d.id)
+      d.id,d.name,d.starred,d.tags,openTabs.has(d.id),d!==active&&s.dirtyDocuments?.includes(d.id)
     ])]);
   if(retain&&key===navigationKey){
     docView!.querySelectorAll('.image-slot,.empty-sheet').forEach(n=>n.remove());
@@ -69,6 +49,18 @@ export function renderNavigation(s:DesktopViewStateLike,home:boolean,retain=fals
     return;
   }
   navigationKey=key;
+  const validDocIds=new Set(s.documents.map(doc=>doc.id));
+  function forgetTab(id:string){
+    openTabs.delete(id);
+    unlockedDocs.delete(tabKey(s.activeProjectId,id));
+    if(view.last===id){
+      const other=[...openTabs.keys()].at(-1);
+      if(other)view.last=other;
+      else delete view.last;
+    }
+  }
+  for(const id of openTabs.keys())if(!validDocIds.has(id))forgetTab(id);
+  renderProjectTabs(s);
   el('project-list').replaceChildren();el('doc-tag-list').replaceChildren();
   const sort=stored<keyof typeof sortPaths>('sort','manual');
   const trigger=el('project-sort');
@@ -84,7 +76,6 @@ export function renderNavigation(s:DesktopViewStateLike,home:boolean,retain=fals
       const selected=options[i]?.[0]===sort;
       item.setAttribute('role','menuitemradio');
       item.setAttribute('aria-checked',String(selected));
-      item.classList.toggle('current-sort',selected);
     });
   });
   const order=stored<string[]>('order',[]);
@@ -112,7 +103,7 @@ export function renderNavigation(s:DesktopViewStateLike,home:boolean,retain=fals
   for(const p of projects) {
     const chosen=p.id===s.activeProjectId;
     const projectButton=button(el('project-list'),icon(chosen?'FolderOpen':'Folder')+esc(p.name)+'<small>'+p.documentCount+'</small>',
-      ()=>void runTransition(()=>api.switchProject(p.id,true)),
+      ()=>void visitProject(p),
       'adcn-project-item'+(chosen?' sel':''));
     projectButton.draggable=sort==='manual';
     projectButton.title=p.folder+(projectButton.draggable?pick(' · Drag up or down to reorder',' · 上下拖动可排序'):pick(' · Select Manual Order to reorder',' · 切换到手动排序后可调整顺序'));
@@ -215,7 +206,6 @@ export function renderNavigation(s:DesktopViewStateLike,home:boolean,retain=fals
         const selected=options[idx]?.[0]===docSort;
         item.setAttribute('role','menuitemradio');
         item.setAttribute('aria-checked',String(selected));
-        item.classList.toggle('current-sort',selected);
       });
     });
     for(const mode of ['grid','list']){
@@ -238,13 +228,6 @@ export function renderNavigation(s:DesktopViewStateLike,home:boolean,retain=fals
     }else docView!.innerHTML=header;
   }
   const dateFormat=listView?new Intl.DateTimeFormat(UiI18n.isZh()?'zh-CN':'en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}):null;
-  const openTabs=projectOpenTabs(s.activeProjectId);
-  const validDocIds=new Set(s.documents.map(doc=>doc.id));
-  function forgetTab(id:string){
-    openTabs.delete(id);
-    tabViews.delete(tabKey(s.activeProjectId,id));
-  }
-  for(const id of [...openTabs])if(!validDocIds.has(id))forgetTab(id);
   if(s.activeProjectId!==selectedHomeProjectId){
     selectedHomeProjectId=s.activeProjectId;
     selectedHomeDocs.clear();navigationState.homeDocAnchorId=null;
@@ -253,7 +236,6 @@ export function renderNavigation(s:DesktopViewStateLike,home:boolean,retain=fals
     if(navigationState.homeDocAnchorId&&!validDocIds.has(navigationState.homeDocAnchorId))
       navigationState.homeDocAnchorId=selectedHomeDocs.size?[...selectedHomeDocs].at(-1)!:null;
   }
-  if(!home&&active)openTabs.add(active.id);
   const visible=()=>home?homeDocs:s.documents.filter(doc=>openTabs.has(doc.id));
   homeDocs.forEach((d,i)=>{
     if(!home&&!openTabs.has(d.id))return;
@@ -272,16 +254,14 @@ export function renderNavigation(s:DesktopViewStateLike,home:boolean,retain=fals
       target.toggleAttribute('data-dirty',active!==d&&!!s.dirtyDocuments?.includes(d.id));
       const close=button(tab,icon('X'),()=>{
         void runTransition(async()=>{
-          const saved=await api.closeDocument(d.id);
+          const saved=await api.closeDocument(d.id,s.commandScope);
           if(!saved)return {ok:false,state:sessionState.currentState!};
           if(!saved.ok)return saved;
-          unlockedDocs.delete(d.id);
-          if(active!==d){forgetTab(d.id);return saved}
+          if(active!==d)return {...saved,prepare:()=>forgetTab(d.id)};
           const tabs=visible(),index=tabs.indexOf(d);
           const next=tabs[index+1]??tabs[index-1];
-          const result=await (next?api.openDocument(next.id):api.returnToHome());
-          if(result.ok)forgetTab(d.id);
-          return result;
+          if(!next)return leaveProject(s.activeProjectId!);
+          return {...await api.openDocument(next.id),prepare:()=>forgetTab(d.id)};
         });
       },'tab-close',t('Close Tab'));
       close.setAttribute('aria-label',pick('Close '+d.name,'关闭 '+d.name));
@@ -381,7 +361,7 @@ export function renderNavigation(s:DesktopViewStateLike,home:boolean,retain=fals
           [pick('Open '+count+' documents','打开 '+count+' 个文档'),()=>{
             void runTransition(async()=>{
               const result=await api.openDocument(selectedDocs[0]!.id);
-              if(result.ok)for(const doc of selectedDocs)openTabs.add(doc.id);
+              if(result.ok)for(const doc of selectedDocs)if(!openTabs.has(doc.id))openTabs.set(doc.id,undefined);
               return result;
             });
           }],
@@ -409,8 +389,8 @@ export function renderNavigation(s:DesktopViewStateLike,home:boolean,retain=fals
       if(canReorder&&docs.at(-1)!==d)actions.push([t(listView?'Move Down':'Move Right'),()=>moveDocument(1)]);
       if((e.target as Element).closest('.cover')?.querySelector('img'))
         actions.push([t('Save image as…'),()=>void saveImageAs(d.id)]);
-      popup(e.clientX,e.clientY,[...actions,[t('Document properties'),()=>{
-        showPanel('Document properties','<label>'+t('Name')+'<input id="doc-name" maxlength="120" value="'+esc(d.name)+'"></label><div id="doc-fields"></div>');
+      popup(e.clientX,e.clientY,[...actions,[t('Document Properties'),()=>{
+        showPanel('Document Properties','<label>'+t('Name')+'<input id="doc-name" maxlength="120" value="'+esc(d.name)+'"></label><div id="doc-fields"></div>');
         const name=el('doc-name') as HTMLInputElement;
         properties(el('doc-fields'),d.tags,tags=>({action:'document',id:d.id,name:name.value.trim(),tags}),undefined,undefined,name);
       }],[t('Delete document…'),()=>{
@@ -445,11 +425,17 @@ export function renderNavigation(s:DesktopViewStateLike,home:boolean,retain=fals
       void runTransition(()=>api.reorderDocuments(order));
     };
   });
-  if(home)paintHomeDrafts();
+  if(home){
+    paintHomeDrafts();
+    area.scrollTop=view.homeTop;
+  }
   renderDocumentOutline(s);
 }
 
 export function bindUiNavigation(){
+  const home=el('project-home');
+  home.onpointerdown=e=>{if(e.button===0)navigationState.tabOrigin=editorPoint()};
+  home.onclick=()=>void runTransition(()=>api.returnToHome());
   homeView?.addEventListener('click',event=>{
     if((event.target as Element).closest('[data-home-doc],button,a,input,select,textarea'))return;
     if(!selectedHomeDocs.size)return;

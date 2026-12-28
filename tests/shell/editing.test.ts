@@ -1776,14 +1776,14 @@ test('math tag wrapEquation defaults to enabled for long equations and toggles c
   s.insertMathBlock(section,raw);
   const blk=s.getState().sections[0]!.blocks[0]!;
   assert.equal(blk.tags.wrapEquation,true);
-  assert.match(blk.html,/mtable/,'long equation wraps by default');
-  const wrappedHtml=blk.html;
+  assert.doesNotMatch(blk.html,/mtable/,'projection preserves natural width until the display is mounted');
+  const naturalHtml=blk.html;
   const unwrapped=await s.edit({action:'properties',section,block:blk.id,tags:{...blk.tags,wrapEquation:false}});
   assert.ok(unwrapped.ok,unwrapped.message);
   const afterBlk=unwrapped.state.sections[0]!.blocks[0]!;
   assert.equal(afterBlk.tags.wrapEquation,false);
   assert.equal(afterBlk.tex,raw,'original TeX source stays untouched');
-  assert.notEqual(afterBlk.html,wrappedHtml);
+  assert.equal(afterBlk.html,naturalHtml);
   assert.doesNotMatch(afterBlk.html,/mtable/,'disabling wrapEquation restores single-line layout');
   await s.saveNow();
   await s.reopenLibrary();
@@ -1981,9 +1981,13 @@ test('global equation wrap handles display math inside body tags without changin
       assert.ok(block.kind==='paragraph'||block.kind==='conclusion');
       const [inline,display]=block.nodes.filter(n=>n.kind==='math');
       assert.equal(inline!.tex,formula);
-      assert.equal(display!.tex.includes('\\begin{aligned}'),enabled);
+      assert.equal(display!.tex,formula);
+      assert.equal(block.tags.wrapEquation!==false,enabled);
     }
-    assert.equal(renderDocumentForPrint(document,project).html.includes('class="mtable"'),enabled);
+    const print=renderDocumentForPrint(document,project).html;
+    assert.equal(print.includes('class="mtable"'),false);
+    assert.equal(print.split('data-display-tex=').length,3);
+    assert.equal(print.includes('data-wrap-off'),!enabled);
   }
   for(const b of s.getState().sections[0]!.blocks){
     assert.equal(b.text,source);

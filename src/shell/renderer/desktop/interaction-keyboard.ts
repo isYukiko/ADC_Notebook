@@ -11,7 +11,7 @@ import {api, contextMenuEl, interaction, isBrowseMode, isDocReadOnly, plainDelet
 import {editEquation} from './tags-equation.js';
 import {startImageCrop} from './tags-images.js';
 import {closeQuickTags} from './tags-text.js';
-import {branchOpener, collapseBranch, details, hideContextMenu, menuState, panel} from './ui-dialogs.js';
+import {branchOpener, collapseBranch, details, hideContextMenu, panel} from './ui-dialogs.js';
 import {clearFormat, formatBar} from './ui-format-selection.js';
 import {formatText} from './ui-formatting.js';
 import {findPanel, openFind} from './ui-search.js';
@@ -47,18 +47,25 @@ function overlayKey(event:KeyboardEvent):boolean{
   const dialog=target.closest('dialog[open]');
   // A modal supersedes any document menu that may still be mounted.
   const scope=dialog??document;
-  const popup=scope.querySelector<HTMLElement>(':popover-open');
+  // Text and crop menus navigate virtually so arrow keys never blur the editor.
+  const editorMenu=!dialog&&contextMenuEl&&!contextMenuEl.hidden&&(
+    contextMenuEl.querySelector('[data-text-menu]')||target.closest('[data-cropping]'));
+  const popup=scope.querySelector<HTMLElement>(':popover-open')??(editorMenu?contextMenuEl:null);
   if(popup){
     if(popup.classList.contains('sim-layout-editor')&&popup.contains(target))return false;
-    if(event.key==='Escape'){
-      if(!event.isComposing)popup.hidePopover();
+    // Tab dismisses a command menu, but still moves between palette swatches.
+    const menu=popup===contextMenuEl||popup.classList.contains('sim-tag-menu');
+    if(event.key==='Escape'||(menu&&event.key==='Tab')){
+      if(!event.isComposing){
+        if(popup===contextMenuEl)hideContextMenu();else popup.hidePopover();
+      }
       return true;
     }
-    // Keep focus and native text selection in the editor while a palette
-    // is open. Only its highlighted option can receive keyboard activation.
+    // Leave focus and native selection in the editor. A command menu can
+    // contain only Delete, so never choose a default command on open.
     const buttons=Array.from(popup.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
     const marked=buttons.findIndex(b=>b.hasAttribute('data-key-active'));
-    const index=marked<0?buttons.findIndex(b=>b.matches(':focus')):marked;
+    const index=marked<0&&!menu?buttons.findIndex(b=>b.matches(':focus')):marked;
     const key=event.key;
     if(!event.isComposing&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&buttons.length){
       if(key==='Enter'||key===' '){
@@ -73,11 +80,7 @@ function overlayKey(event:KeyboardEvent):boolean{
     return true;
   }
   if(dialog||!contextMenuEl||contextMenuEl.hidden)return false;
-  if(event.key==='Escape'){
-    const owner=menuState.menuOwner;
-    hideContextMenu();owner?.focus({preventScroll:true});return true;
-  }
-  if(event.key==='Tab'){hideContextMenu();return true}
+  if(event.key==='Escape'||event.key==='Tab'){hideContextMenu(true);return true}
   if(event.isComposing)return !contextMenuEl.contains(target);
   if(contextMenuEl.contains(target)&&target.matches('input,textarea,select'))return false;
   if(['ArrowUp','ArrowDown','ArrowRight','ArrowLeft','Home','End'].includes(event.key)){

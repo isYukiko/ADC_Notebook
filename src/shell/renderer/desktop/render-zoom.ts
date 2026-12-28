@@ -1,4 +1,4 @@
-import {formulaBlocks, mountMath, nearbyMath} from './render-math.js';
+import {fitSheet, formulaBlocks, mountPendingInline, mountMath, nearbyMath} from './render-math.js';
 import {api, btnZoom, el, pagePane, sessionState, sheet} from './runtime.js';
 import {panel, tip} from './ui-dialogs.js';
 
@@ -21,6 +21,22 @@ export function schedulePages(){
   if(!layoutFrame)layoutFrame=requestAnimationFrame(layoutPages);
 }
 
+export function setPreviewHeight(preview:HTMLElement,height:number){
+  if(height>0)preview.style.containIntrinsicBlockSize=`auto ${height}px`;
+}
+
+// A spread has no deferred text. Measure once at the new single-page width
+// before offscreen previews can fall back to estimates above the reading point.
+function reservePreviewHeights(scale:number){
+  const previews=Array.from(sheet.querySelectorAll<HTMLElement>('.adcn-rich-preview.windowed-text'));
+  for(const preview of previews)preview.style.contentVisibility='visible';
+  const heights=previews.map(preview=>preview.getBoundingClientRect().height/scale);
+  previews.forEach((preview,i)=>{
+    setPreviewHeight(preview,heights[i]!);
+    preview.style.contentVisibility='';
+  });
+}
+
 export function layoutPages(){
   cancelAnimationFrame(layoutFrame);layoutFrame=0;
   deferredPages=false;
@@ -38,19 +54,24 @@ export function layoutPages(){
   if(!spread){
     if(wasSpread){
       nearbyMath.disconnect();
+      for(const preview of sheet.querySelectorAll<HTMLElement>('[data-pending-inline]'))nearbyMath.observe(preview);
       for(const node of sheet.querySelectorAll<HTMLElement>('.adcn-block-item.math'))if(formulaBlocks.has(node))nearbyMath.observe(node);
     }
     pageLayer.remove();sheet.style.height='';
     for(const n of observed)sizes.unobserve(n);
     observed.clear();
+    if(wasSpread)fitSheet();
+    if(wasSpread&&sheet.classList.contains('large-doc'))reservePreviewHeights(scale);
     return;
   }
   // Paired pages require exact heights for all blocks before pagination.
+  mountPendingInline(sheet);
   for(const node of sheet.querySelectorAll<HTMLElement>('.math-pending'))mountMath(node);
   const margin=Math.min(46,Math.max(35,Math.round(width*.055)));
   const pageHeight=Math.round(width*Math.SQRT2);
   sheet.style.setProperty('--spread-margin',margin+'px');
   sheet.style.setProperty('--text-width',(width-2*margin)+'px');
+  fitSheet();
   const nodes=Array.from(sheet.querySelectorAll<HTMLElement>(pageItems));
   const current=new Set<Element>(nodes);
   for(const n of observed)if(!current.has(n)){sizes.unobserve(n);observed.delete(n)}
@@ -81,11 +102,13 @@ export function changeZoom(percent:number,x?:number,y?:number){
   const focused=document.activeElement?.closest<HTMLElement>(pageItems);
   const anchor=under&&sheet.contains(under)?under:focused&&sheet.contains(focused)?focused:sheet;
   const before=anchor.getBoundingClientRect(),ratio=next/viewZoom;
+  // The first absolute-positioning pass can clamp scrollTop to zero.
+  const preserveY=pagePane.scrollTop>0||ratio>1;
   showZoom(next);
   sessionState.setZoom(next);
   layoutPages();
   const after=anchor.getBoundingClientRect();
-  if(pagePane.scrollTop>0||ratio>1)pagePane.scrollTop+=after.top+(cy-before.top)*ratio-cy;
+  if(preserveY)pagePane.scrollTop+=after.top+(cy-before.top)*ratio-cy;
   if(pagePane.scrollWidth>pagePane.clientWidth)pagePane.scrollLeft+=after.left+(cx-before.left)*ratio-cx;
   void api.setZoom(next).catch(()=>tip('Could not update zoom.'));
 }

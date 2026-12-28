@@ -57,7 +57,7 @@ export function renderProperties(id:string,revealProperties=false){
     block?undefined:id);
   if(block?.kind==='paragraph'&&!/^\s*\$\$/.test(draft??block.text)){
     const label=document.createElement('label');
-    label.textContent=t('Heading level');
+    label.textContent=t('Heading Level');
     const select=document.createElement('select');
     select.id='heading-level';
     select.add(new Option(t('Text'),''));
@@ -104,7 +104,7 @@ function headingControl(id:string){
   let depth=0;
   for(let i=at+1;i<rows.length&&rows[i]!.level>level;i++)
     depth=Math.max(depth,rows[i]!.level-level);
-  return '<label>'+t('Heading level')+'<select id="heading-level">'+[1,2,3,4].map(n=>{
+  return '<label>'+t('Heading Level')+'<select id="heading-level">'+[1,2,3,4].map(n=>{
     const reason=n+depth>4?t('Exceeds H4'):n>previous+1?pick('Needs H'+(n-1),'需要先有 H'+(n-1)):'';
     return '<option value="'+n+'" '+(n===selected?'selected':reason?'disabled':'')+'>H'+n+
       (reason?' — '+reason:'')+'</option>';
@@ -121,13 +121,17 @@ export function properties(pane:HTMLElement,data:Metadata,command:(tags:Metadata
   kind?:string,headingId?:string,name?:HTMLInputElement){
   const canShowLabels=!!kind&&['image','table','code'].includes(kind);
   const key=(id:string)=>pane.id==='doc-fields'?'doc-'+id:id;
+  const labelFields=
+    '<label>'+t('Labels')+'<input id="'+key('labels')+'" placeholder="ADC, FFT" value="'+esc(data.labels.join(', '))+'"></label>'+
+    (kind==='table'?'<label><input type="checkbox" role="switch" id="coordinates" '+(data.showCoordinates?'checked':'')+'> '+esc(t('Row Numbers & Column Letters'))+'</label>':'')+
+    (canShowLabels?'<label><input type="checkbox" role="switch" id="show-labels" '+(data.showLabels?'checked':'')+'> '+
+      t(kind==='table'?'Show Labels Above':'Show Labels Below')+'</label>':'')+
+    (kind==='image'?'<label><input type="checkbox" role="switch" id="number-figure"> '+pick('Prefix with Fig. #.','添加 Fig. #. 前缀')+'</label>':'')+
+    (kind==='table'?'<label><input type="checkbox" role="switch" id="number-figure"> '+pick('Prefix with TABLE I.','题注添加编号前缀 TABLE I.')+'</label>':'');
   pane.innerHTML+=
     (headingId?headingControl(headingId):'')+
     (kind==='math'?numberControl('number-equation',data.numberEquation):'')+
-    '<label>'+t('Labels')+'<input id="'+key('labels')+'" placeholder="ADC, FFT" value="'+esc(data.labels.join(', '))+'"></label>'+
-    (kind==='table'?'<label><input type="checkbox" id="coordinates" '+(data.showCoordinates?'checked':'')+'> '+esc(t('Row Numbers & Column Letters'))+'</label>':'')+
-    (canShowLabels?'<label><input type="checkbox" id="show-labels" '+(data.showLabels?'checked':'')+'> '+t(kind==='table'?'Show labels above':'Show labels below')+'</label>':'')+
-    (kind==='image'||kind==='table'?'<label><input type="checkbox" id="number-figure"> '+pick('Prefix Label with '+(kind==='table'?'TABLE I.':'Fig. #.'),'题注添加编号前缀 '+(kind==='table'?'TABLE I.':'Fig. #.'))+'</label>':'');
+    (kind==='image'?'<div class="image-labels">'+labelFields+'</div>':labelFields);
   if(kind==='image'||kind==='table'){
     const show=pane.querySelector<HTMLInputElement>('#show-labels')!;
     const prefix=pane.querySelector<HTMLInputElement>('#number-figure')!;

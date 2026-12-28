@@ -22,6 +22,7 @@ export function showPaintOptions(tool:HTMLElement,current:string,apply:(value:st
       },'',label);
       option.setAttribute('aria-label',label);
       option.setAttribute('aria-pressed',String(value===current.toLowerCase()));
+      option.dataset.color=value;
       option.style.setProperty('--paint',value);
     }
     paintOptions.onmousedown=e=>e.preventDefault();

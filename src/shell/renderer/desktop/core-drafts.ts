@@ -8,14 +8,14 @@ import {cellSession,InputGroups,invalidateDraft,leaveCell,rejectDraft,sample} fr
 import {activeIdleTimers, api, pendingDraftFlushes, sessionState} from './runtime.js';
 import {draftPoint} from './interaction-point.js';
 import {normalizeFieldValue} from './tags-math-input.js';
-import {updateRedo} from './ui-history-controls.js';
+import {updateHistoryButtons} from './ui-history-controls.js';
 import {findPanel, scan} from './ui-search.js';
 import {errorBanner, paintSaveStatus, updateChromeFromState} from './ui-status.js';
 
-export async function commitDraft(documentId:string,section:string,id:string,field:'body'|'conclusion',value:string,group:string):Promise<DesktopCommandResultLike>{
+export async function commitDraft(documentId:string,section:string,id:string,field:'body'|'conclusion',value:string,group:string,projectId:string|null):Promise<DesktopCommandResultLike>{
   const base=sessionState.currentState;
   const revision=base?.documents.find(d=>d.id===documentId)?.revision??-1;
-  const result=await api.commitDraft(documentId,revision,section,id,field,value,group);
+  const result=await api.commitDraft(documentId,revision,section,id,field,value,group,projectId);
   if('state' in result)return result;
   if(!base||base!==sessionState.currentState||base.activeDocumentId!==documentId)
     return {ok:true,state:await api.getState()};
@@ -30,7 +30,7 @@ export async function commitDraft(documentId:string,section:string,id:string,fie
   else dirty.add(documentId);
   const renderTokens={...base.renderTokens};
   if(result.token===undefined)delete renderTokens[id];else renderTokens[id]=result.token;
-  return {ok:true,state:{...base,renderTokens,sections,documents,projects,historyCursor:result.historyCursor,dirtyDocuments:[...dirty],statusBar:result.statusBar,lastError:null,canRedo:false}};
+  return {ok:true,state:{...base,renderTokens,sections,documents,projects,historyCursor:result.historyCursor,dirtyDocuments:[...dirty],statusBar:result.statusBar,lastError:null,canUndo:result.canUndo,canRedo:false}};
 }
 
 export function wireImeDraftInput(
@@ -74,7 +74,7 @@ export function wireImeDraftInput(
     const before=previous??{...after,value:queue?.at(-1)?.value??lastCommitted};
     if(before.value!==after.value){
       const burst=(groups??=new InputGroups()).next(type,before,after);
-      const session=cell?cellSession(el):undefined;
+      const session=cell?cellSession(el,!!sessionState.currentState?.canUndo):undefined;
       if(session&&type!=='historyUndo'&&type!=='historyRedo')session.push(burst,before,after);
       const group=session?.id??burst;
       const steps=queue??=[];
@@ -169,7 +169,7 @@ export function wireImeDraftInput(
     }
     if(owns()&&!composing&&el.value===lastCommitted){
       pendingDraftFlushes.delete(draftKey);
-      updateRedo();
+      updateHistoryButtons();
       if(sessionState.currentState)paintSaveStatus(sessionState.currentState);
       el.removeAttribute('aria-invalid');
       if(!pendingDraftFlushes.size&&errorBanner&&!sessionState.currentState?.projects.some(p=>p.missing))errorBanner.hidden=true;
