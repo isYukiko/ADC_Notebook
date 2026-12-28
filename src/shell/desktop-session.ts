@@ -20,7 +20,7 @@ export type BodyContent =
   | {kind:'heading'; level:SectionLevel; title:string}
   | {kind:'image'; data:Uint8Array;format?:'png'|'jpg'|'svg'|'emf'}
   | {kind:'math'; tex:string;numbered?:boolean}
-  | {kind:'table'; tsv:string;spans?:TableBlock['spans']}
+  | {kind:'table'; tsv:string;spans?:TableBlock['spans'];styles?:TableBlock['cellStyles']}
   | {kind:'code'; language:ScriptLanguage; code:string};
 import {planReplacement, type TextHit} from '../editor/replace-text';
 export type {TextHit} from '../editor/replace-text';
@@ -936,7 +936,7 @@ export class DesktopSessionController {
         break;
       }
       case 'table': {
-        const table=createTableBlockFromTsv(content.tsv,{blockId:id,spans:content.spans});
+        const table=createTableBlockFromTsv(content.tsv,{blockId:id,spans:content.spans,styles:content.styles});
         if(!table.ok)return this.failResult('TABLE',table.message);
         item=table.block;
         break;
@@ -1771,8 +1771,8 @@ export class DesktopSessionController {
     return this.updateBlockInlineText(blockId, 'conclusion', text);
   }
 
-  public pasteExcelTable(sectionId: SectionId, rawTsv: string, index?: number, spans?:TableBlock['spans']): DesktopCommandResult {
-    const table=createTableBlockFromTsv(rawTsv,{blockId:this.nextId('blk-tbl') as BlockId,spans});
+  public pasteExcelTable(sectionId: SectionId, rawTsv: string, index?: number, spans?:TableBlock['spans'], styles?:TableBlock['cellStyles']): DesktopCommandResult {
+    const table=createTableBlockFromTsv(rawTsv,{blockId:this.nextId('blk-tbl') as BlockId,spans,styles});
     return table.ok?this.insertContent(sectionId,[table.block],index):this.failResult('INVALID_TABLE',table.message);
   }
 

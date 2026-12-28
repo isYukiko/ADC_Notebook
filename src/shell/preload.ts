@@ -120,8 +120,8 @@ const notebookBridge = {
   pasteImage: (section:string, index:number, data?:Uint8Array) =>
     ipcRenderer.invoke('adc:pasteImage',section,index,data),
   insertImage: (section: string, index?: number) => ipcRenderer.invoke('adc:insertImage', section, index),
-  pasteExcelTable: (sectionId: string, rawTsv: string, index?: number, spans?:import('../contracts').TableBlock['spans']) =>
-    ipcRenderer.invoke('adc:pasteExcelTable', sectionId, rawTsv, index, spans),
+  pasteExcelTable: (sectionId: string, rawTsv: string, index?: number, spans?:import('../contracts').TableBlock['spans'], styles?:import('../contracts').TableBlock['cellStyles']) =>
+    ipcRenderer.invoke('adc:pasteExcelTable', sectionId, rawTsv, index, spans, styles),
   updateTableCellText: (blockId: string, rowIndex: number, colIndex: number, nextText: string, group?:string) =>
     ipcRenderer.invoke('adc:updateTableCellText', blockId, rowIndex, colIndex, nextText,group),
   dropTagOnSection: (

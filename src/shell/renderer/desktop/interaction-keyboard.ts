@@ -188,7 +188,7 @@ export function bindDocumentCommands(){
       if(!gap||!sessionState.currentState.activeDocumentId)return;
       ev.preventDefault();
       const section=gap.section?.id??'intro-'+sessionState.currentState.activeDocumentId;
-      void runAction(()=>api.pasteExcelTable(section,fromTable?.tsv??text,gap.index,fromTable?.spans),section);
+      void runAction(()=>api.pasteExcelTable(section,fromTable?.tsv??text,gap.index,fromTable?.spans,fromTable?.styles),section);
       return;
     }
     if(!ev.defaultPrevented&&text.trim()&&!TableEditing.selection()&&

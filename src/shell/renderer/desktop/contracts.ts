@@ -87,7 +87,7 @@ export interface RendererApi {
   extensionImage: (data:Uint8Array)=>Promise<{format:'png'|'svg';data:Uint8Array}|null>;
   pasteImage: (section:string,index:number,data?:Uint8Array)=>Promise<DesktopCommandResultLike>;
   insertImage: (section: string, index?: number) => Promise<DesktopCommandResultLike>;
-  pasteExcelTable: (sectionId: string, rawTsv: string, index?: number, spans?:import('../../../contracts').TableBlock['spans']) => Promise<DesktopCommandResultLike>;
+  pasteExcelTable: (sectionId: string, rawTsv: string, index?: number, spans?:import('../../../contracts').TableBlock['spans'], styles?:import('../../../contracts').TableBlock['cellStyles']) => Promise<DesktopCommandResultLike>;
   updateTableCellText: (
     blockId: string,
     rowIndex: number,

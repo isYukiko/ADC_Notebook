@@ -7,7 +7,7 @@ type MapPoint=(r:number,c:number)=>Point|undefined;
 type Rule=NonNullable<CellStyle['rule']>;
 export type GridAction=
   | {op:'erase'|'transpose'|'deleteRows'|'deleteCols'}
-  | {op:'paste';text:string;origin?:Point;spans?:Record<string,CellSpan>}
+  | {op:'paste';text:string;origin?:Point;spans?:Record<string,CellSpan>;styles?:TableBlock['cellStyles']}
   | {op:'fill';axis:'row'|'col';end:number;ctrl?:boolean}
   | {op:'rule';rule?:Rule};
 function point(key:string):Point{return key.split(':').map(Number) as Point}
@@ -53,6 +53,18 @@ export function rebase(b:TableBlock,map:MapPoint,flip=false):TableBlock{
     rows:b.rows.map(row=>row.map(cell=>{
       const text=formula(cell.text,map,flip);return text===cell.text?cell:{...cell,text};
     }))};
+}
+// Clipboard coordinates start at 0. Only import supported visual properties.
+export function pastedStyle(source:CellStyle|undefined):CellStyle|undefined{
+  if(!source)return;
+  const style:CellStyle={};
+  if(typeof source.bold==='boolean')style.bold=source.bold;
+  for(const key of ['color','fill'] as const){
+    const value=source[key];
+    if(typeof value==='string'&&/^#[0-9a-f]{6}$/i.test(value))style[key]=value;
+  }
+  if(source.align==='left'||source.align==='center'||source.align==='right')style.align=source.align;
+  return Object.keys(style).length?style:undefined;
 }
 export function editGrid(b:TableBlock,keys:Set<string>,action:GridAction,covered:Set<string>,paste?:string[][],dirty?:Set<string>):TableBlock{
   let top=Infinity,left=Infinity,bottom=-1,right=-1;
@@ -137,6 +149,12 @@ export function editGrid(b:TableBlock,keys:Set<string>,action:GridAction,covered
       dirty?.add(k);
       if(spans[k]&&text!==cell.text)spans[k]={...spans[k]!,lengths:undefined};
       cells[r+1]![c]={...cell,text};
+      if(action.op==='paste'&&action.styles){
+        const single=paste?.length===1&&paste[0]?.length===1;
+        const key=single?'0:0':(r-top)+':'+(c-left);
+        const style=pastedStyle(action.styles[key]);
+        if(style)styles[k]={...styles[k],...style};
+      }
     };
     if(action.op==='erase'){
       for(const key of keys)write(...point(key),'');
@@ -179,7 +197,7 @@ export function editGrid(b:TableBlock,keys:Set<string>,action:GridAction,covered
       }
     }
     const extend=(tracks:readonly number[]|undefined,n:number)=>tracks&&[...tracks,...Array(n-tracks.length).fill(tracks.at(-1))];
-    return {...finish(cells),spans:Object.keys(spans).length?spans:undefined,columnWidthsPx:extend(b.columnWidthsPx,width),rowHeightsPx:extend(b.rowHeightsPx,height)};
+    return {...finish(cells),cellStyles:action.op==='paste'&&action.styles?styles:b.cellStyles,spans:Object.keys(spans).length?spans:undefined,columnWidthsPx:extend(b.columnWidthsPx,width),rowHeightsPx:extend(b.rowHeightsPx,height)};
   }
   const flip=action.op==='transpose';
   if(action.op!=='deleteRows')rs.clear();

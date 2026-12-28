@@ -23,7 +23,7 @@ namespace TableEditing {
   type Cell=HTMLTableCellElement;
   type Data=import('../../tables/engineering').GridResult;
   type Spans=Record<string,import('../../contracts').CellSpan>;
-  type CellCopy={text:string;tsv?:string;origin?:[number,number];token?:string;spans?:Spans};
+  type CellCopy={text:string;tsv?:string;origin?:[number,number];token?:string;spans?:Spans;styles?:Record<string,Style>};
   let lastCopy:CellCopy|undefined;
   function copiedCells(text:string,html:string){
     if(!lastCopy||lastCopy.token&&!html.includes('adc-'+lastCopy.token))return;
@@ -46,15 +46,95 @@ namespace TableEditing {
     if(rows.some(r=>r.length!==divider.length))return null;
     return rows.map(r=>r.map(v=>'"'+v.replace(/\\\|/g,'|').replace(/<br\s*\/?>/gi,'\n').replace(/"/g,'""')+'"').join('\t')).join('\n');
   }
+  // Parse only cell formatting. Clipboard markup stays in an inert template.
+  function clipboardStyles(root:DocumentFragment){
+    const classes=new Map<string,CSSStyleDeclaration>();
+    const defaultColors=new Map<string,string>();
+    // Excel often uses .xlNN rules instead of inline declarations.
+    for(const tag of Array.from(root.querySelectorAll('style'))){
+      const sheet=new CSSStyleSheet();
+      sheet.replaceSync(tag.textContent??'');
+      for(const rule of Array.from(sheet.cssRules)){
+        if(!(rule instanceof CSSStyleRule))continue;
+        for(const selector of rule.selectorText.split(',')){
+          const key=selector.trim();
+          const name=/^(?:td|th)?\.([\w-]+)$/i.exec(key)?.[1];
+          if(name)classes.set(name,rule.style);
+          else if(/^(table|thead|tbody|tfoot|tr|td|th)$/i.test(key)&&rule.style.color)
+            defaultColors.set(key.toUpperCase(),rule.style.color);
+        }
+      }
+    }
+    const colors=new Map<string,string>();
+    const probe=document.createElement('span').style;
+    const pen=document.createElement('canvas').getContext('2d');
+    function color(value:string){
+      if(colors.has(value))return colors.get(value);
+      if(!pen||!value||value==='transparent'||value==='currentcolor')return;
+      probe.color='';
+      probe.color=value;
+      if(!probe.color||/var\(|inherit|initial|unset|currentcolor/i.test(probe.color))return;
+      pen.fillStyle='transparent';
+      pen.fillStyle=probe.color;
+      const hex=String(pen.fillStyle);
+      if(!/^#[\da-f]{6}$/i.test(hex))return;
+      colors.set(value,hex);
+      return hex;
+    }
+    const cache=new WeakMap<HTMLElement,Style>();
+    function read(el:HTMLElement):Style{
+      const cached=cache.get(el);
+      if(cached)return cached;
+      const style:Style={};
+      const fill=color(el.getAttribute('bgcolor')??'');
+      if(fill)style.fill=fill;
+      const foreground=color(defaultColors.get(el.tagName)??'')??color(el.getAttribute('color')??'');
+      if(foreground)style.color=foreground;
+      const align=el.getAttribute('align')?.toLowerCase();
+      if(align==='left'||align==='center'||align==='right')style.align=align;
+      if(el.tagName==='TH')style.bold=true;
+      const apply=(css:CSSStyleDeclaration)=>{
+        const bg=color(css.backgroundColor);
+        if(bg)style.fill=bg;
+        const ink=color(css.color);
+        if(ink)style.color=ink;
+        if(css.textAlign==='left'||css.textAlign==='right'||css.textAlign==='center')style.align=css.textAlign;
+        const w=css.fontWeight;
+        if(w==='bold'||w==='bolder'||Number(w)>=600)style.bold=true;
+        else if(w==='normal'||Number(w)>0)style.bold=false;
+      };
+      for(const name of Array.from(el.classList)){
+        const css=classes.get(name);
+        if(css)apply(css);
+      }
+      apply(el.style);
+      if(el.tagName!=='TD'&&el.tagName!=='TH')cache.set(el,style);
+      return style;
+    }
+    return (cell:HTMLTableCellElement)=>{
+      const row=cell.parentElement!;
+      const style={...read(row.closest('table')!),...read(row.parentElement!),...read(row),...read(cell)};
+      // Excel may wrap all the text in several layers, e.g. <b><font color=...>.
+      let child=cell.firstElementChild;
+      const text=child?cell.textContent?.trim():'';
+      while(child instanceof HTMLElement && child.textContent?.trim()===text){
+        if(child.matches('strong,b'))style.bold=true;
+        Object.assign(style,read(child));
+        child=child.firstElementChild;
+      }
+      return style;
+    };
+  }
   // Excel's CF_HTML fragment can start at <col> or <tr>, inside the table.
   export function clipboardTable(text:string,html:string){
     if(!/<(?:table|tr)\b/i.test(html))return;
     const source=copiedCells(text,html);
-    if(source?.tsv)return {tsv:source.tsv,spans:source.spans};
+    if(source?.tsv)return {tsv:source.tsv,spans:source.spans,styles:source.styles};
     const template=document.createElement('template');
     template.innerHTML=/<table\b/i.test(html)?html:'<table>'+html+'</table>';
     const table=template.content.querySelector('table');
     if(!table?.rows.length)return;
+    const styles:Record<string,Style>={},readStyle=clipboardStyles(template.content);
     const spans:Spans={},until:number[]=[],lines:string[][]=[];
     let width=0,height=table.rows.length;
     const fallback=!text||!text.includes('\t')&&table.rows[0]!.cells.length>1;
@@ -66,6 +146,8 @@ namespace TableEditing {
         const rows=cell.rowSpan||table.rows.length-r,cols=cell.colSpan;
         width=Math.max(width,c+cols);height=Math.max(height,r+rows);
         if(width*height>250000)return;
+        const style=readStyle(cell);
+        if(Object.keys(style).length)styles[r+':'+c]=style;
         if(rows>1||cols>1){
           spans[r+':'+c]={rows,cols};
           for(let j=c;j<c+cols;j++)until[j]=r+rows;
@@ -83,7 +165,7 @@ namespace TableEditing {
         const row=lines[i]??[];row.length=width;return row.join('\t');
       }).join('\n')+'\n';
     }
-    return {tsv:text,spans:Object.keys(spans).length?spans:undefined};
+    return {tsv:text,spans:Object.keys(spans).length?spans:undefined,styles:Object.keys(styles).length?styles:undefined};
   }
   type Options={
     memoryKey:string;
@@ -657,7 +739,7 @@ namespace TableEditing {
       if(!text||this.isReadOnly())return;
       const source=copiedCells(text,html);
       const table=source?.tsv?source:clipboardTable(text,html);
-      this.apply({op:'paste',text:table?.tsv??text,origin:source?.origin,spans:table?.spans});
+      this.apply({op:'paste',text:table?.tsv??text,origin:source?.origin,spans:table?.spans,styles:table?.styles});
     }
     private menu(x:number,y:number,cell:Cell,toolbar=false){
       type Items=[string,()=>void][];

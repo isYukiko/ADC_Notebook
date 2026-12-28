@@ -563,6 +563,7 @@ assert.ok(['all','matrix','random','burst','viewport','check-controls','ui-consi
    });
    if(suite==='all'||suite==='cell-clipboard'){
      await require('./cell-clipboard.cjs')({p,click,tick,press,fixture,run,app,record:name=>{trace.push(name);checked++}});
+     await require('./external-table-clipboard.cjs')({p,click,tick,press,fixture,run,app,record:name=>{trace.push(name);checked++}});
    }
    if(suite==='all'||suite==='text-window-focus'){
      await require('./text-window-focus.cjs')({p,click,tick,press,fixture,run,app,record:name=>{trace.push(name);checked++}});

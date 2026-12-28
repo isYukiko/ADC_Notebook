@@ -1,5 +1,5 @@
 import {calculate,validRule,references} from './engineering';
-import {editGrid,rebase,type GridAction} from './grid-ops';
+import {editGrid,pastedStyle,rebase,type GridAction} from './grid-ops';
 import { randomUUID } from 'node:crypto';
 import type { BlockId, TableBlock, TableCell, TagMetadata, CellStyle, CellSpan } from '../contracts';
 import { escapeHtml, renderNodes, serialize, tokenize } from '../math';
@@ -111,6 +111,7 @@ export function createTableBlockFromTsv(
     blockId: BlockId;
     firstRowIsHeader?: boolean;
     spans?:TableBlock['spans'];
+    styles?:TableBlock['cellStyles'];
     tags?: TagMetadata;
   },
 ): { ok: true; block: TableBlock } | { ok: false; message: string } {
@@ -134,7 +135,15 @@ export function createTableBlockFromTsv(
     })),
   );
 
+  const cellStyles:Record<string,CellStyle>={};
+  for(const [key,raw] of Object.entries(options.styles??{})){
+    const [r,c]=key.split(':').map(Number) as [number,number];
+    if(!Number.isInteger(r)||!Number.isInteger(c)||r<0||r>=parsed.length||c<0||c>=colCount)continue;
+    const style=pastedStyle(raw);
+    if(style)cellStyles[(r-(firstRowIsHeader?1:0))+':'+c]=style;
+  }
   const block: TableBlock = {
+    ...(Object.keys(cellStyles).length?{cellStyles}:{}),
     id: options.blockId,
     kind: 'table',
     revision: 1,

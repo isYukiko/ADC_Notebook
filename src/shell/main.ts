@@ -527,8 +527,8 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
         height: Math.max(1, Math.round(height * scale))}) : image).toDataURL();
     } catch { return null; }
   });
-  editChannel('adc:pasteExcelTable', (_e, sectionId: SectionId, rawTsv: string, index?: number, spans?:import('../contracts').TableBlock['spans']) =>
-    controller.pasteExcelTable(sectionId, rawTsv, index, spans),
+  editChannel('adc:pasteExcelTable', (_e, sectionId: SectionId, rawTsv: string, index?: number, spans?:import('../contracts').TableBlock['spans'], styles?:import('../contracts').TableBlock['cellStyles']) =>
+    controller.pasteExcelTable(sectionId, rawTsv, index, spans, styles),
   );
   editChannel(
     'adc:updateTableCellText',

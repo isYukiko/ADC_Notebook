@@ -153,7 +153,7 @@ export function addTag(id:string,section=interaction.section,host=interaction.ho
       const text=copied?.tsv??TableEditing.markdownGrid(field.value);
       if(text===null){field.setCustomValidity(pick('Match the column count in each row.','每行的列数应一致。'));field.reportValidity();return}
       const data=text??field.value;
-      panel.close();void insertFromPanel(section,index,()=>api.pasteExcelTable(section,data,index,copied?.spans));
+      panel.close();void insertFromPanel(section,index,()=>api.pasteExcelTable(section,data,index,copied?.spans,copied?.styles));
     };
     const tiles=Array.from({length:48},(_,i)=>{
       const r=Math.floor(i/8)+1,c=i%8+1;
