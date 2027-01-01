@@ -36,7 +36,7 @@ export const BUILTIN_TOOLBOX_TAGS: readonly ToolboxTagItem[] = [
   { id: 'tag-pvt', level: 3, group: 'ic', labelZh: 'PVT 验证', labelEn: 'PVT', keywords: ['pvt', 'corner', '余量'], blockKind: 'pvt' },
   { id: 'tag-script', level: 3, group: 'ic', labelZh: '脚本', labelEn: 'Script', keywords: ['script', 'python', 'ocean', 'skill', '脚本'], blockKind: 'script' },
   { id: 'tag-file', level: 3, group: 'ic', labelZh: '文件/路径', labelEn: 'Path', keywords: ['path', 'file', '路径', '文件'], blockKind: 'file' },
-  { id: 'tag-conclusion', level: 3, group: 'process', labelZh: '结论', labelEn: 'Conclusion', keywords: ['conclusion', '结论', 'debug'], blockKind: 'conclusion' },
+  { id: 'tag-conclusion', level: 3, group: 'process', labelZh: '注释', labelEn: 'Annotation', keywords: ['annotation', '注释', 'conclusion', '结论', 'debug'], blockKind: 'conclusion' },
   { id: 'attr-int1', level: 'attr', group: 'attribute', labelZh: '#INT1', labelEn: 'INT1', keywords: ['int1', '模块'], attributeLabel: 'INT1' },
   { id: 'attr-retest', level: 'attr', group: 'attribute', labelZh: '#待复测', labelEn: 'Retest', keywords: ['待复测', 'retest'], attributeLabel: '待复测' },
 ];

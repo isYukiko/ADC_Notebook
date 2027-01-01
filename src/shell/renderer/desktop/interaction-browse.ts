@@ -1,3 +1,4 @@
+import {supportsTool} from './ui-tool-schema.js';
 import {draftsReady} from './core-draft-queue.js';
 import {canSaveDocument} from './core-history.js';
 import {browseButton, browseState, renderButton, savingEquations} from './core-view-state.js';
@@ -8,7 +9,6 @@ import {clearCanvasSelection, paintClipboard, selectCard} from './interaction-se
 import {resaveEquations} from './render-refresh.js';
 import {schedulePages, spread} from './render-zoom.js';
 import {
-  WIRED_TAG_IDS,
   docView,
   el,
   interaction,
@@ -41,7 +41,7 @@ export function syncBrowseMode(mounted?:HTMLElement[]){
   if(!findPanel.hidden)el('replace-row').hidden=projectScope||locked;
   for(const btn of el('toolbox-list').querySelectorAll<HTMLButtonElement>('button')){
     const tag=btn.dataset.tag;
-    const disabled=locked||(!!tag&&!WIRED_TAG_IDS.has(tag));
+    const disabled=locked||(!!tag&&!supportsTool(tag));
     if(btn.disabled!==disabled)btn.disabled=disabled;
     if(tag&&btn.draggable===disabled)btn.draggable=!disabled;
   }
@@ -56,6 +56,9 @@ export function syncBrowseMode(mounted?:HTMLElement[]){
     }
     for(const sel of root.querySelectorAll<HTMLSelectElement>('.code select')){
       sel.disabled=locked;
+    }
+    for(const choose of root.querySelectorAll<HTMLButtonElement>('.image-placeholder button')){
+      choose.disabled=isDocReadOnly();
     }
   }
 }

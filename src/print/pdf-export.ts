@@ -1,4 +1,5 @@
-import {paragraphAlignment} from '../contracts/model';
+import {printGroups} from './paragraph';
+import {isUnboundAttachment,paragraphAlignment} from '../contracts/model';
 import {imageHtml} from './image-crop';
 import { exportRecord } from '../shell/ic-records';
 import * as fs from 'node:fs';
@@ -146,7 +147,7 @@ export function preflightDocumentForPrint(
   const issues: PrintPreflightIssue[] = [];
 
   for (const blk of Object.values(doc.blocks)) {
-    if (blk.kind === 'image' && libraryFilesDir) {
+    if (blk.kind === 'image' && libraryFilesDir && !isUnboundAttachment(blk)) {
       if (!verifyManagedImageExists(libraryFilesDir, project, blk.fileId)) {
         issues.push({
           kind: 'MISSING_IMAGE',
@@ -154,7 +155,7 @@ export function preflightDocumentForPrint(
           message: `Missing image: ${sanitizeExportPathText(blk.fileId)}`,
         });
       }
-    } else if (blk.kind === 'math') {
+    } else if (blk.kind === 'math' && blk.tex.trim()) {
       const res = render(blk.tex, true);
       if (!res.ok) {
         issues.push({
@@ -202,6 +203,11 @@ function renderBlockForPrint(
   }
 
   if (blk.kind === 'math') {
+    if(!blk.tex.trim()){
+      const number=capInfo?'<div class="adcn-math-block" id="eq-'+capInfo.number+'" style="text-align:right">('+capInfo.number+')</div>':'';
+      const caption=blk.tags.showLabels&&blk.caption?'<div class="block-labels">'+renderSafeInline(blk.caption).html+'</div>':'';
+      return number+caption;
+    }
     // Measure original TeX after the print page has loaded its own fonts.
     const res=render(blk.tex,true);
     const source=' data-display-tex="'+escapeHtml(blk.tex)+'"';
@@ -223,6 +229,9 @@ function renderBlockForPrint(
     const capText = blk.tags.showLabels && blk.caption
       ? serialize(sanitizeInlineNodesForExport(blk.caption) as unknown as MathInlineNode[])
       : '';
+    if(isUnboundAttachment(blk)){
+      return (capText?'<div class="block-labels">'+escapeAndSanitize(capText)+'</div>':'')+labels;
+    }
     const rec = project.files[blk.fileId];
     const safeAlt = escapeAndSanitize(rec?.displayName ?? blk.fileId);
     const dataUri = libraryFilesDir
@@ -377,9 +386,14 @@ export function renderDocumentForPrint(
       `<${tag} style="font-size:${fontPt}pt;margin-left:${indentCh}ch">${numPrefix}${titleRendered.html}</${tag}>`,
     );
 
-    for (const blockId of sec.blockIds) {
-      const blk = doc.blocks[blockId];
-      if (!blk) {
+    for (const blk of printGroups(doc,sec.blockIds)) {
+      if(Array.isArray(blk)){
+        for(const row of blk){
+          const cells=row.map(({block,span,name})=>'<div style="grid-column:span '+span+'"><strong>'+
+            escapeAndSanitize(name)+'</strong>'+
+            renderBlockForPrint(block,project,style,captions,libraryFilesDir)+'</div>');
+          chunks.push('<div class="annotation-row" style="font-size:'+style.bodyPt+'pt">'+cells.join('')+'</div>');
+        }
         continue;
       }
       chunks.push(renderBlockForPrint(blk, project, style, captions, libraryFilesDir));
@@ -401,6 +415,8 @@ export function renderDocumentForPrint(
     'body{font-family:"Microsoft YaHei UI","Segoe UI",sans-serif;color:#111;margin:24px;line-height:'+style.bodyLineHeight+';}',
     'h1,h2,h3,h4,h5,.adcn-math-block{line-height:normal;}',
     '.adcn-body:not(.adcn-conclusion),.adcn-table{color:#000000;}',
+    '.annotation-row{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:10pt;break-inside:avoid;overflow-wrap:anywhere;color:#000;margin:5pt 0;}',
+    '.annotation-row .adcn-body{min-height:1.4em;text-indent:0!important;margin:0;}',
     '.adcn-body{white-space:pre-wrap;overflow-wrap:anywhere;}',
     '.adcn-body [data-display-tex]{display:block;text-indent:0;break-inside:avoid;}',
     '.adcn-body :is(sup,sub){line-height:0;}',

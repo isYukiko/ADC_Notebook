@@ -1,6 +1,7 @@
 // Offline Electron integration checks. Only synthetic documents in a fresh profile.
 const { _electron } = require('playwright');
 const assert = require('node:assert/strict');
+const openLegacySimulation=require('./legacy-simulation.cjs');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const seeds = (process.env.ADC_SEEDS || '73,618,2026').split(',').map(Number);
 const steps = Number(process.env.ADC_STEPS || 60);
@@ -9,7 +10,7 @@ assert.ok(Number.isSafeInteger(steps)&&steps>0);
 const operations = process.argv.includes('--operations');
 const boundaries = process.argv.includes('--boundaries');
 const suite = operations||boundaries||process.argv.includes('--viewport')?'viewport':process.env.ADC_SUITE || 'all';
-assert.ok(['all','matrix','random','burst','viewport','check-controls','ui-consistency','cell-clipboard','text-window-focus','equation-width','equations','equation-selection','tag-menus'].includes(suite));
+assert.ok(['all','matrix','random','burst','viewport','check-controls','ui-consistency','cell-clipboard','text-window-focus','equation-width','equations','equation-selection','tag-menus','extension-templates','image-keyboard','outline-sync'].includes(suite));
 
 (async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'adc-p0-'));
@@ -63,7 +64,9 @@ assert.ok(['all','matrix','random','burst','viewport','check-controls','ui-consi
      if(await p.locator('#adcn[data-browse]').count())await click('#btn-browse');
      assert.equal(await fields.count(),3);
    }
+   const caseFilter=process.env.ADC_CASE&&new RegExp(process.env.ADC_CASE);
    async function run(label,fn){
+     if(caseFilter&&!caseFilter.test(label))return;
      trace=[];
      try{await fn();console.log('PASS',label,trace.length)}
      catch(e){
@@ -73,6 +76,153 @@ assert.ok(['all','matrix','random','burst','viewport','check-controls','ui-consi
        await p.reload();await tick(500);
      }
    }
+   if(suite==='all'||suite==='outline-sync'){
+     await run('Heading drafts and history update the same Outline row',async()=>{
+       await fixture('Outline history',false);
+       const input=p.locator('#doc-view .adcn-title-input').first();
+       const caption=p.locator('#outline-list .outline-caption').first();
+       const row=await caption.elementHandle();
+       const check=async(title,step)=>{
+         await p.waitForFunction(value=>document.querySelector('.adcn-title-input')?.value===value,title);
+         await tick();
+         assert.equal(await caption.textContent(),title,step);
+         assert.ok(await row.evaluate(n=>n===document.querySelector('#outline-list .outline-caption')),step);
+         trace.push(step);checked++;
+       };
+       await p.locator('#doc-view .adcn-title-preview').first().dblclick();
+       await press('Control+a');await p.keyboard.insertText('环路增益');
+       await check('环路增益','typing');
+       await press('Escape');await press('Control+s');await tick(200);
+       await check('环路增益','saved');
+       await press('Control+z');await check('Root','undo');
+       await press('Control+y');await check('环路增益','redo');
+       await input.fill('Noise < 1 mV');await press('Escape');await tick(200);
+       await check('Noise < 1 mV','plain text');
+       await click('#btn-undo');await check('环路增益','toolbar undo');
+       await click('#btn-redo');await check('Noise < 1 mV','toolbar redo');
+       await row.dispose();
+     });
+     await run('Outline follows nested headings and inline math',async()=>{
+       await fixture('Outline levels',false);
+       await p.evaluate(async()=>{
+         const api=window.adcNotebook;
+         let parentSectionId=(await api.getState()).sections[0].id;
+         for(let level=2;level<=4;level++){
+           const result=await api.insertSection({parentSectionId,level,titleText:'H'+level});
+           if(!result.ok)throw Error(result.message);
+           parentSectionId=result.state.sections.at(-1).id;
+         }
+         await window.__adcnRenderFromMain();
+       });
+       const titles=p.locator('#doc-view .adcn-title-input');
+       const captions=p.locator('#outline-list .outline-caption');
+       await click('#files-tab');
+       for(const level of [2,3,4]){
+         await titles.nth(level-1).fill('章节 '+level);
+         await press('Escape');await tick(120);
+       }
+       await click('#outline-tab');
+       assert.deepEqual(await captions.allTextContents(),['Root','章节 2','章节 3','章节 4']);
+       await titles.nth(3).fill('Gain $A_0$');await press('Escape');
+       await captions.nth(3).locator('.katex').first().waitFor();
+       await press('Control+z');await tick(160);
+       assert.equal(await captions.nth(3).textContent(),'章节 4');
+       await press('Control+y');
+       await captions.nth(3).locator('.katex').first().waitFor();
+       assert.equal(await p.locator('#doc-view .adcn-title-preview').nth(3).locator('.katex').count(),1);
+       trace.push('H2–H4','inline math');checked+=2;
+     });
+   }
+   async function addImage(height){
+     await p.evaluate(async height=>{
+       const a=window.adcNotebook,canvas=document.createElement('canvas');
+       canvas.width=380;canvas.height=height;
+       const blob=await new Promise(resolve=>canvas.toBlob(resolve));
+       const result=await a.pasteImage((await a.getState()).sections[0].id,1,new Uint8Array(await blob.arrayBuffer()));
+       if(!result.ok)throw Error(result.message);
+       await window.__adcnRenderFromMain();
+     },height);
+   }
+   if(suite==='all'||suite==='image-keyboard')await run('SVG resize follows the corner without resizing the source on each move',async()=>{
+     await fixture('Vector resize',false);
+     await p.evaluate(async()=>{
+       const a=window.adcNotebook,id=(await a.getState()).sections[0].id;
+       const svg='<svg xmlns="http://www.w3.org/2000/svg" width="400" height="120"><path d="M0 0L400 120" stroke="blue"/></svg>';
+       const r=await a.pasteImage(id,1,new TextEncoder().encode(svg));
+       if(!r.ok)throw Error(r.message);
+       await window.__adcnRenderFromMain();
+     });
+     const tag=p.locator('#doc-view .image').first(),img=tag.locator('img'),grip=tag.locator('.size-corner').first();
+     await img.click();await tick();
+     if(await p.isChecked('#size-protect'))await click('#size-protect');
+     const point=()=>grip.evaluate(g=>{const r=g.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]});
+     const [x,y]=await point(),z=await img.evaluate(e=>e.currentCSSZoom||1);
+     const start=async()=>{await p.mouse.move(x,y);await p.mouse.down()};
+     const move=async(dx,dy)=>{await p.mouse.move(x+dx*z,y+dy*z);await tick(10);return point()};
+     await start();
+     const a=await move(20,-11),b=await move(20,-13);
+     assert.ok(Math.abs(a[0]-b[0])<7*z,'minor jitter reversed the drag');
+     await press('Escape');await p.mouse.up();
+     assert.equal(await tag.locator('.image-clip').evaluate(c=>c.style.transform+c.style.willChange),'');
+     await start();
+     const [endX,endY]=await move(60,36);
+     assert.ok(Math.abs(endX-x-60*z)<2&&Math.abs(endY-y-36*z)<2,'grip lost pointer');
+     const width=()=>img.evaluate(e=>e.offsetWidth);
+     assert.equal(await width(),400);
+     assert.ok(Math.abs((await img.boundingBox()).width/z-520)<2);
+     await p.mouse.up();await tick(180);assert.equal(await width(),520);
+     await press('Control+z');assert.equal(await width(),400);
+     await press('Control+y');assert.equal(await width(),520);
+     trace.push('corner jitter, cancel, preview, commit, undo, redo');checked++;
+   });
+   if(suite==='all'||suite==='image-keyboard')await run('Image selection takes keyboard focus from the previous editor',async()=>{
+     await fixture('Image keyboard',true);
+     await addImage(90);
+     const image=p.locator('#doc-view .image img').first();
+     const imageSelected=async()=>{
+       assert.equal(await mode(),'Selected');
+       assert.equal(await p.locator('#doc-view .image.picked').count(),1);
+       assert.equal(await p.locator('#doc-view [data-cropping],#doc-view textarea:focus,#doc-view input:focus').count(),0);
+     };
+     const inserted=async()=>{
+       await p.locator('#doc-view .image + .paragraph textarea:focus').waitFor();
+       assert.equal(await fields.count(),4);
+       assert.equal(await fields.nth(1).inputValue(),'');
+       assert.equal(await mode(),'Editing');
+     };
+     await pick(0);await press('Enter');await p.keyboard.insertText('!');
+     for(const from of ['paragraph','heading','cell','crop']){
+       if(from==='heading')await p.locator('#doc-view .adcn-title-input').first().focus();
+       if(from==='cell')await cell.dblclick();
+       if(from==='crop')await image.dblclick();
+       await tick();assert.equal(await mode(),'Editing',from);
+       await image.click();await tick();await imageSelected();
+       await press('Alt+Enter');await inserted();
+       await press('Control+z');await imageSelected();
+       assert.equal(await fields.count(),3);
+       assert.equal(await fields.first().inputValue(),'alpha!');
+       trace.push(from);checked++;
+     }
+     await press('Control+y');await inserted();
+     await press('Control+z');await imageSelected();
+     await press('Enter');assert.equal(await p.locator('#doc-view [data-cropping]').count(),1);
+     await press('Escape');await imageSelected();
+   });
+   if(suite==='all'||suite==='image-keyboard')await run('Immediate Alt+Enter below a tall image',async()=>{
+     await fixture('Tall image',false);
+     await addImage(1400);
+     await pick(0);await press('Enter');await p.keyboard.insertText('!');
+     const image=p.locator('#doc-view .image img').first();
+     await image.click();await p.keyboard.press('Alt+Enter');
+     await p.locator('#doc-view .image + .paragraph textarea:focus').waitFor();
+     assert.equal(await fields.count(),4);
+     assert.equal(await fields.first().inputValue(),'alpha!');
+     await press('Control+z');assert.equal(await fields.count(),3);
+     assert.equal(await p.locator('#doc-view .image.picked').count(),1);
+     await click('#btn-browse');await image.click();await press('Alt+Enter');
+     assert.equal(await fields.count(),3);
+     await click('#btn-browse');trace.push('tall image');checked++;
+   });
    if(suite==='all'||suite==='check-controls'){
      await require('./check-controls.cjs')({p,click,tick,press,fixture,run,record:name=>{trace.push(name);checked++}});
    }
@@ -98,7 +248,10 @@ assert.ok(['all','matrix','random','burst','viewport','check-controls','ui-consi
      p,click,tick,press,fixture,run,operations,boundaries,record:name=>{trace.push(name);checked++}
    });
    if(suite==='all'||suite==='tag-menus')await require('./tag-menus.cjs')({
-     p,click,tick,press,fixture,run,record:name=>{trace.push(name);checked++}
+     p,click,tick,press,fixture,run,app,record:name=>{trace.push(name);checked++}
+   });
+   if(suite==='all'||suite==='extension-templates')await require('./extension-templates.cjs')({
+     p,click,tick,press,fixture,run,app,dir,state,mode,pick,record:name=>{trace.push(name);checked++}
    });
    if(suite==='all'||suite==='matrix'){
      const destructive=['Delete','Backspace','Control+z','Control+y','Control+Alt+k','Control+b',
@@ -106,21 +259,17 @@ assert.ok(['all','matrix','random','burst','viewport','check-controls','ui-consi
      const snapshot=async()=>({
        sections:(await state()).sections,
        ui:await p.evaluate(()=>({
-         values:Array.from(document.querySelectorAll('#doc-view textarea,form.simulation-panel textarea'),n=>n.value),
-         chosen:Array.from(document.querySelectorAll('.cell-picked,.sim-selected,#doc-view .picked'),n=>n.dataset.address||n.dataset.block||n.dataset.label),
+         values:Array.from(document.querySelectorAll('#doc-view textarea'),n=>n.value),
+         chosen:Array.from(document.querySelectorAll('.cell-picked,#doc-view .picked'),n=>n.dataset.address||n.dataset.block||n.dataset.label),
          find:!document.querySelector('#find-panel').hidden,
          focus:document.activeElement?.dataset.draftKey
        }))
      });
-     for(const layer of ['text colors','cell colors','cell menu','extension menu']){
+     for(const layer of ['text colors','cell colors','cell menu' ]){
        await run(layer,async()=>{
          await fixture(layer,true);
          let panel;
-         if(layer==='extension menu'){
-           await click('#tools-tab');await click('[data-tag="tag-sim"]');
-           await p.locator('form.simulation-panel .sim-field-head').first().click({button:'right'});
-           panel=p.locator('.sim-tag-menu:visible').last();
-         }else if(layer==='cell menu'){
+       if(layer==='cell menu'){
            await cell.click();await cell.click({button:'right'});panel=p.locator('#adcn-context-menu');
          }else{
            const text=layer==='text colors';
@@ -134,14 +283,15 @@ assert.ok(['all','matrix','random','burst','viewport','check-controls','ui-consi
            trace.push(key);await press(key);
            assert.ok(await panel.isVisible(),'overlay closed on '+key);
            const after=await snapshot();
+           if(layer==='cell menu'&&after.ui.focus!==before.ui.focus){
+             assert.ok(await panel.evaluate(n=>n.contains(document.activeElement)),'focus escaped the cell menu');
+             after.ui.focus=before.ui.focus;
+           }
            assert.deepEqual(after,before,key+' changed the underlying editor');
            checked++;
          }
          await press('Escape');assert.ok(!await panel.isVisible());
-         if(layer==='extension menu'){
-           assert.ok(await p.locator('form.simulation-panel').isVisible());
-           await click('#panel-actions .solid');
-         }
+         if(layer==='cell menu')assert.deepEqual(await snapshot(),before,'cell focus and selection after menu close');
        });
      }
      for(const context of ['text','cell','cell input','browse']){
@@ -231,20 +381,17 @@ assert.ok(['all','matrix','random','burst','viewport','check-controls','ui-consi
        await steps('Enter Enter','Editing',fields.last());
        await steps('Escape','Selected');
        await cell.click();await steps('F2','Editing',cell.locator('textarea'));
-       await steps('Escape','Selected',cell);
+       await steps('Escape','Selected',cell.locator('textarea[data-cell-ready]'));
        await steps('Escape','Idle');
        await pick(0);
        await steps('Enter Escape','Selected');
        await steps('Control+a','Selected');
        assert.equal(await p.locator('#doc-view .adcn-block-item.picked').count(),5);
        await steps('Escape','Idle');
-       const before=(await state()).sections;
-       await click('#tools-tab');await click('[data-tag="tag-sim"]');
-       const field=p.locator('form.simulation-panel .sim-field textarea').first();
-       await field.click();await tick();
-       await steps('Enter','Editing',field);
-       await steps('Escape','Selected');
-       await steps('Escape','Idle');
+       const before=await openLegacySimulation(p);
+       await steps('Enter','Selected');
+       assert.equal(await p.locator('dialog[open]').count(),0);
+       assert.equal(await p.locator('#doc-view .ic-record.picked').count(),1);
        await steps('Escape','Idle');
        assert.deepEqual((await state()).sections,before,'modal leaked into document');
      });

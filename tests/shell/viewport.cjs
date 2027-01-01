@@ -158,10 +158,58 @@ module.exports=async function viewport({p,click,tick,press,fixture,run,record,op
       }
     }
   });
+  if(enabled('fill-preview'))await run('Fill preview follows the grid at fractional zoom',async()=>{
+    await make('Fill preview',110,9,true);
+    const zoom=async value=>{
+      await p.evaluate(async value=>{
+        await window.adcNotebook.setZoom(value);
+        await window.__adcnRenderFromMain();
+      },value);
+      await tick(180);
+    };
+    const source=cell(84,4);
+    try{
+      for(const [percent,row,col] of [[90,85,4],[110,83,4],[80,84,5],[125,84,3],[70,99,4]]){
+        await zoom(percent);
+        await center(source);await source.click();await tick(120);
+        if(percent===80){
+          await p.locator('#coordinates').check();await tick(250);
+          await p.locator('.size-frame.with-axes').waitFor();
+          await source.click();await tick(90);
+        }
+        const target=cell(row,col),grip=await p.locator('.cell-fill').boundingBox();
+        await p.mouse.move(grip.x+grip.width/2,grip.y+grip.height/2);await p.mouse.down();
+        try{
+          if(row===99)await center(target);
+          const to=await target.boundingBox();
+          await p.mouse.move(to.x+to.width/2,to.y+to.height/2,{steps:5});await tick();
+          const a=await source.boundingBox(),b=await target.boundingBox();
+          const box=await p.locator('.fill-preview').boundingBox();
+          assert.ok(box,'Missing preview at '+percent+'%');
+          const error=Math.max(Math.abs(box.x-Math.min(a.x,b.x)),Math.abs(box.y-Math.min(a.y,b.y)),
+            Math.abs(box.x+box.width-Math.max(a.x+a.width,b.x+b.width)),
+            Math.abs(box.y+box.height-Math.max(a.y+a.height,b.y+b.height)));
+          assert.ok(error<0.5,percent+'% preview off by '+error+'px');
+          record('fill preview '+percent+'%');
+          if(row===99){
+            await check('fill across screens',target,()=>p.mouse.up());
+            assert.equal(await p.locator('.cell-picked').count(),16);
+            await press('Control+z');
+          }else await press('Escape');
+        }finally{await p.mouse.up()}
+        assert.equal(await p.locator('.fill-preview').count(),0);
+      }
+    }finally{await zoom(100)}
+  });
   const context={p,click,tick,press,fixture,run,check,record,center,measure};
   if(enabled('switch'))await require('./viewport-switch-boundaries.cjs')(context);
   if(enabled('fold'))await require('./viewport-fold-boundaries.cjs')(context);
   if(enabled('grid'))await require('./viewport-grid-boundaries.cjs')(context);
+  if(enabled('grid-size')){
+    const initial=await p.evaluate(async()=>(await window.adcNotebook.getState()).layout.zoomPercent);
+    try{await require('./viewport-grid-size.cjs')(context)}
+    finally{await setDragZoom(initial)}
+  }
   if(enabled('zoom'))await require('./viewport-zoom-boundaries.cjs')(context);
   if(boundaries)return;
   // A scroll offset may need to change by one row to keep the reading position.
@@ -186,100 +234,119 @@ module.exports=async function viewport({p,click,tick,press,fixture,run,record,op
       assert.equal(await rows.count(),k==='Control+z'?4:count);
     }
   });
-  for(const action of ['insert','move','copy'])await run('before first heading '+action,async()=>{
-    await fixture('front '+action,false);await click('#tools-tab');
-    const card=p.locator('#doc-view .adcn-section-card').first();
-    const source=action==='insert'?p.locator('#toolbox-list [data-tag="tag-paragraph"]'):
-      p.locator('#doc-view .paragraph > .tag-gutter').nth(1);
-    const src=await source.boundingBox(),box=await card.boundingBox();
-    if(action==='copy')await p.keyboard.down('Control');
-    let guide;
-    try{
-      await p.mouse.move(src.x+src.width/2,src.y+7);await p.mouse.down();
-      await p.mouse.move(box.x+90,box.y-4,{steps:14});await tick(120);
-      guide=await card.getAttribute('data-drop');
-    }finally{
-      await p.mouse.up();
-      if(action==='copy')await p.keyboard.up('Control');
-    }
-    await tick(430);
-    const snapshot=()=>p.evaluate(async()=>(await window.adcNotebook.getState()).sections.map(
-      s=>[s.number,...s.blocks.map(b=>b.text)]));
-    assert.equal(guide,'before');
-    assert.deepEqual(await snapshot(),[['',action==='insert'?'':'beta'],
-      ['1','alpha',...(action==='move'?[]:['beta']),'gamma']]);
-    await press('Control+z');await tick(300);
-    assert.deepEqual(await snapshot(),[['1','alpha','beta','gamma']]);
-    record('front '+action);
-  });
-
-  const rows=p.locator('#doc-view .paragraph');
-  const order=()=>p.evaluate(async()=>(await window.adcNotebook.getState()).sections.flatMap(s=>
-    [s.titleText,...s.blocks.map(b=>b.text)]));
-  async function nestedDocument(label){
-    await p.evaluate(async name=>{
-      const a=window.adcNotebook;
-      await a.createDocument(name);
-      const heading=async(level,titleText,parentSectionId=null)=>{
-        const r=await a.insertSection({level,titleText,parentSectionId});
-        return r.state.sections.find(s=>s.titleText===titleText).id;
-      };
-      const root=await heading(1,'Root');
-      await a.insertParagraph(root,'Intro\n'.repeat(60));
-      for(let i=1;i<=6;i++)await a.insertParagraph(root,'t'+i);
-      const first=await heading(2,'First',root);
-      await a.insertParagraph(first,'body');
-      await a.insertParagraph(await heading(3,'Child',first),'nested');
-      await a.insertParagraph(await heading(2,'Second',root),'End\n'.repeat(60));
-      await window.__adcnRenderFromMain();
-    },label);
-    await tick(300);
-    if(await p.locator('#adcn[data-browse]').count())await click('#btn-browse');
+  async function setDragZoom(percent){
+    await p.evaluate(async z=>{await window.adcNotebook.setZoom(z);await window.__adcnRenderFromMain()},percent);
+    await tick(220);
   }
-  for(const folded of [false,true])await run('nested gap '+folded,async()=>{
-    await nestedDocument('Nested gap '+folded);
-    const first=p.locator('#doc-view .adcn-section-card').nth(1);
-    await center(first);
-    if(folded){await first.locator('.adcn-title-preview .adcn-section-num').click();await tick()}
-    const original=await order();
-    await click('#tools-tab');
-    const src=await p.locator('#toolbox-list [data-tag="tag-paragraph"]').boundingBox();
-    const dest=await p.locator('#doc-view .adcn-title-preview:visible').last().boundingBox();
-    await p.mouse.move(src.x+10,src.y+10);await p.mouse.down();
-    await p.mouse.move(dest.x+50,dest.y-3,{steps:15});await tick(110);
-    const anchor=rows.nth(6);
-    await check('nested drop '+folded,anchor,()=>p.mouse.up());
-    const expected=original.slice();
-    expected.splice(expected.indexOf('Second'),0,'');
-    assert.deepEqual(await order(),expected);
-    assert.equal(await rows.locator('textarea:focus').count(),1);
-    await check('nested undo '+folded,anchor,()=>p.keyboard.press('Control+z'));
-    assert.deepEqual(await order(),original);
-  });
-  await run('drag after wheel',async()=>{
-    await nestedDocument('Drag after wheel');
-    await center(rows.nth(3));
-    const handle=rows.nth(2).locator('.tag-gutter');
-    await handle.click();await tick();
-    const original=await order(),src=await handle.boundingBox();
-    const block=await rows.nth(2).getAttribute('data-block');
-    await p.mouse.move(src.x+src.width/2,src.y+7);await p.mouse.down();
-    await p.mouse.move(src.x-180,src.y+20,{steps:10});
-    await p.mouse.wheel(0,370);await tick(300);
-    const anchor=rows.last(),dest=await anchor.boundingBox();
-    await p.mouse.move(dest.x+60,dest.y+14,{steps:10});await tick(100);
-    const guide=await anchor.getAttribute('data-drop');
-    await check('cross screen drop',anchor,()=>p.mouse.up());
-    assert.equal(guide,'before');
-    const expected=original.filter(x=>x!=='t2');
-    expected.splice(-1,0,'t2');
-    for(const [key,target] of [['Control+z',original],['Control+y',expected]]){
-      assert.deepEqual(await order(),key==='Control+z'?expected:original);
-      await check('cross screen '+key,anchor,()=>p.keyboard.press(key));
-      assert.deepEqual(await order(),target);
-      assert.equal(await p.locator('#doc-view .paragraph.picked').getAttribute('data-block'),block);
+  async function dropX(){
+    const view=await pane.boundingBox();
+    return view.x+view.width/2;
+  }
+  const originalZoom=await p.evaluate(async()=>(await window.adcNotebook.getState()).layout.zoomPercent);
+  try{
+    for(const zoom of [100,150])await checkDragAtZoom(zoom);
+  }finally{await setDragZoom(originalZoom)}
+
+  async function checkDragAtZoom(zoom){
+    for(const action of ['insert','move','copy'])await run('before first heading '+action+' '+zoom+'%',async()=>{
+      await setDragZoom(zoom);
+      await fixture('front '+action+' '+zoom,false);await click('#tools-tab');
+      const card=p.locator('#doc-view .adcn-section-card').first();
+      const source=action==='insert'?p.locator('#toolbox-list [data-tag="tag-paragraph"]'):
+        p.locator('#doc-view .paragraph > .tag-gutter').nth(1);
+      await source.scrollIntoViewIfNeeded();await tick(220);
+      const src=await source.boundingBox(),box=await card.boundingBox();
+      if(action==='copy')await p.keyboard.down('Control');
+      let guide;
+      try{
+        await p.mouse.move(src.x+src.width/2,src.y+7);await p.mouse.down();
+        await p.mouse.move(await dropX(),box.y-4,{steps:14});await tick(120);
+        guide=await card.getAttribute('data-drop');
+      }finally{
+        await p.mouse.up();
+        if(action==='copy')await p.keyboard.up('Control');
+      }
+      await tick(430);
+      const snapshot=()=>p.evaluate(async()=>(await window.adcNotebook.getState()).sections.map(
+        s=>[s.number,...s.blocks.map(b=>b.text)]));
+      assert.equal(guide,'before');
+      assert.deepEqual(await snapshot(),[['',action==='insert'?'':'beta'],
+        ['1','alpha',...(action==='move'?[]:['beta']),'gamma']]);
+      await press('Control+z');await tick(300);
+      assert.deepEqual(await snapshot(),[['1','alpha','beta','gamma']]);
+      record('front '+action);
+    });
+
+    const rows=p.locator('#doc-view .paragraph');
+    const order=()=>p.evaluate(async()=>(await window.adcNotebook.getState()).sections.flatMap(s=>
+      [s.titleText,...s.blocks.map(b=>b.text)]));
+    async function nestedDocument(label){
+      label+=' '+zoom;
+      await setDragZoom(zoom);
+      await p.evaluate(async name=>{
+        const a=window.adcNotebook;
+        await a.createDocument(name);
+        const heading=async(level,titleText,parentSectionId=null)=>{
+          const r=await a.insertSection({level,titleText,parentSectionId});
+          return r.state.sections.find(s=>s.titleText===titleText).id;
+        };
+        const root=await heading(1,'Root');
+        await a.insertParagraph(root,'Intro\n'.repeat(60));
+        for(let i=1;i<=6;i++)await a.insertParagraph(root,'t'+i);
+        const first=await heading(2,'First',root);
+        await a.insertParagraph(first,'body');
+        await a.insertParagraph(await heading(3,'Child',first),'nested');
+        await a.insertParagraph(await heading(2,'Second',root),'End\n'.repeat(60));
+        await window.__adcnRenderFromMain();
+      },label);
+      await tick(300);
+      if(await p.locator('#adcn[data-browse]').count())await click('#btn-browse');
     }
-  });
+    for(const folded of [false,true])await run('nested gap '+folded+' '+zoom+'%',async()=>{
+      await nestedDocument('Nested gap '+folded);
+      const first=p.locator('#doc-view .adcn-section-card').nth(1);
+      await center(first);
+      if(folded){await first.locator('.adcn-title-preview .adcn-section-num').click();await tick()}
+      const original=await order();
+      await click('#tools-tab');
+      const src=await p.locator('#toolbox-list [data-tag="tag-paragraph"]').boundingBox();
+      const dest=await p.locator('#doc-view .adcn-title-preview:visible').last().boundingBox();
+      await p.mouse.move(src.x+10,src.y+10);await p.mouse.down();
+      await p.mouse.move(await dropX(),dest.y-3,{steps:15});await tick(110);
+      const anchor=rows.nth(6);
+      await check('nested drop '+folded,anchor,()=>p.mouse.up());
+      const expected=original.slice();
+      expected.splice(expected.indexOf('Second'),0,'');
+      assert.deepEqual(await order(),expected);
+      assert.equal(await rows.locator('textarea:focus').count(),1);
+      await check('nested undo '+folded,anchor,()=>p.keyboard.press('Control+z'));
+      assert.deepEqual(await order(),original);
+    });
+    await run('drag after wheel '+zoom+'%',async()=>{
+      await nestedDocument('Drag after wheel');
+      await center(rows.nth(3));
+      const handle=rows.nth(2).locator('.tag-gutter');
+      await handle.click();await tick();
+      const original=await order(),src=await handle.boundingBox();
+      const block=await rows.nth(2).getAttribute('data-block');
+      await p.mouse.move(src.x+src.width/2,src.y+7);await p.mouse.down();
+      await p.mouse.move(src.x-180,src.y+20,{steps:10});
+      await p.mouse.wheel(0,370);await tick(300);
+      const anchor=rows.last(),dest=await anchor.boundingBox();
+      await p.mouse.move(await dropX(),dest.y+14,{steps:10});await tick(100);
+      const guide=await anchor.getAttribute('data-drop');
+      await check('cross screen drop',anchor,()=>p.mouse.up());
+      assert.equal(guide,'before');
+      const expected=original.filter(x=>x!=='t2');
+      expected.splice(-1,0,'t2');
+      for(const [key,target] of [['Control+z',original],['Control+y',expected]]){
+        assert.deepEqual(await order(),key==='Control+z'?expected:original);
+        await check('cross screen '+key,anchor,()=>p.keyboard.press(key));
+        assert.deepEqual(await order(),target);
+        assert.equal(await p.locator('#doc-view .paragraph.picked').getAttribute('data-block'),block);
+      }
+    });
+  }
 
   for(const spread of [false,true]){
     const view=spread?'spread':'single';
@@ -334,7 +401,7 @@ module.exports=async function viewport({p,click,tick,press,fixture,run,record,op
       assert.equal(await cell(-1).evaluate(n=>n.rowSpan),101);
       await check('undo row '+delta,n,()=>p.keyboard.press('Control+z'));
       assert.equal(await cell(-1).evaluate(n=>n.rowSpan),100);
-      assert.ok(await n.evaluate(e=>e===document.activeElement&&e.classList.contains('cell-picked')));
+      assert.ok(await n.evaluate(e=>e.matches('.cell-picked:is(:focus,:has(> textarea[data-cell-ready]:focus))')));
     }
   });
   await run('clipped wide table',async()=>{

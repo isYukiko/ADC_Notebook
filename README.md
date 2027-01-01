@@ -13,9 +13,9 @@ ADC Notebook is an offline Windows notebook for analog and mixed-signal IC engin
 
 ## Record a simulation
 
-Add a **Simulation** extension to record the library, cellview and testbench path. Under **Interactive**, enter the process corner, supply voltage and temperature. Add the analyses, paste a waveform into an image-enabled field and record the measured values in a table.
+Choose **Simulation** in **Tools** to insert a group of ordinary Tags. Fill in the library, cellview and testbench path, then record the process corner, supply voltage and temperature. Add an Image Tag for a waveform or a Table Tag for measurements.
 
-Save the extension as a template to reuse the field layout without copying the measurements or screenshots. Use **Spec**, **Debug**, **Layout** or a custom extension for other workflows.
+Right-click an Extension and choose **Edit Template** to customize its headings, layout and Annotation defaults. The five built-in templates are **Spec**, **Meeting**, **Simulation**, **Layout** and **Debug**. Editing a template leaves existing documents unchanged.
 
 ## Editing
 

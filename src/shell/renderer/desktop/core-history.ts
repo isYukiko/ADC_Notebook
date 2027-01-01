@@ -2,9 +2,10 @@ import {runAction, updateWorkspace} from './core-commands.js';
 import {draftsReady} from './core-draft-queue.js';
 import {cellHistory, enqueueDocument, enqueueHomeSave, historyKey, navigationPending, viewHistory} from './core-history-log.js';
 import {activeCellHistory, breakInput, draftReplay} from './core-input-history.js';
+import {folded} from './core-view-state.js';
 import {editorPoint} from './interaction-point.js';
 import {prepareHistoryView} from './interaction-restore.js';
-import {api, el, isBrowseMode, pendingDraftFlushes, sessionState} from './runtime.js';
+import {api, el, isBrowseMode, pendingDraftFlushes, pick, sessionState} from './runtime.js';
 import {tip} from './ui-dialogs.js';
 import {redoButton, undoButton, updateHistoryButtons} from './ui-history-controls.js';
 
@@ -91,7 +92,16 @@ export async function applyHistory(direction:EditorCommands.Direction,expected?:
       if(direction==='undo'){
         settle=prepareHistoryView(entry?.after,entry?.before);
         if(entry)entry.after??=point;
-      }else settle=prepareHistoryView(entry?.before,entry?.after);
+      }else{
+        settle=prepareHistoryView(entry?.before,entry?.after);
+        // The user may have folded the destination again since undo.
+        entry?.expanded?.forEach(id=>folded.delete(id));
+      }
+      // A cut restores the original IDs on undo. A copy removes its new IDs.
+      if(entry?.closed?.length){
+        const live=new Set(result.state.sections.map(s=>s.id));
+        for(const id of entry.closed)if(live.has(id))folded.add(id);else folded.delete(id);
+      }
     }
     return {...result,cellDelta,prepare,settle:()=>settle?.()};
   },undefined,false);
@@ -108,6 +118,20 @@ export function saveDocument(){
   const state=sessionState.currentState;
   if(!state)return;
   const scope=state.commandScope;
+  if(state.extensionEditor){
+    const save=el('extension-save') as HTMLButtonElement;
+    if(save.disabled)return;
+    save.disabled=true;
+    void enqueueDocument(async()=>{
+      if(!await draftsReady())return;
+      const error=await api.finishExtension(true);
+      if(error==='empty')tip(pick('Add at least one tag before saving.','保存前请至少添加一个标签。'));
+      else if(error)tip(pick('Cannot save. Check the folder permissions and use only basic tags.',
+        '无法保存。请检查目录权限，并仅使用基本标签。'));
+    }).catch(()=>tip(pick('Unable to save the template.','模板保存失败。')))
+      .finally(()=>{save.disabled=false});
+    return;
+  }
   if(state.layout.activeView==='home'){
     const project=state.activeProjectId;
     if(project&&!state.readOnly)void enqueueHomeSave(()=>updateWorkspace(()=>api.saveNow(project,scope)))

@@ -182,7 +182,7 @@ export class EditorProjection {
         text: `$$${b.tex}$$`,
         equationNumber:captions.has(b.id)?String(captions.get(b.id)!.number):undefined,
         // The bundled renderer lays out large documents on demand.
-        html: windowed?'':this.blockHtml(b,captions),
+        html: windowed||!b.tex?'':this.blockHtml(b,captions),
         tex: b.tex,
       };
     }
@@ -194,7 +194,7 @@ export class EditorProjection {
         html: '',
         tablePrefix:captions.get(b.id)?.tablePrefix,
         alignment:'center' as const,
-        size:b.columnWidthsPx&&b.rowHeightsPx?{kind:'table',...(b.fitMode?{fitMode:b.fitMode}:{}),columnWidthsPx:b.columnWidthsPx,rowHeightsPx:b.rowHeightsPx}:undefined,
+        size:b.rowHeightsPx?{kind:'table',...(b.fitMode?{fitMode:b.fitMode}:{}),columnWidthsPx:b.columnWidthsPx,rowHeightsPx:b.rowHeightsPx}:undefined,
         headers: b.headers,cellStyles:b.cellStyles,spans:b.spans,...this.renderedCells(b),
         rows: b.rows.map((r) => r.map((c) => ({ id: c.id, text: c.text }))),
       };
@@ -204,6 +204,7 @@ export class EditorProjection {
       kind: b.kind,
       figurePrefix:captions.get(b.id)?.figurePrefix,
       alignment:b.kind==='image'?b.alignment:undefined,
+      ...(b.kind==='image'&&b.fileId===''&&{imagePlaceholder:true}),
       size:b.kind==='image'&&b.widthPx&&b.heightPx?
         {kind:'image',widthPx:b.widthPx,heightPx:b.heightPx,lockAspect:b.lockAspect!==false,...(b.crop?{crop:b.crop}:{})}:undefined,
       text: `[${b.kind}]`,

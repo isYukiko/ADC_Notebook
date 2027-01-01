@@ -379,7 +379,7 @@ test('approved UI: index, project search and templates survive relaunch without 
     assert.ok(result.ok);
     assert.notEqual(result.state.sections[0]?.id,id);
     assert.equal(result.state.sections[0]?.blocks[0]?.text,'');
-    assert.equal(reopened.addGroup(result.state.sections[0]!.id).ok,true);
+    assert.equal(reopened.insertParagraph(result.state.sections[0]!.id,'新内容').ok,true);
     assert.equal(reopened.undo().state.sections[0]?.blocks.length,1);
   } finally {
     await reopened.shutdown();

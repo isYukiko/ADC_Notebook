@@ -30,6 +30,7 @@ export function restorePoint(point?:EditorPoint,scroll=true){
     clearSelection();interaction.host=null;interaction.block=null;
   }
   window.getSelection()?.removeAllRanges();
+  if(target&&point.mode==='Editing')target.removeAttribute('data-cell-ready');
   if(target&&point.mode==='Editing'&&!target.closest('[hidden]')&&EditorFocus.textEditor(target)){
     target.focus({preventScroll:true});
     if(active===target)editorFocus.focusIn(target);
@@ -100,7 +101,7 @@ export function focusInsertion({draftKey,caret}:InsertionFocus){
   if(caret==='select')field.select();
   else field.setSelectionRange(caret,caret);
   if(spread)layoutPages();
-  ViewportController.reveal(field);
+  ViewportController.reveal(field,pagePane);
 }
 
 export function resumePanel(point=panelState.panelReturn,scroll=true){

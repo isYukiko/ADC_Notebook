@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import type {Block,Document,DocumentId,FileId,FileVersionId,Project} from '../contracts';
+import {isUnboundAttachment} from '../contracts/model';
 import {versionStoragePath} from '../files/file-manager';
 import {collectTags,pasteTags} from './tag-clipboard';
 
@@ -94,7 +95,7 @@ export function withCopiedAttachments<T>(source:Project,target:Project,srcRoot:s
     return {...ref,fileId,versionId:versionId??ref.versionId};
   }
   function remapBlock(block:Block):Block{
-    if(block.kind==='script'&&!block.fileId)return block;
+    if(isUnboundAttachment(block))return block;
     if('fileId' in block)return remap(block);
     if(block.kind==='simulation')return {...block,fileRefs:block.fileRefs.map(remap)};
     if(block.kind==='reference'&&block.frozenSnapshot)return {...block,frozenSnapshot:remapBlock(block.frozenSnapshot)};

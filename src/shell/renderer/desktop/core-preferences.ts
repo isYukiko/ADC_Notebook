@@ -11,13 +11,23 @@ export function wave(i:number) {
   return '<svg viewBox="0 0 510 152" preserveAspectRatio="none" aria-hidden="true"><path d="'+d+'" fill="none" stroke="currentColor" stroke-width="4"/></svg>';
 }
 
-export function pref(key:string){return 'adc:'+sessionState.currentState?.libraryRoot+':'+key}
+export function pref(key:string){
+  const s=sessionState.currentState;
+  return 'adc:'+(s?.extensionEditor?.preferencesRoot??s?.libraryRoot)+':'+key;
+}
 
 export function stored<T>(key:string,fallback:T):T{
-  try{return JSON.parse(localStorage.getItem(pref(key))??'null')??fallback}catch{return fallback}
+  try{
+    const id=pref(key);
+    const override=sessionState.currentState?.extensionEditor?sessionStorage.getItem(id):null;
+    return JSON.parse(override??localStorage.getItem(id)??'null')??fallback;
+  }catch{return fallback}
 }
 
 export function persist(key:string,value:unknown){
-  try{localStorage.setItem(pref(key),JSON.stringify(value));return true}
+  try{
+    const target=sessionState.currentState?.extensionEditor?sessionStorage:localStorage;
+    target.setItem(pref(key),JSON.stringify(value));return true;
+  }
   catch{tip('Unable to save local preferences.');return false}
 }

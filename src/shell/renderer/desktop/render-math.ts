@@ -1,5 +1,5 @@
 import type {ViewBlock} from './contracts.js';
-import {docView, el, pagePane} from './runtime.js';
+import {docView, el, pagePane, pick} from './runtime.js';
 import {esc} from './ui-icons.js';
 
 export const formulaHtml=new Map<string,string>();
@@ -137,6 +137,11 @@ export function forgetDisplays(parent:Element){
 export function createEquationContent(block:ViewBlock){
   const content=document.createElement('div');
   content.className='equation-content';
+  if(block.tex===''){
+    content.classList.add('empty-equation');
+    content.textContent=pick('Equation · Double-click to edit','公式 · 双击编辑');
+    return content;
+  }
   content.innerHTML=equationHtml(block);
   watchDisplay(content,block.tex??'');
   return content;

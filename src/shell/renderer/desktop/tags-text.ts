@@ -1,19 +1,18 @@
+import {annotation} from '../../../tags/identity.js';
 import type {ViewBlock} from './contracts.js';
 import {focusHeading, focusResult, revealInsertion, runAction} from './core-commands.js';
 import {refreshFormat} from './core-formats.js';
-import {patchField} from './render-field.js';
+import {paintField,patchField} from './render-field.js';
 import {commitDraft, wireImeDraftInput} from './core-drafts.js';
 import {formatsByField} from './core-formats.js';
-import {stored} from './core-preferences.js';
-import {type Group, starter} from './extensions-groups.js';
-import {extensionNames, extensionStyle} from './extensions-library.js';
+import {customTools, extensionStyle} from './extensions-library.js';
 import {selectTag} from './interaction-block-actions.js';
 import {addTag, insertHeading, insertTextTag, insertionPoint} from './interaction-insert.js';
 import {editorPoint} from './interaction-point.js';
 import {clearSelection, selectCard} from './interaction-selection.js';
 import {renderBody} from './render-math.js';
 import {renderedBlocks} from './render-reuse.js';
-import {WIRED_TAG_IDS, api, el, interaction, isBrowseMode, isDocReadOnly, sessionState, t} from './runtime.js';
+import {editorPolicy, api, el, interaction, isBrowseMode, isDocReadOnly, pick, sessionState, t} from './runtime.js';
 import {editPreview, positionCaret, sourceOffset} from './tags-caret.js';
 import {equationPicker, followEquation, formula} from './tags-equation.js';
 import {type Language, languages} from './tags-language.js';
@@ -21,7 +20,7 @@ import {normalizeFieldValue} from './tags-math-input.js';
 import {button, hideContextMenu, tip} from './ui-dialogs.js';
 import {type BodyContent, paragraphInsert, rememberSelection} from './ui-format-selection.js';
 import {esc, icon} from './ui-icons.js';
-import {headingLevel, tagTone, tags} from './ui-tool-schema.js';
+import {builtinTools, contentTools, headingLevel, headingTools, supportsTool, tagTone, tags, toolName, annotationColor} from './ui-tool-schema.js';
 
 function codeLanguage(name:string){
     const key=name.toLowerCase().replace(/[\s_-]/g,'');
@@ -35,10 +34,9 @@ function clipboardBlock(data:DataTransfer):BodyContent|File|null {
   const fenced=/^\s*\x60{3}([^\n\x60]*)\n([\s\S]*?)\n?\x60{3}\s*$/.exec(text);
   if(fenced)return {kind:'code',language:codeLanguage(fenced[1]!),code:fenced[2]!};
   const image=Array.from(data.files).find(file=>file.type.startsWith('image/'));
-  // Word wraps a standalone drawing in an empty HTML layout table.
-  if(image&&!text.trim()&&!text.includes('\t'))return image;
-  const grid=TableEditing.clipboardTable(text,data.getData('text/html'));
+  const grid=TableEditing.clipboardTable(text,data.getData('text/html'),{image:!!image});
   if(grid)return {kind:'table',...grid};
+  if(image&&!text.trim()&&!text.includes('\t'))return image;
   // Inspect inert markup only. Never mount clipboard HTML or load external images.
   const template=document.createElement('template');
   template.innerHTML=data.getData('text/html');
@@ -73,19 +71,16 @@ function quickTags(ta:HTMLTextAreaElement,section:string,block:string,
   menu.innerHTML='<input type="search" placeholder="'+esc(t('Find a Tag'))+'" aria-label="'+esc(t('Find a Tag'))+'" autocomplete="off"><div role="listbox"></div>';
   el('adcn').append(menu);
   const query=menu.querySelector('input')!,list=menu.querySelector('div')!;
-  const options=Object.entries(tags).filter(([id])=>WIRED_TAG_IDS.has(id))
-    .map(([id,[rawName,svg,color]])=>{
-      const style=['tag-sim','tag-spec','tag-debug','tag-layout'].includes(id)?extensionStyle(rawName):undefined;
-      return {id,name:style?.name??t(rawName),rawName,svg:style?.icon??svg,color:style?.color??tagTone(id,color)};
-    });
-  extensionNames().forEach((rawName,i)=>{
-    if(rawName==='Layout')return;
-    const {name,icon:svg,color}=extensionStyle(rawName);
-    options.push({id:'extension-'+i,name,rawName,svg,color});
+  const options=[...headingTools(),...contentTools].map(id=>{
+    const [rawName,svg,color]=tags[id]!;
+    return {id,name:toolName(id),rawName,svg,color:tagTone(id,color)};
   });
-  stored<Group[]>('groups',[starter]).forEach((group,i)=>options.push({
-    id:'group-'+i,name:t(group.name),rawName:group.name,svg:'Folder',color:group.color
-  }));
+  if(editorPolicy().extensions){
+    for(const {id,key:rawName} of [...builtinTools.map(id=>({id,key:tags[id]![0]})),...customTools()]){
+      const {name,icon:svg,color}=extensionStyle(rawName);
+      options.push({id,name,rawName,svg,color});
+    }
+  }
   const close=(restore=false)=>{
     closeQuickTags=undefined;
     menu.remove();
@@ -103,10 +98,10 @@ function quickTags(ta:HTMLTextAreaElement,section:string,block:string,
     if(!ta.isConnected)return;
     const point=insertionPoint(block);
     if(!point||point.section?.id!==section)return;
-    if(id==='tag-conclusion'&&heading&&!ta.value){
+    if(id==='tag-field'&&!ta.closest('.field-card')&&heading&&!ta.value){
       void runAction(async()=>{
-        const result=await api.edit({action:'convert',section,block,kind:'conclusion'});
-        return focusResult(result,'blk:'+block);
+        const result=await api.edit({action:'convert',section,block,kind:'field',fieldColor:annotationColor()});
+        return result.ok?{...result,selectInserted:block}:result;
       });return;
     }
     const level=headingLevel(id);
@@ -254,7 +249,7 @@ function wireParagraph(ta:HTMLTextAreaElement,owner:()=>string,block:string){
       return;
     }
     const match=/^(#{1,4})(?:[ \t]+(.*))?$/.exec(line);
-    if(match&&(e.key==='Enter'||match[2]===undefined)){
+    if(match&&supportsTool('sec-h'+match[1]!.length)&&(e.key==='Enter'||match[2]===undefined)){
       e.preventDefault();
       insert({kind:'heading',level:match[1]!.length as 1|2|3|4,title:match[2]?.trim()??''},start,pos);
       return;
@@ -336,14 +331,48 @@ export function mountParagraph(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,
   // Only new previews may start with an estimated height. Switching previously
   // laid-out paragraphs to content-visibility:auto would discard their heights.
   if(deferMath)preview.classList.add('windowed-text');
-  renderBody(preview,blk.html,deferMath?blk.text:undefined);
+  if(!annotation(blk)||blk.text)renderBody(preview,blk.html,deferMath?blk.text:undefined);
 
   const ta = document.createElement('textarea');
   ta.className = 'adcn-textarea';
   ta.value = blk.text;
   const align=(block:ViewBlock)=>{ta.style.textAlign=preview.style.textAlign=block.alignment??''};
   align(blk);
-  ta.placeholder = blk.kind === 'conclusion' ? 'Enter a conclusion...' : 'Enter text, e.g. Gain $A_0$...';
+  ta.placeholder = blk.kind === 'conclusion' ? t('Enter an annotation...') : 'Enter text, e.g. Gain $A_0$...';
+  const settings=annotation(blk);
+  if(settings){
+    blkEl.classList.add('field-card');
+
+    const title=document.createElement('div');
+    title.className='field-title';
+    title.onclick=e=>selectTag(e,blkEl,owner(),blk.id);
+    title.ondblclick=()=>{if(!isBrowseMode()&&!ta.readOnly)ta.focus({preventScroll:true})};
+    blkEl.append(title);
+    const fill=document.createElement('button');
+    fill.type='button';
+    fill.className='field-default-action';
+    fill.textContent=pick('Use Default','填入默认值');
+    fill.onmousedown=e=>{e.preventDefault();e.stopPropagation()};
+    fill.onclick=e=>{
+      e.stopPropagation();
+      const value=preview.dataset.defaultValue;
+      if(!value||ta.value||ta.readOnly||isBrowseMode()||isDocReadOnly())return;
+      ta.focus({preventScroll:true});
+      document.execCommand('insertText',false,value);
+    };
+    title.before(fill);
+    const syncFill=()=>{fill.hidden=!!ta.value};
+    ta.addEventListener('input',syncFill);
+    ta.addEventListener('focus',syncFill);
+    ta.addEventListener('keydown',e=>{
+      if(e.key!=='Tab'||e.isComposing||e.ctrlKey||e.metaKey||e.altKey||ta.readOnly)return;
+      e.preventDefault();
+      const fields=Array.from(document.querySelectorAll<HTMLTextAreaElement>('#doc-view .field-card textarea'))
+        .filter(n=>!n.closest('[hidden]')&&n.getClientRects().length);
+      const next=fields[fields.indexOf(ta)+(e.shiftKey?-1:1)];
+      if(next){next.focus({preventScroll:true});next.scrollIntoView({block:'nearest',inline:'nearest'})}
+    });
+  }
   if(blk.formatRuns)formatsByField.set(ta,blk.formatRuns);
   const reset=wireImeDraftInput(
     ta,
@@ -356,7 +385,8 @@ export function mountParagraph(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,
       if (nextBlk) {
         align(nextBlk);
         formatsByField.set(ta,nextBlk.formatRuns??[]);
-        renderBody(preview,nextBlk.html);
+        if(annotation(nextBlk)&&!nextBlk.text)preview.replaceChildren();
+        else renderBody(preview,nextBlk.html);
         if(ta.value===nextBlk.text){
           blk=nextBlk;renderedBlocks.set(blkEl,nextBlk);
         }
@@ -392,4 +422,5 @@ export function mountParagraph(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,
   preview.ondblclick=e=>editPreview(e,ta,preview);
   blkEl.appendChild(ta);
   blkEl.appendChild(preview);
+  if(settings)paintField(blkEl,settings,ta);
 }

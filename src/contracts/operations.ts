@@ -39,6 +39,7 @@ export type DocumentPatch =
     }
   | {
       readonly op: 'move_section';
+      readonly rootLevel?: SectionLevel;
       readonly sectionId: SectionId;
       readonly fromParentId: SectionId | null;
       readonly fromIndex: number;

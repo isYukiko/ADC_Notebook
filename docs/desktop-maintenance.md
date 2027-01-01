@@ -153,6 +153,14 @@ if ($LASTEXITCODE -ne 0) { throw 'Window regression failed' }
 
 [打包器](../src/release/package-portable.ts)生成便携目录、第三方许可、发布说明、校验清单和三份用户手册。`checksums.sha256` 只覆盖可执行文件、主进程入口、页面入口和 KaTeX 样式。分发 ZIP 时另行压缩整个程序目录，并逐文件比对解压内容。测试资料库和配置应留在压缩包外。
 
+后续便携版压缩包统一命名为 `adc_notebook.zip`，保留包内的 `app/` 目录。以下命令沿用上面的独立构建目录。
+
+```powershell
+$archive = Join-Path $trial 'adc_notebook.zip'
+Compress-Archive -LiteralPath $package -DestinationPath $archive
+Get-FileHash -LiteralPath $archive -Algorithm SHA256
+```
+
 ## 媒体布局复测
 
 1. 新建 H1，粘贴一张 240 × 120 的合成图片和一张两列两行数据的表格。确认图片居中，表格靠左。先把表格缩到 320 px。

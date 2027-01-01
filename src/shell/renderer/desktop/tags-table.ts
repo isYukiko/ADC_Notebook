@@ -20,6 +20,7 @@ import {
 import {priorTracks, syncTracks} from './render-tracks.js';
 import {spread} from './render-zoom.js';
 import {api, interaction, isDocReadOnly, sessionState} from './runtime.js';
+import {standardColors} from './ui-palette.js';
 import {wireMedia} from './tags-images.js';
 import {branch, placeMenu, popup, showPanel, tip} from './ui-dialogs.js';
 import {paints, palette} from './ui-formatting.js';
@@ -192,7 +193,7 @@ export function mountTable(blkEl:HTMLElement,blk:ViewBlock,owner:()=>string,docu
     enqueue:enqueueDocument,
     memoryKey:JSON.stringify([documentId,blk.id]),
     pinSelection:key=>pinTable(table,key),
-    axes:!!blk.tags.showCoordinates,readOnly:()=>isDocReadOnly(),data:blk.computed!,tip,show:showPanel,
+    axes:!!blk.tags.showCoordinates,readOnly:()=>isDocReadOnly(),data:blk.computed!,tip,show:showPanel,standardColors,
     spans:blk.spans,styles:blk.cellStyles,paints,palette,popup,branch,place:placeMenu,
     commit:async(keys,change)=>{
       if(!await draftsReady()||!blkEl.isConnected)return;

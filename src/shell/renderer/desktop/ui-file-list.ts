@@ -1,3 +1,4 @@
+import {listedInFiles} from '../../../tags/identity.js';
 import {tagFilter} from './core-view-state.js';
 import type {DesktopViewStateLike} from './contracts.js';
 import {el, interaction, pick, t} from './runtime.js';
@@ -7,7 +8,7 @@ export const fileRows=new Map<string,HTMLButtonElement>();
 // Files and Filter share the same set of content tags. Headings live in Outline.
 export function* fileBlocks(state?:DesktopViewStateLike|null){
   for(const section of state?.sections??[]){
-    for(const block of section.blocks)if(block.kind!=='paragraph')yield block;
+    for(const block of section.blocks)if(listedInFiles(block))yield block;
   }
 }
 

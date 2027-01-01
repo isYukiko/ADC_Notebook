@@ -17,7 +17,7 @@ export async function openTemplates(){
 
 export function saveTemplate(){
   showPanel('Save as Template','<label for="template-name">'+t('Template Name')+'</label><input id="template-name" maxlength="96"><p class="dim">'+
-    pick('Keep headings, table headers and equations. Clear text, conclusions and table data.','保留标题结构、表头和公式，清空正文、结论和表格数据。')+
+    pick('Keep headings, table headers and equations. Clear text, annotations and table data.','保留标题结构、表头和公式，清空正文、注释和表格数据。')+
     '</p>');
   const input=el('template-name') as HTMLInputElement;
   input.value=sessionState.currentState?.statusBar.documentName??'';

@@ -1,4 +1,5 @@
-import {paragraphAlignment} from '../contracts/model';
+import {printGroups,type AnnotationRow} from './paragraph';
+import {isUnboundAttachment,paragraphAlignment} from '../contracts/model';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
@@ -8,6 +9,7 @@ import { mathWrap, render, tokenize } from '../math';
 import { computeDocumentCaptions } from '../media';
 import { buildOutlineItems } from '../outline';
 import { exportRecord } from '../shell/ic-records';
+import { calculate } from '../tables/engineering';
 import { coveredCells } from '../tables';
 import { texToOmml } from './tex-omml';
 
@@ -261,6 +263,7 @@ function cellBorders(mask=15){
 }
 
 function buildTableXml(table: TableBlock, captions?: Captions): string {
+  const fills = Object.values(table.cellStyles ?? {}).some(style => style.rule) ? calculate(table).fills : undefined;
   const colCount = Math.max(1, table.headers.length);
   const colWidths = (() => {
     if (table.columnWidthsPx && table.columnWidthsPx.length === colCount) {
@@ -314,7 +317,7 @@ function buildTableXml(table: TableBlock, captions?: Captions): string {
           activeVmerge.set(col, { remaining: spanRows - 1, cols: spanCols, borders:table.cellStyles?.[key]?.borders });
         }
         const style = table.cellStyles?.[key];
-        const fill = style?.fill?.replace(/^#/, '').toUpperCase();
+        const fill = (fills?.[key] ?? style?.fill)?.replace(/^#/, '').toUpperCase();
         const align = style?.align ?? (isHeader ? 'center' : undefined);
         const spanWidth = colWidths.slice(col, col + spanCols).reduce((a, b) => a + b, 0);
         const tcPrParts = [
@@ -621,6 +624,30 @@ function buildZip(entries: { name: string; data: Buffer }[]): Buffer {
  * matching the A4 typography, Times New Roman + 宋体 normal text, bold H1-H4 headings,
  * and native editable OOXML Math (OMML) layout of bandgap设计.docx.
  */
+function annotationTable(rows:AnnotationRow[],captions:Captions){
+  const edge=(i:number)=>Math.round(PRINTABLE_WIDTH_TWIPS*i/12);
+  const grid=Array.from({length:12},(_,i)=>'<w:gridCol w:w="'+(edge(i+1)-edge(i))+'"/>').join('');
+  const borders=['top','bottom','left','right','insideH','insideV'].map(k=>'<w:'+k+' w:val="nil"/>').join('');
+  const content=rows.map(row=>{
+    let col=0;
+    const cell=(span:number,body:string)=>{
+      const width=edge(col+span)-edge(col);
+      col+=span;
+      return '<w:tc><w:tcPr><w:tcW w:w="'+width+'" w:type="dxa"/><w:gridSpan w:val="'+span+'"/></w:tcPr>'+body+'</w:tc>';
+    };
+    const cells=row.map(({block,span,name:label})=>{
+      const name=textRuns(label,undefined,{bold:true,color:'000000'});
+      const align=paragraphAlignment(block);
+      const value=tagParagraphs(splitParagraphLines(block.nodes),align?'<w:jc w:val="'+align+'"/>':'',
+        line=>inlineNodesToXml(line,captions,{color:'000000'},edge(span)-216));
+      return cell(span,paragraphXml(name,'<w:keepNext/>')+value);
+    }).join('');
+    return '<w:tr><w:trPr><w:cantSplit/></w:trPr>'+cells+(col<12?cell(12-col,'<w:p/>'):'')+'</w:tr>';
+  }).join('');
+  return '<w:tbl><w:tblPr><w:tblW w:w="'+PRINTABLE_WIDTH_TWIPS+'" w:type="dxa"/><w:tblBorders>'+borders+
+    '</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:bottom w:w="60" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>'+grid+'</w:tblGrid>'+content+'</w:tbl>';
+}
+
 export function writeWord(
   doc: Document,
   project: Project,
@@ -654,8 +681,9 @@ export function writeWord(
       bodyParts.push(paragraphXml(inlineNodesToXml(sec.title, captions),props));
     }
 
-    for (const id of sec.blockIds) {
-      const b = doc.blocks[id]!;
+    for (const b of printGroups(doc,sec.blockIds)) {
+      if(Array.isArray(b)){bodyParts.push(annotationTable(b,captions));continue}
+      const id=b.id;
       const displayWidth = b.tags.wrapEquation === false ? 0 : PRINTABLE_WIDTH_TWIPS;
       if (b.kind === 'table' && b.tags.showLabels) {
         const label = captions.get(id)?.tablePrefix;
@@ -718,7 +746,7 @@ export function writeWord(
             '<w:shd w:val="clear" w:color="auto" w:fill="EFF6FF"/>' +
             '<w:ind w:left="240" w:right="120"/>' +
             '<w:spacing w:before="120" w:after="120" w:line="360" w:lineRule="auto"/>';
-          const label = textRuns('Conclusion: ', undefined, { bold: true, color: '1D4ED8' });
+          const label = textRuns('Annotation: ', undefined, { bold: true, color: '1D4ED8' });
           bodyParts.push(tagParagraphs(splitParagraphLines(b.nodes), pPr,
             (line, i) => (i === 0 ? label : '') + inlineNodesToXml(line, captions, undefined, displayWidth - 240 - 120)));
           break;
@@ -726,6 +754,10 @@ export function writeWord(
 
         case 'math': {
           const num = captions.get(id)?.number;
+          if (!b.tex.trim()) {
+            if (num !== undefined) bodyParts.push(paragraphXml(textRuns(`(${num})`), '<w:jc w:val="right"/>'));
+            break;
+          }
           // Reserve half an em per number character on both sides of the center tab.
           const reserved = num === undefined ? 0 : `(${num})`.length * MATH_EM_TWIPS;
           const tex = wordDisplayTex(b.tex, displayWidth - reserved);
@@ -769,6 +801,7 @@ export function writeWord(
         }
 
         case 'image': {
+          if (isUnboundAttachment(b)) break;
           const file = imagePath(id);
           if (!file || !fs.existsSync(file)) {
             throw new Error('A linked image is missing. Check the library before exporting.');

@@ -442,6 +442,7 @@ export function moveSection(
   sectionId: SectionId,
   targetParentId: SectionId | null,
   targetIndex: number,
+  rootLevel: SectionLevel = 1,
 ): MoveSectionResult {
   const section = doc.sections[sectionId];
   if (!section) {
@@ -469,7 +470,7 @@ export function moveSection(
     }
   }
 
-  const nextLevelNum = targetParentId === null ? 1 : doc.sections[targetParentId]!.level + 1;
+  const nextLevelNum = targetParentId === null ? rootLevel : doc.sections[targetParentId]!.level + 1;
   const subtreeDepth = getSubtreeDepth(doc.sections, sectionId);
   if (nextLevelNum + subtreeDepth > 4) {
     return {

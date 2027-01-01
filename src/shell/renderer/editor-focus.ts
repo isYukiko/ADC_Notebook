@@ -9,7 +9,7 @@ namespace EditorFocus {
   );
   export function textEditor(field:Element|null):field is HTMLTextAreaElement|HTMLInputElement{
     return (field instanceof HTMLTextAreaElement||
-      (field instanceof HTMLInputElement&&field.selectionStart!==null))&&!field.disabled&&!field.readOnly;
+      (field instanceof HTMLInputElement&&field.selectionStart!==null))&&!field.disabled&&!field.readOnly&&!field.hasAttribute('data-cell-ready');
   }
   export function leaveField(field:HTMLInputElement|HTMLTextAreaElement){
     const pos=field.selectionEnd;
@@ -99,6 +99,9 @@ namespace EditorFocus {
       session?.state.blur(field);
       requestModeUpdate();
     },true);
+    document.addEventListener('adc-cell-edit',event=>{
+      if(event.target instanceof HTMLTextAreaElement&&event.target===document.activeElement)focusIn(event.target);
+    });
     panel.addEventListener('close',()=>{
       // Capture close on both the editor panel and its confirmation dialogs.
       const selection=window.getSelection();

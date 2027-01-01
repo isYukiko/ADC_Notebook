@@ -125,8 +125,36 @@ namespace TableEditing {
       return style;
     };
   }
+  // Work only on the inert clipboard fragment, after reading the cell's style.
+  // Word folds long HTML source lines but uses paragraphs and BR for actual breaks.
+  function clipboardCellText(cell:Cell){
+    for(const node of cell.querySelectorAll('style,script,noscript,o\\:p'))node.remove();
+    const walker=document.createTreeWalker(cell,NodeFilter.SHOW_TEXT);
+    for(let node=walker.nextNode();node;node=walker.nextNode()){
+      node.nodeValue=(node.nodeValue??'')
+        .replace(/(?<=[\u3400-\u9fff])[ \t]*\r?\n[ \t]*(?=[\u3400-\u9fff])/g,'')
+        .replace(/[ \t]*\r?\n[ \t]*/g,' ');
+    }
+    for(const br of cell.querySelectorAll('br'))br.replaceWith('\n');
+    const paragraphs=cell.querySelectorAll('p');
+    const value=(el:Element)=>(el.textContent??'').replace(/\u00a0/g,' ').trim();
+    return paragraphs.length?Array.from(paragraphs,value).join('\n'):value(cell);
+  }
+  // Keep Excel's exact text when it has a slot for every column. Word and
+  // stripped HTML fragments may omit the empty slots covered by a merge.
+  function matchesMergedGrid(text:string,grid:Cell[][],width:number,height:number){
+    // Only check positions. Tabs and newlines inside a quoted field are data.
+    const lines=text.replace(/\r\n?/g,'\n').replace(/\n$/,'')
+      .replace(/(^|[\t\n])"(?:[^"]|"")*"(?=[\t\n]|$)/g,(field,sep:string)=>
+        field.length===sep.length+2?sep:sep+'x').split('\n');
+    if(lines.length!==height)return false;
+    return lines.every((line,r)=>{
+      const fields=line.split('\t');
+      return fields.length===width&&fields.every((value,c)=>!value||grid[r]?.[c]!==undefined);
+    });
+  }
   // Excel's CF_HTML fragment can start at <col> or <tr>, inside the table.
-  export function clipboardTable(text:string,html:string){
+  export function clipboardTable(text:string,html:string,options:{image?:boolean;editing?:boolean}={}){
     if(!/<(?:table|tr)\b/i.test(html))return;
     const source=copiedCells(text,html);
     if(source?.tsv)return {tsv:source.tsv,spans:source.spans,styles:source.styles};
@@ -134,16 +162,26 @@ namespace TableEditing {
     template.innerHTML=/<table\b/i.test(html)?html:'<table>'+html+'</table>';
     const table=template.content.querySelector('table');
     if(!table?.rows.length)return;
+    // A standalone Word drawing can be wrapped in an empty layout table.
+    if(!text.trim()&&!text.includes('\t')&&!table.textContent?.trim()&&
+       (options.image||table.querySelector('img,svg,object,v\\:shape')))return;
+    if(options.editing&&text&&!text.includes('\t')&&table.rows.length===1&&table.rows[0]!.cells.length===1)return;
     const styles:Record<string,Style>={},readStyle=clipboardStyles(template.content);
-    const spans:Spans={},until:number[]=[],lines:string[][]=[];
+    const spans:Spans={},until:number[]=[],grid:Cell[][]=[];
     let width=0,height=table.rows.length;
-    const fallback=!text||!text.includes('\t')&&table.rows[0]!.cells.length>1;
+    // Word's plain text loses merged columns and does not quote line breaks.
+    // Sanitized clipboard fragments may retain only the paragraph tags.
+    const word=/urn:schemas-microsoft-com:office:word|Word\.Document|mso-yfti-|MsoNormalTable/i.test(html)
+      ||!!table.querySelector('td p,th p');
+    const useHtml=word||!text.trim()||(!text.includes('\t')&&table.rows[0]!.cells.length>1);
+    const needGrid=useHtml||!!table.querySelector('td[rowspan],th[rowspan],td[colspan],th[colspan]');
     for(let r=0;r<table.rows.length;r++){
       let c=0;
-      const line:string[]=[];
+      const line:Cell[]=[];
       for(const cell of table.rows[r]!.cells){
-        while((until[c]??0)>r)c++;
         const rows=cell.rowSpan||table.rows.length-r,cols=cell.colSpan;
+        // A prior rowspan may occupy the middle of a colspan, not just its first slot.
+        for(let j=c;j<c+cols;j++)if((until[j]??0)>r)c=j+1;
         width=Math.max(width,c+cols);height=Math.max(height,r+rows);
         if(width*height>250000)return;
         const style=readStyle(cell);
@@ -152,17 +190,16 @@ namespace TableEditing {
           spans[r+':'+c]={rows,cols};
           for(let j=c;j<c+cols;j++)until[j]=r+rows;
         }
-        if(fallback){
-          const value=(cell.textContent??'').trim();
-          line[c]=tsvCell(value);
-        }
+        if(needGrid)line[c]=cell;
         c+=cols;
       }
-      if(fallback)lines.push(line);
+      if(needGrid)grid.push(line);
     }
-    if(fallback){
+    if(useHtml||(needGrid&&!matchesMergedGrid(text,grid,width,height))){
       text=Array.from({length:height},(_,i)=>{
-        const row=lines[i]??[];row.length=width;return row.join('\t');
+        const row=grid[i]??[];
+        row.length=width;
+        return row.map(cell=>tsvCell(clipboardCellText(cell))||'""').join('\t');
       }).join('\n')+'\n';
     }
     return {tsv:text,spans:Object.keys(spans).length?spans:undefined,styles:Object.keys(styles).length?styles:undefined};
@@ -174,6 +211,7 @@ namespace TableEditing {
     pinSelection?:(key:string)=>()=>void;
     readOnly?:()=>boolean;
     tip:(message:string)=>void;
+    standardColors:readonly (readonly [string,string,string])[];
     show:(title:string,html:string)=>void;
     spans?:Readonly<Spans>;
     styles?:Readonly<Record<string,Style>>;
@@ -191,6 +229,11 @@ namespace TableEditing {
   const col=(cell:Cell)=>Number(cell.dataset.col);
   const merged=(cell:Cell)=>cell.rowSpan>1||cell.colSpan>1;
   let active:Grid|undefined;
+  // Windows chooses the IME target before keydown. A writable single cell
+  // already owns native focus while Selected, but the grid still owns commands.
+  function editingCell(target:EventTarget|null):target is HTMLTextAreaElement{
+    return target instanceof HTMLTextAreaElement&&!target.hasAttribute('data-cell-ready');
+  }
   let gutterSelection:CellSelection|undefined;
   const grids=new WeakMap<HTMLTableElement,Grid>();
 
@@ -225,6 +268,11 @@ namespace TableEditing {
   }
   export function selection(){
     return active?.selection();
+  }
+  export function refocusCell(cell:HTMLElement){
+    if(!(cell instanceof HTMLTableCellElement)||!active?.table.contains(cell))return false;
+    active.focus(cell);
+    return true;
   }
   export function selectionDimensions(table:HTMLTableElement){
     return active?.table===table?active.dimensions():undefined;
@@ -272,9 +320,12 @@ namespace TableEditing {
     if(!active||!(event.target instanceof Element)||document.querySelector('dialog[open]'))return;
     if(!active.table.contains(event.target)&&event.target!==document.body&&!event.target.closest(cellStatus))return;
     if(active.isReadOnly()){event.stopImmediatePropagation();event.preventDefault();return}
-    const text=event.clipboardData?.getData('text/plain');
-    if(!text||event.target instanceof HTMLTextAreaElement&&!text.includes('\t'))return;
-    event.stopImmediatePropagation();event.preventDefault();active.paste(text,event.clipboardData?.getData('text/html'));
+    const data=event.clipboardData;
+    if(!data)return;
+    const text=data.getData('text/plain'),html=data.getData('text/html');
+    if(active.paste(text,html,editingCell(event.target))){
+      event.stopImmediatePropagation();event.preventDefault();
+    }
   },true);
   const formatKeys=new Map([
     ['Ctrl+B','bold'],['Ctrl+I','italic'],['Ctrl+U','underline'],
@@ -313,6 +364,26 @@ namespace TableEditing {
     private end?:Cell;
     constructor(readonly table:HTMLTableElement,private opts:Options){
       this.indexCells();
+      table.addEventListener('focusout',e=>{
+        if(e.target instanceof HTMLTextAreaElement&&e.target!==document.activeElement)e.target.removeAttribute('data-cell-ready');
+      });
+      const begin=(e:Event)=>{
+        const field=e.target;
+        if(e.defaultPrevented||!(field instanceof HTMLTextAreaElement)||!field.hasAttribute('data-cell-ready'))return;
+        if(e instanceof InputEvent&&!e.inputType.startsWith('insert')){e.preventDefault();return}
+        this.beginInput(field);
+        const original=field.value;
+        field.setSelectionRange(0,original.length);
+        if(e.type==='compositionstart'&&original){
+          // Cancelling a native replacement can leave the selection empty.
+          // Restore it before the draft listener records compositionend.
+          field.addEventListener('compositionend',event=>{
+            if(!event.data&&!field.value)field.value=original;
+          },{capture:true,once:true});
+        }
+      };
+      table.addEventListener('compositionstart',begin,true);
+      table.addEventListener('beforeinput',begin,true);
       table.addEventListener('focusin',e=>{
         const cell=(e.target as Element).closest<Cell>('[data-address]');
         if(cell&&!this.selected.has(cell))this.select([cell],cell);
@@ -324,7 +395,7 @@ namespace TableEditing {
         const cell=target.closest<Cell>('[data-address]');
         if(!cell)return;
         const input=cell.querySelector('textarea')!;
-        if(document.activeElement===input)return;
+        if(document.activeElement===input&&editingCell(input))return;
         e.preventDefault();e.stopPropagation();
         this.select([cell],cell);
         this.edit(cell,e);
@@ -347,6 +418,7 @@ namespace TableEditing {
       return !!this.opts.readOnly?.();
     }
     reset(){
+      this.table.querySelector<HTMLTextAreaElement>('textarea[data-cell-ready]')?.blur();
       this.cancelFill?.();
       this.fillHandle?.remove();
       this.stop();
@@ -355,7 +427,7 @@ namespace TableEditing {
     }
     selection(){
       const id=this.table.closest<HTMLElement>('[data-block]')?.dataset.block;
-      if(!id||!this.selected.size||this.table.contains(document.activeElement)&&document.activeElement instanceof HTMLTextAreaElement)return;
+      if(!id||!this.selected.size||this.table.contains(document.activeElement)&&editingCell(document.activeElement))return;
       const focused=document.activeElement?.closest<Cell>('[data-address]');
       return {id,keys:Array.from(this.selected,address),anchor:this.anchor&&address(this.anchor),
         focus:focused&&this.selected.has(focused)?address(focused):undefined};
@@ -391,12 +463,12 @@ namespace TableEditing {
     private down(event:PointerEvent){
       const target=event.target as Element;
       // Stop Chromium focusing the textarea before the cell menu opens.
-      if(event.button===2&&target.closest('[data-address]')&&target!==document.activeElement)event.preventDefault();
+      if(event.button===2&&target.closest('[data-address]')&&(target!==document.activeElement||!editingCell(target)))event.preventDefault();
       if(event.button!==0||!event.isPrimary)return;
       if(target.closest('button'))return;
       const cell=target.closest<Cell>('[data-address]');
       if(!cell)return;
-      if(target instanceof HTMLTextAreaElement&&target===document.activeElement&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey)return;
+      if(editingCell(target)&&target===document.activeElement&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey)return;
       event.preventDefault();
       if(event.shiftKey&&this.anchor){
         event.preventDefault();this.range(this.anchor,cell);
@@ -412,9 +484,7 @@ namespace TableEditing {
       }
       // Focus after extending the range so focusin cannot replace its anchor.
       this.axisStart=undefined;this.partialAxis=false;
-      const focus=this.selected.has(cell)?cell:this.anchor!;
-      focus.tabIndex=-1;
-      focus.focus({preventScroll:true});
+      this.focus(this.selected.has(cell)?cell:this.anchor!);
     }
     private move(event:PointerEvent){
       if(!this.start)return;
@@ -477,7 +547,6 @@ namespace TableEditing {
       const frame=this.table.parentElement!;
       const preview=document.createElement('div');
       preview.className='fill-preview';preview.hidden=true;frame.append(preview);
-      const scale=frame.getBoundingClientRect().width/frame.offsetWidth;
       let axis:'row'|'col'='row',end:number|undefined;
       const move=(ev:PointerEvent)=>{
         const first=a.getBoundingClientRect(),last=b.getBoundingClientRect();
@@ -502,8 +571,13 @@ namespace TableEditing {
         const top=vertical?Math.min(first.top,t.top):first.top;
         const right=vertical?last.right:Math.max(last.right,t.right);
         const bottom=vertical?Math.max(last.bottom,t.bottom):last.bottom;
-        Object.assign(preview.style,{left:(left-frameRect.left)/scale+'px',top:(top-frameRect.top)/scale+'px',
-          width:(right-left)/scale+'px',height:(bottom-top)/scale+'px'});
+        // Keep both axes in the frame's coordinate space. Inferring zoom from
+        // rounded offsetWidth accumulates vertical error on tall tables.
+        const xPercent=100/frameRect.width,yPercent=100/frameRect.height;
+        Object.assign(preview.style,{
+          left:(left-frameRect.left)*xPercent+'%',top:(top-frameRect.top)*yPercent+'%',
+          width:(right-left)*xPercent+'%',height:(bottom-top)*yPercent+'%'
+        });
         preview.hidden=false;
       };
       const cancel=()=>{
@@ -584,12 +658,27 @@ namespace TableEditing {
     }
     private edit(cell:Cell,pointer?:MouseEvent){
       const input=cell.querySelector('textarea')!;
-      input.focus({preventScroll:true});
+      this.beginInput(input);
       const hit=pointer&&document.caretPositionFromPoint?.(pointer.clientX,pointer.clientY);
       const offset=hit?.offsetNode===input?hit.offset:input.value.length;
       input.setSelectionRange(offset,offset);
     }
-    private focus(c:Cell){
+    private beginInput(input:HTMLTextAreaElement){
+      input.removeAttribute('data-cell-ready');
+      if(document.activeElement===input){
+        input.dispatchEvent(new CustomEvent('adc-cell-edit',{bubbles:true}));
+      }else input.focus({preventScroll:true});
+    }
+    focus(c:Cell){
+      const input=c.querySelector('textarea');
+      if(this.selected.size===1&&this.anchor===c&&!this.isReadOnly()&&input&&!input.disabled&&!input.readOnly){
+        // Esc and navigation at the edge of the table must finish the previous draft.
+        if(document.activeElement===input&&editingCell(input))input.blur();
+        input.setAttribute('data-cell-ready','');
+        input.focus({preventScroll:true});
+        input.setSelectionRange(0,0);
+        return;
+      }
       c.tabIndex=-1;c.focus({preventScroll:true});
     }
     update(data:Data,styles:Options['styles'],structure?:Pick<Options,'spans'>){
@@ -607,7 +696,8 @@ namespace TableEditing {
     }
     key(e:KeyboardEvent){
       if(e.target instanceof HTMLSelectElement||e.target instanceof HTMLButtonElement)return;
-      const editing=e.target instanceof HTMLTextAreaElement;
+      const editing=editingCell(e.target);
+      const ready=e.target instanceof HTMLTextAreaElement&&!editing;
       const key=e.key;
       if(key==='Escape'&&editing&&this.table.contains(e.target)){
         const cell=e.target.closest<Cell>('[data-address]');
@@ -626,6 +716,8 @@ namespace TableEditing {
         }
         return true;
       }
+      if(ready&&(['Backspace','Home','End','PageUp','PageDown'].includes(key)||
+          (e.ctrlKey||e.metaKey)&&key.startsWith('Arrow')))return true;
       if(e.ctrlKey||e.metaKey){
         if(editing||e.shiftKey||e.altKey||e.metaKey)return;
         if(key.toLowerCase()==='a'){this.select(this.cells,this.cells[0]!);return true}
@@ -638,17 +730,14 @@ namespace TableEditing {
         return true;
       }
       if(!this.anchor||e.altKey)return;
-      if(!editing&&this.selected.size===1&&e.target===this.anchor&&!this.isReadOnly()){
+      if(!editing&&this.selected.size===1&&(ready||e.target===this.anchor)&&!this.isReadOnly()){
         if(key==='F2'&&!e.shiftKey){
           this.edit(this.anchor);
           return true;
         }
         if(key.length===1||key==='Process'||key==='Dead'||e.keyCode===229){
-          // Keep the native default action so typing and IME composition replace
-          // the selection as one undoable edit. Cancelled composition keeps the value.
-          const input=this.anchor.querySelector('textarea')!;
-          input.focus({preventScroll:true});
-          input.select();
+          // Never move focus or reset the native range mid-composition.
+          if(!ready)this.focus(this.anchor);
           e.stopImmediatePropagation();
           return;
         }
@@ -726,7 +815,7 @@ namespace TableEditing {
     }
     copySelection(data:DataTransfer,cut=false){
       if(cut&&this.isReadOnly())return false;
-      if(document.activeElement instanceof HTMLTextAreaElement)return false;
+      if(editingCell(document.activeElement))return false;
       const clip=this.clipboard(cut);
       if(!clip?.text)return false;
       data.setData('text/plain',clip.text);
@@ -735,11 +824,15 @@ namespace TableEditing {
       if(cut)this.apply({op:'erase'});
       return true;
     }
-    paste(text:string,html=''){
-      if(!text||this.isReadOnly())return;
+    paste(text:string,html='',editing=false){
+      if(this.isReadOnly())return false;
       const source=copiedCells(text,html);
-      const table=source?.tsv?source:clipboardTable(text,html);
+      const table=source?.tsv?source:clipboardTable(text,html,{editing});
+      if(!text&&!table)return false;
+      // In-cell text editing keeps native caret paste for ordinary text and single cells.
+      if(editing&&text&&!text.includes('\t')&&(!table||source))return false;
       this.apply({op:'paste',text:table?.tsv??text,origin:source?.origin,spans:table?.spans,styles:table?.styles});
+      return true;
     }
     private menu(x:number,y:number,cell:Cell,toolbar=false){
       type Items=[string,()=>void][];
@@ -807,7 +900,7 @@ namespace TableEditing {
       const engLabel=t('Engineering Notation');
       const moreLabel=t('More');
       const actions:Items=[[engLabel,()=>commit({op:'style',style:{engineering:eng!=='true'}})],
-        [t('Conditional Formatting…'),()=>GridTools.rulePanel(this.opts.styles?.[address(cell)]?.rule,this.opts.show,rule=>commit({op:'rule',rule}))],
+        [t('Conditional Formatting…'),()=>GridTools.rulePanel(this.opts.styles?.[address(cell)]?.rule,this.opts.standardColors,this.opts.show,rule=>commit({op:'rule',rule}))],
         [t('Copy Values'),()=>transfer(false,true)]];
       const markEngineering=(container:HTMLElement)=>{
         const toggle=Array.from(container.querySelectorAll('button')).find(b=>b.textContent===engLabel);
@@ -830,7 +923,7 @@ namespace TableEditing {
       main.push([t('Copy'),()=>transfer(false)],[t('Cut'),()=>transfer(true)],[t('Paste'),async()=>{
         try{
           const [item]=await navigator.clipboard.read();
-          if(item?.types.includes('text/plain'))this.paste(await (await item.getType('text/plain')).text(),
+          if(item)this.paste(item.types.includes('text/plain')?await (await item.getType('text/plain')).text():'',
             item.types.includes('text/html')?await (await item.getType('text/html')).text():'');
         }catch{
           try{this.paste(await navigator.clipboard.readText())}catch{this.opts.tip(t('Use Ctrl+V to paste cells.'))}

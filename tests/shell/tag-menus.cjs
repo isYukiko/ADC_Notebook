@@ -1,14 +1,17 @@
 // Run with ADC_SUITE=tag-menus via p0.cjs. All fixtures are local to its isolated profile.
 const assert=require('node:assert/strict');
+const openLegacySimulation=require('./legacy-simulation.cjs');
 
-module.exports=async({p,click,tick,press,fixture,run,record})=>{
+module.exports=async({p,click,tick,press,fixture,run,record,app})=>{
   const menu=p.locator('#adcn-context-menu');
   const item=name=>menu.locator('button:visible').filter({hasText:new RegExp('^'+name+'$')}).first();
   const names=box=>box.locator('button:visible').allTextContents();
+  const noGroupActions=labels=>assert.ok(!labels.some(x=>/Tag Group|标签组/.test(x)),labels.join(', '));
   const gutter=kind=>p.locator('#doc-view .adcn-block-item.'+kind+' > .tag-gutter').first();
   const open=async target=>{
     await target.click({button:'right'});await menu.waitFor();
     const labels=await names(menu);
+    noGroupActions(labels);
     assert.ok(!labels.includes('Undo')&&!labels.includes('Redo'),labels.join(', '));
     assert.equal(await menu.locator('button:disabled').count(),0);
     return labels;
@@ -16,7 +19,10 @@ module.exports=async({p,click,tick,press,fixture,run,record})=>{
   const sub=async label=>{
     await item(label).hover();
     const child=menu.locator('.flyout:visible').first();
-    await child.waitFor();return names(child);
+    await child.waitFor();
+    const labels=await names(child);
+    noGroupActions(labels);
+    return labels;
   };
   const dismiss=async()=>{await press('Escape');await menu.waitFor({state:'hidden'})};
   const mode=()=>p.locator('.editor-mode:visible').innerText();
@@ -71,13 +77,12 @@ module.exports=async({p,click,tick,press,fixture,run,record})=>{
       await lastDelete(labels);
       assert.equal(labels.includes('Change Type'),!['math','image'].includes(kind));
       assert.ok(!labels.some(x=>['Paste Here','Edit Equation','Properties','Resize…','Reset Size','Collapse Section'].includes(x)));
-      if(kind==='math'||kind==='code'){
-        const copy=kind==='math'?'Copy TeX':'Copy Code';
-        assert.ok(!labels.includes(copy));
-        const more=await sub('More');
-        assert.ok(more.length>1&&more.includes(copy));
+      if(kind==='code'){
+        assert.ok(!labels.includes('Copy Code'));
+        assert.deepEqual(await sub('More'),['Copy Code','Change Language']);
       }else{
         assert.ok(!labels.includes('More'));
+        if(kind==='math')assert.ok(labels.includes('Copy TeX'));
         if(kind==='image')assert.ok(labels.includes('Save Image As…'));
         const insert=await sub('Insert Tag');
         assert.ok(insert.includes('Text')&&insert.includes('Math')&&!insert.includes('Simulation'));
@@ -155,7 +160,7 @@ module.exports=async({p,click,tick,press,fixture,run,record})=>{
     await lastDelete(labels);
     assert.deepEqual(await sub('More'),['Engineering Notation','Conditional Formatting…','Copy Values']);
     await press('ArrowDown');await dismiss();
-    assert.ok(await cell('1:1').evaluate(n=>n===document.activeElement));record('cell actions');
+    assert.ok(await cell('1:1').evaluate(n=>n.matches('.cell-picked:is(:focus,:has(> textarea[data-cell-ready]:focus))')));record('cell actions');
     const table=await open(gutter('table'));
     assert.ok(table.includes('Copy Table as TSV')&&table.includes('Transpose Table'));
     assert.ok(!table.some(x=>['Change Type','AutoFit Contents','Resize…','Reset Size','More'].includes(x)));
@@ -179,42 +184,92 @@ module.exports=async({p,click,tick,press,fixture,run,record})=>{
     await press('Control+y');await tick(150);assert.deepEqual(await keys(),swapped);
     record('transpose full selection and history');
   });
+  await run('Confirm custom Extension removal from Tools',async()=>{
+    await fixture('Remove extension',false);await click('#tools-tab');
+    const label='DAC <A> & B';
+    await click('#toolbox-list .extension-create[aria-label="New Extension"]');
+    await p.fill('#extension-name',label);
+    const tool=p.getByRole('button',{name:label,exact:true});
+    const [editor]=await Promise.all([app.waitForEvent('window',{timeout:10000}),p.keyboard.press('Enter')]);
+    editor.setDefaultTimeout(6000);
+    try{
+      await editor.click('#toolbox-list [data-tag="tag-image"]');
+      await editor.locator('#doc-view .image-placeholder').waitFor();
+      await editor.click('#extension-save');
+      await tool.waitFor();
+    }finally{
+      if(!editor.isClosed())await editor.close();
+    }
+    const start=async()=>{
+      assert.deepEqual(await open(tool),['Edit Template','Properties','Remove from Tools']);
+      const remove=item('Remove from Tools');
+      assert.equal(await remove.evaluate(b=>getComputedStyle(b).color),'rgb(190, 53, 68)');
+      await remove.click();await p.locator('#panel[open]').waitFor();
+      assert.ok((await p.innerText('#details')).includes(label));
+      assert.equal(await p.locator('#panel-actions [data-close]:focus').count(),1);
+      assert.equal(await p.locator('#panel-actions button.danger').innerText(),'Remove');
+    };
+    await start();await press('Escape');await tool.waitFor();record('escape');
+    await start();await click('#panel-actions [data-close]');await tool.waitFor();record('cancel');
+    await start();await click('#panel-actions button.danger');await tool.waitFor({state:'detached'});
+    assert.deepEqual(await open(p.locator('[data-tag="tag-sim"]').first()),['Edit Template','Properties']);
+    await dismiss();record('remove custom only');
+  });
   await run('Tools and Extension menus',async()=>{
     await fixture('Extension menus',false);await click('#tools-tab');
     const tool=id=>p.locator('[data-tag="'+id+'"]').first();
-    assert.deepEqual(await open(tool('group-0')),['Edit','Duplicate','Delete']);
-    await item('Edit').click();
-    await click('#details .sim-palette button[data-color="#ff0000"]');
-    assert.equal(await p.inputValue('#group-color'),'#ff0000');
-    await press('Escape');record('group color');
-    assert.deepEqual(await open(tool('tag-sim')),['Properties']);
+    assert.equal(await p.locator('#toolbox-list [data-tag^="group-"], #toolbox-list [aria-label="New Group"]').count(),0);
+    assert.doesNotMatch(await p.innerText('#toolbox-list'),/Tag Groups|OTA Design/);
+    assert.equal(await p.evaluate(()=>'addGroup' in window.adcNotebook),false);
+    record('no default groups');
+    assert.deepEqual(await open(tool('tag-sim')),['Edit Template','Properties']);
     await item('Properties').click();
     await p.locator('#details .sim-palette button').first().waitFor();
     await press('Escape');record('extension properties');
-    await tool('tag-sim').click();
-    const form=p.locator('form.simulation-panel');
-    const popup=p.locator('.sim-tag-menu:visible');
-    const input=form.locator('.sim-field textarea').first();
-    await input.dblclick();await input.fill('abcdef');
-    const visible=form.locator('.sim-field:visible'),count=await visible.count();
-    await editMenu(input,popup);await press('Delete');
-    assert.equal(await visible.count(),count);assert.equal(await input.inputValue(),'cdef');
-    await input.click({button:'right'});await popup.waitFor();
-    assert.ok(await popup.locator('button').filter({hasText:'Cut'}).isDisabled());
-    await press('Escape');await press('Escape');record('extension text only');
-    for(const selector of ['.sim-heading','.sim-field-head','.sim-template button']){
-      await p.locator('#details '+selector).first().click({button:'right'});await popup.waitFor();
-      assert.deepEqual(await names(popup),selector.includes('template')?['Properties','Delete']:['Delete']);
-      assert.equal(await popup.locator('button.danger').innerText(),'Delete');
-      await press('Escape');record(selector);
-    }
-    await form.locator('.sim-field-head').first().click();
-    await p.locator('#details .sim-settings .sim-save-template').waitFor();
-    await click('#panel-actions .solid');
-    await form.waitFor({state:'hidden'});
-    const extension=await open(p.locator('#doc-view .adcn-block-item:not(.paragraph) > .tag-gutter').first());
-    assert.ok(extension.includes('Extension Properties')&&!extension.includes('Change Type'));
+    await openLegacySimulation(p);
+    const extension=await open(p.locator('#doc-view .ic-record > .tag-gutter').last());
+    assert.ok(!extension.includes('Extension Properties')&&!extension.includes('Change Type')&&!extension.some(x=>x.startsWith('Edit ')));
     await lastDelete(extension);
     await dismiss();record('extension Tag');
+  });
+  await run('Tools and slash ignore legacy Tag Groups and preserve preferences',async()=>{
+    const root=await p.evaluate(async()=>(await window.adcNotebook.getState()).libraryRoot);
+    const prefs={
+      ['adc:'+root+':groups']:JSON.stringify([{name:'Legacy bundle',color:'#3674cc',items:[{type:'sim',fields:{Module:'OTA'}}]}]),
+      ['adc:'+root+':extension-names']:JSON.stringify(['Existing extension'])
+    };
+    const previous=await p.evaluate(prefs=>{
+      const old=Object.keys(prefs).map(key=>[key,localStorage.getItem(key)]);
+      for(const [key,value] of Object.entries(prefs))localStorage.setItem(key,value);
+      return old;
+    },prefs);
+    const reload=async()=>{
+      await p.reload();
+      await p.waitForFunction(()=>typeof window.__adcnRenderFromMain==='function'&&document.querySelector('#toolbox-list [data-tag]'));
+    };
+    try{
+      await reload();
+      await fixture('Legacy preferences',false);await click('#tools-tab');
+      const check=async selector=>{
+        const box=p.locator(selector);
+        await box.locator('[data-tag="tag-sim"]').waitFor();
+        assert.equal(await box.locator('[data-tag="extension-0"]').textContent(),'Existing extension');
+        assert.equal(await box.locator('[data-tag^="group-"]').count(),0);
+        assert.doesNotMatch(await box.innerText(),/Tag Groups|Legacy bundle/);
+        record(selector);
+      };
+      await check('#toolbox-list');
+      await p.locator('#doc-view .paragraph textarea').first().focus();await press('Home');await press('/');
+      await check('#quick-tags');
+      await p.fill('#quick-tags input','Legacy bundle');
+      assert.equal(await p.locator('#quick-tags [data-tag]').count(),0);
+      await press('Tab');
+      for(const [key,value] of Object.entries(prefs))assert.equal(await p.evaluate(k=>localStorage.getItem(k),key),value);
+    }finally{
+      await p.evaluate(old=>{
+        for(const [key,value] of old)if(value===null)localStorage.removeItem(key);else localStorage.setItem(key,value);
+      },previous);
+      await reload();
+    }
   });
 };

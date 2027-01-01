@@ -1,13 +1,10 @@
-import type {Input} from './contracts.js';
+import {tagKind,canConvert,conversionTargets} from '../../../tags/identity.js';
 import {runAction} from './core-commands.js';
-import {stored} from './core-preferences.js';
-import {folded} from './core-view-state.js';
-import {scriptVersions, starter} from './extensions-groups.js';
-import {recordForm} from './extensions-records.js';
+import {scriptVersions} from './extensions-groups.js';
 import {pickTag, reshapeTextTags} from './interaction-block-actions.js';
 import {tagCommand} from './interaction-clipboard.js';
 import {removeTags} from './interaction-delete.js';
-import {addTag} from './interaction-insert.js';
+import {addTag, insertionPoint} from './interaction-insert.js';
 import {
   canMergeText,
   headingOnlyAction,
@@ -18,7 +15,6 @@ import {
   tagNodes
 } from './interaction-selection.js';
 import {
-  WIRED_TAG_IDS,
   api,
   contextMenuEl,
   el,
@@ -32,19 +28,16 @@ import {
 } from './runtime.js';
 import {equationPicker, formula} from './tags-equation.js';
 import {mediaControls} from './tags-image-controls.js';
-import {saveImageAs} from './tags-images.js';
-import {branch, button, details, hideContextMenu, panel, panelActions, placeMenu, showPanel, tip} from './ui-dialogs.js';
+import {fillImagePlaceholder, saveImageAs} from './tags-images.js';
+import {branch, button, hideContextMenu, placeMenu, tip} from './ui-dialogs.js';
 import {bindEditorMenu} from './ui-editor-menu.js';
-import {applyFold} from './ui-folding.js';
 import {esc} from './ui-icons.js';
 import {openProperties, promoteParagraph} from './ui-properties.js';
-import {schema, tagName, tags} from './ui-tool-schema.js';
-import {groupEditor, styleDialog} from './ui-tools.js';
+import {contentTools, headingLevels, supportsTool, tagName, templateSlot, toolName, annotationColor} from './ui-tool-schema.js';
 
 export const exportButton=el('export-menu') as HTMLButtonElement;
 
 // Extensions and groups are inserted from Tools or the slash menu.
-const contentTools=['tag-paragraph','tag-math','tag-image','tag-table','tag-code','tag-conclusion'];
 
 export function bindTagMenus(){
   bindEditorMenu(sheet,event=>{
@@ -123,6 +116,7 @@ export function showContextMenu(
   const selectedText=window.getSelection()?.toString()??'';
   const selected=selectedTags();
   const multi=selected.length>1;
+  const hasImage=block?.kind==='image'&&!block.imagePlaceholder;
   const properties=()=>{
     if(el('pane-right').hidden||!el('properties-tab').classList.contains('sel'))action('Properties',openProperties);
   };
@@ -140,7 +134,7 @@ export function showContextMenu(
     caption.textContent=multi?pick(selected.length+' tags',selected.length+' 个标签'):block?tagName(block):pick('Heading '+section.number,'标题 '+section.number);
     menu.append(caption);
     if(selectedText)action('Copy',()=>void copyText(selectedText));
-    action(multi?pick('Copy Tags','复制多个标签'):block?.kind==='image'?'Copy Image':pick('Copy Tag','复制标签'),()=>void tagCommand('copy'));
+    action(multi?pick('Copy Tags','复制多个标签'):hasImage?'Copy Image':pick('Copy Tag','复制标签'),()=>void tagCommand('copy'));
     if(!multi){
       if(block?.record){
         const record=block.record;
@@ -150,7 +144,7 @@ export function showContextMenu(
         if(record.type==='pvt'&&record.fields.Results)action('Copy Results',()=>void copyText(record.fields.Results!));
       }else if(block?.kind==='math'){
         action('Copy TeX',()=>void copyText(block.tex??''));
-      }else if(doc&&block?.kind==='image'){
+      }else if(doc&&hasImage){
         action('Save Image As…',()=>void saveImageAs(doc,block.id));
       }else if(block?.kind==='code'){
         action('Copy Code',()=>void copyText(field?.value??block.text));
@@ -165,7 +159,6 @@ export function showContextMenu(
     show();return;
   }
   const media=multi?undefined:mediaControls.get(node);
-  const index=block?section.blocks.indexOf(block)+1:0;
   const addDelete=()=>action(multi?'Delete Selected Tags':block?'Delete Block':headingOnlyAction(section.id)?'Delete Heading':'Delete Section',
     ()=>void removeTags(multi?selected:[node])).classList.add('menu-break');
 
@@ -183,7 +176,7 @@ export function showContextMenu(
   menu.append(caption);
   const transfer=row();
   const noun=multi?' Tags':' Tag';
-  action(!multi&&block?.kind==='image'?'Copy Image':'Copy'+noun,()=>void tagCommand('copy'),transfer);
+  action(!multi&&hasImage?'Copy Image':'Copy'+noun,()=>void tagCommand('copy'),transfer);
   action('Cut'+noun,()=>void tagCommand('cut'),transfer);
   if(sessionState.currentState?.tagClipboard)action('Paste Here',()=>void tagCommand('paste',node,true),transfer);
   textAction();
@@ -191,26 +184,27 @@ export function showContextMenu(
   if(!multi){
     const more:Choice[]=[];
     const changes:[string,()=>void][]=[];
-    if(block&&['paragraph','conclusion','code'].includes(block.kind)){
-      for(const kind of ['paragraph','conclusion','code'] as const){
-        if(kind!==block.kind)changes.push([t(tags['tag-'+kind]![0]),()=>void runAction(()=>
-          api.edit({action:'convert',section:sectionId,block:block.id,kind}))]);
+    if(block&&canConvert(block)){
+      const current=tagKind(block);
+      for(const kind of conversionTargets){
+        if(!supportsTool('tag-'+kind))continue;
+        if(kind!==current)changes.push([toolName('tag-'+kind),()=>void runAction(()=>
+          api.edit({action:'convert',section:sectionId,block:block.id,kind,fieldColor:kind==='field'?annotationColor():undefined}))]);
       }
     }
-    for(const level of [1,2,3,4] as const){
+    for(const level of headingLevels()){
       if(!block&&level!==section.level)changes.push(['H'+level,()=>void runAction(()=>
         api.edit({action:'properties',section:sectionId,tags:section.tags,level}))]);
-      if(block?.kind==='paragraph'&&level<=(section.number?section.level+1:1)){
+      if(block?.kind==='paragraph'&&level<=(section.number?section.level+1:headingLevels()[0])){
         changes.push(['H'+level,()=>promoteParagraph(sectionId,block,level)]);
       }
     }
     submenu('Change Type',changes);
     const insert=(id:string)=>{
-      folded.delete(sectionId);applyFold();
-      addTag(id,sectionId,null,index);
+      const point=insertionPoint(block?.id??sectionId);
+      if(point?.section)addTag(id,point.section.id,null,point.index);
     };
-    const inserts:Choice[]=contentTools.filter(id=>WIRED_TAG_IDS.has(id))
-      .map(id=>[t(tags[id]![0]),()=>insert(id)]);
+    const inserts:Choice[]=contentTools.map(id=>[toolName(id),()=>insert(id)]);
     if(!block&&section.level<4)
       inserts.unshift(['Subheading',()=>addTag('sec-h'+(section.level+1),sectionId,null)]);
     if(field&&(!block||field.matches('.adcn-textarea'))){
@@ -221,15 +215,16 @@ export function showContextMenu(
     properties();
     if(block?.record){
       const record=block.record;
-      action(pick('Edit '+tagName(block),'编辑 '+tagName(block)),()=>recordForm(sectionId,record,undefined,block));
-      if(record.type==='sim')action('Extension Properties',()=>styleDialog(record.extensionName||'Simulation',{section:sectionId,block}));
       const path=record.fields.Path||record.fields.Result;
       if(path)more.push(['Copy Path',()=>void copyText(path)]);
       if(block.versions?.length)more.push([pick('Versions ('+block.versions.length+')','历史版本 ('+block.versions.length+')'),()=>scriptVersions(block)]);
       if(record.type==='pvt'&&record.fields.Results)more.push(['Copy Results',()=>void copyText(record.fields.Results!)]);
     }else if(block?.kind==='math'){
       more.push(['Copy TeX',()=>void copyText(block.tex??'')]);
-    }else if(doc&&block?.kind==='image'){
+    }else if(block?.imagePlaceholder&&!templateSlot('tag-image')&&!isDocReadOnly()){
+      action('Choose file…',()=>void fillImagePlaceholder(node,true));
+      action('Paste an image',()=>void fillImagePlaceholder(node,false));
+    }else if(doc&&hasImage){
       action('Save Image As…',()=>void saveImageAs(doc,block.id));
     }
     if(block?.kind==='code'){
@@ -248,29 +243,6 @@ export function showContextMenu(
       TableEditing.showAlignment(align,block?.alignment??'center',true);
       align.append(' '+align.title);
     }
-    if(block&&Object.hasOwn(schema,block.record?.type??block.kind))more.push(['Save as Tag Group…',()=>{
-      const candidates=section.blocks.slice(section.blocks.indexOf(block));
-      showPanel('Save adjacent blocks',pick(
-        '<p>Start here and include the following blocks. Review defaults before saving. Paths, scripts, results and notes are cleared.</p><label>Number of blocks<input type="number" min="1" max="'+candidates.length+'" value="1"></label>',
-        '<p>从当前块开始包含后续若干块，保存前可确认默认值（路径、脚本、结果和备注会自动清空）。</p><label>包含块数量<input type="number" min="1" max="'+candidates.length+'" value="1"></label>',
-      ));
-      button(panelActions(),t('Review defaults'),()=>{
-        const count=details.querySelector('input')!.valueAsNumber;
-        if(!Number.isInteger(count)||count<1||count>candidates.length){tip('Choose a valid range.');return}
-        const items:Input[]=candidates.slice(0,count).map(b=>{
-          const type=b.record?.type??b.kind;
-          const fields:Record<string,string>={};
-          if(type==='math')fields.TeX=b.tex??'';
-          if(type==='table')fields.Headers=b.headers?.join(',')??'';
-          if(type==='code')fields.Language=b.language??'text';
-          if(type==='spec'||type==='custom')for(const key of Object.keys(b.record!.fields))fields[key]='';
-          if(type==='pvt')fields.Planned=b.record!.fields.Planned??'';
-          return {type,fields};
-        });
-        if(items.some(x=>!Object.hasOwn(schema,x.type))){tip('Exclude attachments or unsupported blocks from the group.');return}
-        panel.close();groupEditor(stored('groups',[starter]),-1,{name:'',color:'#3674cc',items});
-      },'solid');
-    }]);
     if(more.length)submenu('More',more);
   }
   addDelete();

@@ -10,7 +10,7 @@ import {mountMedia} from './tags-images.js';
 import {mountTable} from './tags-table.js';
 import {mountParagraph} from './tags-text.js';
 import {syncCaption} from './ui-properties.js';
-import {tagType} from './ui-tool-schema.js';
+import {editorKind} from './ui-tool-schema.js';
 
 export function createBlock({id:sectionId}:Pick<SectionView,"id">,blk:ViewBlock,documentId:string,loadedImages:Map<string,HTMLImageElement>,deferMath:boolean):HTMLElement{
     const blkEl = document.createElement('div');
@@ -18,7 +18,7 @@ export function createBlock({id:sectionId}:Pick<SectionView,"id">,blk:ViewBlock,
     blkEl.dataset.block=blk.id;
     // A surviving block can move to a new section without being re-mounted.
     const owner=()=>blkEl.closest<HTMLElement>('.adcn-section-card')?.dataset.section??sectionId;
-    blkEl.dataset.kind=tagType(blk);
+    blkEl.dataset.kind=editorKind(blk);
     if(blk.link){
       const link=blk.link;
       const ref=document.createElement('div');ref.className='reference-card';
@@ -39,7 +39,7 @@ export function createBlock({id:sectionId}:Pick<SectionView,"id">,blk:ViewBlock,
         else if(blk.html&&['paragraph','conclusion','table'].includes(link.kind))preview.innerHTML=blk.html;
         else preview.textContent=blk.text;
       }
-    }else if(blk.record)recordView(blkEl,owner,blk,documentId);
+    }else if(blk.record)recordView(blkEl,blk,documentId);
     else if (blk.kind === 'paragraph' || blk.kind === 'conclusion') {
       mountParagraph(blkEl,blk,owner,documentId,deferMath);
 

@@ -1,10 +1,11 @@
+import {revealInsertion} from './core-commands.js';
 import {beginEdit} from './editor-commit.js';
 import {draftsReady} from './core-draft-queue.js';
 import {shortcutHints} from './core-shortcuts.js';
 import {wireSheetDrag} from './interaction-drag-source.js';
 import {editorPoint} from './interaction-point.js';
 import {clearSelection, paintSelection, selectCard, syncTagSelection, tagId, tagNodes} from './interaction-selection.js';
-import {api, interaction, isBrowseMode, isDocReadOnly, pick, sessionState} from './runtime.js';
+import {api, pagePane, interaction, isBrowseMode, isDocReadOnly, pick, sessionState} from './runtime.js';
 import {button, tip} from './ui-dialogs.js';
 import {expandPath} from './ui-folding.js';
 
@@ -26,7 +27,7 @@ export function selectTag(event:MouseEvent,node:HTMLElement,section:string,block
   syncTagSelection(section,block);
 }
 
-export function selectInserted(ids?:string[]){
+export function selectInserted(ids?:string[],reveal=true){
   interaction.replace(ids??[]);
   const inserted=interaction.ids;
   const nodes=tagNodes().filter(node=>inserted.has(tagId(node)));
@@ -35,8 +36,9 @@ export function selectInserted(ids?:string[]){
   if(first){
     interaction.setAnchor(tagId(first));
     const card=first.closest<HTMLElement>('.adcn-section-card')!;
-    expandPath(card);interaction.block=first.dataset.block??null;selectCard(card.dataset.section!);
-    ViewportController.reveal(first);
+    if(reveal)expandPath(card);
+    interaction.block=first.dataset.block??null;selectCard(card.dataset.section!);
+    ViewportController.reveal(first,pagePane);
   }
 }
 
@@ -64,7 +66,8 @@ export async function dropBlocks(ids:string[],section:string,before:string|null,
   const point=editorPoint();
   const commit=beginEdit();
   const result=await api.edit({action:'dragBlocks',ids,section,index,copy});
-  commit(result,{before:point,settle:()=>selectInserted(result.insertedTags)},
+  commit(result,{before:point,prepare:()=>revealInsertion(result.state,section),
+    settle:()=>selectInserted(result.insertedTags,false)},
     {error:()=>tip(result.message??'Cannot drop here.')});
 }
 

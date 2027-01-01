@@ -15,7 +15,8 @@ module.exports=async function({p,click,tick,press,fixture,run,record,app,dir}){
     await click('#save-menu');await click('#adcn-context-menu button:has-text("Save as Template")');
     await p.fill('#template-name',template);
     // Only replace the save handler in this isolated Electron instance.
-    const restore=await app.evaluateHandle(({ipcMain})=>{
+    const restore=await app.evaluateHandle(({BrowserWindow})=>{
+      const ipcMain=BrowserWindow.getAllWindows()[0].webContents.ipc;
       const channel='adc:saveTemplate',handlers=ipcMain._invokeHandlers;
       const original=handlers.get(channel),getState=handlers.get('adc:getState');
       if(!original||!getState)throw Error('Missing template save or state handler');

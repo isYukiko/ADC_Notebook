@@ -3,25 +3,25 @@ import {wireImeDraftInput} from './core-drafts.js';
 import {formatsByField} from './core-formats.js';
 import {addSelectionBar, dropBlocks, selectTag} from './interaction-block-actions.js';
 import {pageAt, wireHeading} from './interaction-drag-source.js';
-import {addTag, insertHeading} from './interaction-insert.js';
+import {addTag, insertHeading, insertionPoint} from './interaction-insert.js';
 import {clearSelection, selectCard, tagId} from './interaction-selection.js';
 import {type HeadingView, renderedHeadings} from './render-reuse.js';
 import {spread} from './render-zoom.js';
-import {WIRED_TAG_IDS, api, interaction, isBrowseMode, outlineCaptions, sessionState} from './runtime.js';
+import {api, interaction, isBrowseMode, sessionState} from './runtime.js';
 import {editPreview, positionCaret} from './tags-caret.js';
 import {formula} from './tags-equation.js';
 import {draftFocus} from './tags-text.js';
 import {button} from './ui-dialogs.js';
 import {toggleFold} from './ui-folding.js';
-import {tones} from './ui-icons.js';
-import {headingLevel, tagTone} from './ui-tool-schema.js';
+import {syncOutlineCaption} from './ui-outline.js';
+import {headingLevel, supportsTool, headingTones, tagTone, templateSlot} from './ui-tool-schema.js';
 
 export function createSectionCard(sec:HeadingView){
   const card = document.createElement('section');
   card.className = `adcn-section-card${sec.id === interaction.section ? ' selected' : ''}`;
   card.dataset.section=sec.id;
   card.dataset.level=String(sec.level);
-  card.style.setProperty('--tone',tagTone('sec-h'+sec.level,tones[sec.level-1]!));
+  card.style.setProperty('--tone',tagTone('sec-h'+sec.level,headingTones[sec.level-1]!));
   card.addEventListener('click',event=>{
     if(!(event.ctrlKey||event.shiftKey))return;
     const target=event.target as Element;
@@ -66,17 +66,19 @@ export function createSectionCard(sec:HeadingView){
     card.classList.remove('drag-over');
     const tagId = ev.dataTransfer?.getData('application/x-adc-tag') || ev.dataTransfer?.getData('text/plain');
     const moved=ev.dataTransfer?.getData('application/x-adc-block');
-    if(!moved&&(!tagId||!WIRED_TAG_IDS.has(tagId)))return;
+    if(!moved&&(!tagId||!supportsTool(tagId)))return;
+    const point=card.classList.contains('closed')?insertionPoint(sec.id):undefined;
+    const destination=point?.section?.id??sec.id;
     const target=ev.target as HTMLElement;
-    const host=target.closest('.adcn-block-item')?.querySelector<HTMLTextAreaElement>('textarea.adcn-textarea') ??
+    const host=point?null:target.closest('.adcn-block-item')?.querySelector<HTMLTextAreaElement>('textarea.adcn-textarea') ??
       (target.closest('.adcn-title-preview,.adcn-section-head')?titleInput:null);
     if(!moved && host && ev.target!==host){
       const preview=target.closest('.adcn-title-preview,.adcn-rich-preview');
       if(preview)positionCaret(host,preview,ev.clientX,ev.clientY);
     }
-    const blocks=sessionState.currentState?.sections.find(s=>s.id===sec.id)?.blocks;
+    const blocks=sessionState.currentState?.sections.find(s=>s.id===destination)?.blocks;
     if(!blocks)return;
-    const before=ev.dataTransfer?.getData('application/x-adc-append')==='1'?null:
+    const before=point||ev.dataTransfer?.getData('application/x-adc-append')==='1'?null:
       ev.dataTransfer?.getData('application/x-adc-before')||
       InsertionResolver.content(card,undefined,sessionState.currentState!.sections,sessionState.currentState!.activeDocumentId!,
         pageAt(ev.clientX,ev.clientY),ev.clientY,spread)?.before||null;
@@ -87,21 +89,21 @@ export function createSectionCard(sec:HeadingView){
         try{ids=JSON.parse(raw)}catch{return}
         if(!Array.isArray(ids)||!ids.includes(moved)||ids.some(id=>typeof id!=='string'))return;
       }
-      void dropBlocks(ids,sec.id,before,ev.ctrlKey);
+      void dropBlocks(ids,destination,before,ev.ctrlKey);
     }else if(tagId&&headingLevel(tagId)){
       const sections=sessionState.currentState?.sections??[];
-      const following=sections[sections.findIndex(s=>s.id===sec.id)+1];
-      insertHeading(headingLevel(tagId)!,before??following?.id??null);
+      const following=sections[sections.findIndex(s=>s.id===destination)+1];
+      insertHeading(headingLevel(tagId)!,before??following?.id??null,point?.unfold);
     }else if(tagId){
       const index=EditorCommands.insertionIndex(blocks,before);
       if(index<0)return;
       // Only inline math uses the pointer's text offset. Display math
       // belongs at the same block boundary as the other tools.
-      if(tagId==='tag-math'&&host instanceof HTMLTextAreaElement){
+      if(tagId==='tag-math'&&host instanceof HTMLTextAreaElement&&!templateSlot(tagId)){
         formula(sec.id,host,{placement:'display',onDisplay:(tex,numbered)=>{
           void insertFromPanel(sec.id,index,()=>api.insertMathBlock(sec.id,tex,index,numbered));
         }});
-      }else addTag(tagId,sec.id,host,index);
+      }else addTag(tagId,destination,host,index);
     }
   });
 
@@ -129,14 +131,14 @@ export function createSectionCard(sec:HeadingView){
   const titleInput = document.createElement('input');
   titleInput.className = 'adcn-input adcn-title-input';
   titleInput.value = sec.titleText;
-  let committed=sec;
+  let {titleText,titleHtml}=sec;
   const syncCaption=()=>{
-    const caption=outlineCaptions.get(sec.id);
-    if(!caption||!titleInput.isConnected)return;
-    if(titleInput.value===committed.titleText)caption.innerHTML=committed.titleHtml;
-    else caption.textContent=titleInput.value;
+    if(!titleInput.isConnected)return;
+    syncOutlineCaption(sec.id,titleHtml,titleInput.value===titleText?undefined:titleInput.value);
   };
   titleInput.addEventListener('input',syncCaption);
+  titleInput.addEventListener('compositionend',syncCaption);
+  titleInput.addEventListener('change',syncCaption);
   if(sec.formatRuns)formatsByField.set(titleInput,sec.formatRuns);
   titleInput.placeholder = 'Section title (supports $...$ inline math)';
   wireImeDraftInput(
@@ -148,8 +150,9 @@ export function createSectionCard(sec:HeadingView){
       const updatedSec = nextState.sections.find((s) => s.id === sec.id);
       if (updatedSec) {
         formatsByField.set(titleInput,updatedSec.formatRuns??[]);
-        renderTitle(updatedSec.titleHtml);
-        committed=updatedSec;
+        titleText=updatedSec.titleText;
+        titleHtml=updatedSec.titleHtml;
+        renderTitle(titleHtml);
         syncCaption();
       }
     },

@@ -1,5 +1,5 @@
 import {ArchiveService,type ArchiveAction} from './archive-service';
-import { app, BrowserWindow, clipboard, dialog, shell, Menu, ipcMain, nativeImage, session } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, shell, Menu, nativeImage, session } from 'electron';
 import * as fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import * as path from 'node:path';
@@ -202,7 +202,20 @@ function clipboardRevision():Promise<string|undefined>{
   });
 }
 
-function registerIpcHandlers(controller: DesktopSessionController): void {
+const templateWindows=new WeakMap<BrowserWindow,BrowserWindow>();
+function restoreTemplate(parent:BrowserWindow){
+  const win=templateWindows.get(parent);
+  if(!win||win.isDestroyed())return false;
+  if(win.isMinimized())win.restore();
+  win.show();
+  win.focus();
+  return true;
+}
+
+function registerIpcHandlers(controller: DesktopSessionController,mainWindow:BrowserWindow): void {
+  // Bind each renderer to its own session. The modal editor never dispatches
+  // commands, undo, clipboard operations or save events to the parent project.
+  const ipcMain=mainWindow.webContents.ipc;
   let tagRevision:string|undefined;
   ipcMain.handle('adc:tagClipboardCurrent',async()=>{
     if(process.platform!=='win32')return true;
@@ -223,6 +236,32 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
     });
   };
   const archives=new ArchiveService(controller);
+  if(!controller.extensionEditor){
+    let editing=false;
+    const restore=()=>{restoreTemplate(mainWindow)};
+    ipcMain.handle('adc:restoreExtension',restore);
+    ipcMain.handle('adc:editExtension',async(_e,key:string,name:string,creating:boolean)=>{
+      if(editing){restore();return false}
+      if(controller.getState().readOnly||!controller.getActiveDocumentAndProject())return false;
+      editing=true;
+      try{return await editExtension(mainWindow,controller.libraryRoot,{key,name,creating,preferencesRoot:controller.libraryRoot})}
+      finally{editing=false}
+    });
+  }
+  if(controller.extensionEditor)editChannel('adc:resetExtension',()=>controller.resetTemplateDraft());
+  editChannel('adc:insertExtension',async(_e,id:string,key:string,before:string|null,fieldColor?:string)=>{
+    try{
+      if(key==='tag-field')return controller.insertStructure(id,before,[{kind:'paragraph',field:DesktopSessionController.newField(fieldColor)}]);
+      if(controller.extensionEditor){
+        if(key!=='tag-image'&&key!=='tag-math')throw Error('Nested extension');
+        return controller.insertStructure(id,before,[{kind:key==='tag-image'?'image':'math'}]);
+      }
+      const {readExtension}=await import('./extension-templates');
+      const tags=readExtension(controller.libraryRoot,key);
+      if(!tags.length)return {ok:false,state:controller.getState(),message:'Right-click the extension and choose Edit Template to create its structure.'};
+      return controller.insertStructure(id,before,tags);
+    }catch{return {ok:false,state:controller.getState(),message:'Unable to open this template.'}}
+  });
   ipcMain.handle('adc:archive',(_e,action:ArchiveAction,id:string)=>archives.request(mainWindow!,action,id));
   controller.onSaveStatus=(project,status,message)=>{
     if(mainWindow&&!mainWindow.isDestroyed()&&!mainWindow.webContents.isDestroyed())
@@ -232,11 +271,11 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
   ipcMain.handle('adc:saveTemplate',(_e,name:string)=>controller.saveTemplate(name));
   ipcMain.handle('adc:listTemplates',()=>controller.listTemplates());
   ipcMain.handle('adc:fromTemplate',(_e,id:string,name:string)=>controller.fromTemplate(id,name));
-  editChannel('adc:addGroup',(_e,id:SectionId)=>controller.addGroup(id));
   ipcMain.handle('adc:resaveEquations',(_e,id:DocumentId)=>controller.resaveEquations(id));
   editChannel('adc:editMathBlock', (_e, id: BlockId, tex: string,numbered?:boolean,wrapEquation?:boolean) => controller.editMathBlock(id, tex,numbered,wrapEquation));
   ipcMain.handle('adc:getState', () => controller.getState());
   editChannel('adc:ic',async (_event,c:import('./ic-records').IcCommand)=>{
+    if(c.action==='record'&&c.block)return {ok:false,message:'Legacy records are read-only.',state:controller.getState()};
     if(c.action==='record'&&c.browse&&c.input.type==='script'){
       const picked=await dialog.showOpenDialog(mainWindow!,{title:'Save a script version',properties:['openFile']});
       return controller.ic(c,picked.canceled?undefined:picked.filePaths[0]);
@@ -272,6 +311,7 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
   editChannel('adc:edit', async (_event, cmd: import('./desktop-session').EditCommand) =>
   {
     if(cmd.action==='body'&&cmd.content.kind==='image'){
+      if(controller.extensionEditor)return {ok:false,message:'Use the Image tool to add a placeholder.',state:controller.getState()};
       try {
         const drawing=await pastedDrawing(cmd.content.data);
         if(!drawing)throw new Error();
@@ -429,24 +469,17 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
   );
   // Extension screenshots and their export paths require PNG. Resolve the
   // original through the same clipboard pipeline as document images first.
-  ipcMain.handle('adc:extensionImage',async (_event,data:Uint8Array)=>{
-    const drawing=await pastedDrawing(data);
-    if(!drawing)return null;
-    if(drawing.format==='svg'||drawing.format==='png')return drawing;
-    const png=drawing.format==='emf'
-      ?await (await import('./word-images')).emfPreview(drawing.data)
-      :nativeImage.createFromBuffer(drawing.data).toPNG();
-    return png?.length?{format:'png',data:png}:null;
-  });
-  editChannel('adc:pasteImage', async (_event, section: SectionId, index: number, data?: Uint8Array) => {
+  editChannel('adc:pasteImage', async (_event, section: SectionId, index: number, data?: Uint8Array,replaceId?:BlockId) => {
     const failure = (message:string) => ({ok:false, message, state:controller.getState()});
+    if(controller.extensionEditor)return failure('Use the Image tool to add a placeholder.');
     try {
       const drawing=await pastedDrawing(data);
       if(!drawing)return failure('Copy an image or screenshot, then press Ctrl+V.');
-      return controller.insertImage(section, 'Clipboard-' + Date.now() + '.'+drawing.format, index, drawing.data);
+      return controller.insertImage(section, 'Clipboard-' + Date.now() + '.'+drawing.format, index, drawing.data,replaceId);
     } catch { return failure('Could not read the clipboard image.'); }
   });
-  editChannel('adc:insertImage', async (event, sectionId: SectionId, index?: number) => {
+  editChannel('adc:insertImage', async (event, sectionId: SectionId, index?: number,replaceId?:BlockId) => {
+    if(controller.extensionEditor)return {ok:false,message:'Use the Image tool to add a placeholder.',state:controller.getState()};
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return controller.insertImage(sectionId);
     const choice = await dialog.showOpenDialog(win, {
@@ -461,14 +494,14 @@ function registerIpcHandlers(controller: DesktopSessionController): void {
           const drawing=await import('./word-images');
           const bytes=await fs.promises.readFile(file);
           if(/\.svg$/i.test(file)?drawing.isSvg(bytes):await drawing.emfPreview(bytes))
-            return controller.insertImage(sectionId,file,index,bytes);
+            return controller.insertImage(sectionId,file,index,bytes,replaceId);
         }
       }catch{/* Invalid or unavailable drawing. */}
       return {ok:false,code:'IMAGE_IMPORT',message:'Choose a valid static SVG or EMF up to 32 MB.',state:controller.getState()};
     }
     if (!/\.(png|jpe?g)$/i.test(file) || nativeImage.createFromPath(file).isEmpty())
       return {ok: false, code: 'IMAGE_IMPORT', message: 'Choose a valid PNG, JPEG, SVG or EMF image.', state: controller.getState()};
-    return controller.insertImage(sectionId, file, index);
+    return controller.insertImage(sectionId, file, index,undefined,replaceId);
   });
   ipcMain.handle('adc:saveImageAs',(event,docId:DocumentId,blockId?:BlockId)=>
     controller.saveImageAs(docId,blockId,async(name,extensions)=>{
@@ -963,7 +996,10 @@ async function runRealUiRegression(
       if(labels().slice(0,6).join('|')!=='Copy Tag|Cut Tag|Paste Here|Change Type|Insert Tag|Properties'||labels().includes('Select All'))
         throw new Error('Heading menu should start with tag actions only');
       menuItem('Insert Tag');
-      menuItem('Conclusion');
+      // Legacy conclusion records remain readable, but Annotation now creates a field.
+      document.body.click();
+      await window.adcNotebook.insertConclusion(document.querySelectorAll('.adcn-section-card')[1].dataset.section,'');
+      await window.__adcnRenderFromMain();
       await waitTick(150);
       const concTextarea = document.querySelector('.adcn-block-item.conclusion textarea');
       concTextarea.focus();
@@ -1147,7 +1183,7 @@ async function runRealUiRegression(
   console.log(JSON.stringify({ realUiRegression: { ...result, ...phase2 }, screenshotPath }));
 }
 
-function createMainWindow(libraryRoot: string): BrowserWindow {
+function editorWindow(parent?:BrowserWindow) {
   const distRoot = path.resolve(__dirname, '..', '..');
   const assets = resolveAssetPaths(distRoot);
   const check = verifyOfflineAssets(assets);
@@ -1155,14 +1191,10 @@ function createMainWindow(libraryRoot: string): BrowserWindow {
     throw new Error(`Offline assets incomplete: ${check.missing.join(', ')}`);
   }
 
-  const isHeadlessSmoke =
-    process.argv.includes('--smoke-exit') ||
-    process.argv.includes('--smoke-verify') ||
-    process.argv.includes('--smoke-real-ui');
-
   const win = new BrowserWindow({
-    width: 1360,
-    height: 860,
+    ...(parent&&{parent,skipTaskbar:true}),
+    width: parent?Math.min(1220,parent.getBounds().width):1360,
+    height: parent?Math.min(810,parent.getBounds().height):860,
     minWidth: 960,
     minHeight: 640,
     title: 'ADC Notebook',
@@ -1193,13 +1225,80 @@ function createMainWindow(libraryRoot: string): BrowserWindow {
     }
   });
 
+  return {win,assets};
+}
+
+async function editExtension(parent:BrowserWindow,root:string,info:NonNullable<DesktopSessionController['extensionEditor']>){
+  const {readExtension,writeExtension}=await import('./extension-templates');
+  const structure=info.creating?[]:readExtension(root,info.key);
+  const scratch=fs.mkdtempSync(path.join(app.getPath('temp'),'adc-extension-'));
+  let controller:DesktopSessionController|undefined,editor:BrowserWindow|undefined;
+  try{
+    const session=controller=await DesktopSessionController.openExtension(scratch,info,structure);
+    if(parent.isDestroyed())return false;
+    const {win,assets}=editorWindow(parent);
+    editor=win;
+    registerIpcHandlers(session,win);
+    let saved=false,finished=false;
+    const closed=new Promise<boolean>(resolve=>win.once('closed',()=>resolve(saved)));
+    win.webContents.ipc.handle('adc:finishExtension',(_event,save:boolean)=>{
+      if(finished)return '';
+      if(save){
+        const active=session.getActiveDocumentAndProject();
+        if(!active)return 'invalid';
+        try{
+          if(!writeExtension(root,info.key,active.document))return 'empty';
+        }catch{return 'invalid'}
+        saved=true;
+      }
+      finished=true;
+      setImmediate(()=>{if(!win.isDestroyed())win.destroy()});
+      return '';
+    });
+    win.webContents.once('render-process-gone',()=>{if(!win.isDestroyed())win.destroy()});
+    await win.loadFile(assets.htmlPath);
+    if(!win.isDestroyed()&&!parent.isDestroyed()){
+      templateWindows.set(parent,win);
+      const dock=(hidden:boolean)=>{
+        if(parent.isDestroyed())return;
+        parent.setEnabled(hidden);
+        parent.webContents.send('adc:templateDock',hidden?info.name:'');
+      };
+      win.on('minimize',()=>{
+        win.hide();
+        dock(true);
+        if(!parent.isDestroyed())parent.focus();
+      });
+      win.on('show',()=>dock(false));
+      win.once('closed',()=>{
+        templateWindows.delete(parent);
+        if(!parent.isDestroyed()){
+          parent.setEnabled(true);
+          parent.webContents.send('adc:templateDock','');
+        }
+      });
+      win.show();
+    }
+    return await closed;
+  }finally{
+    if(editor&&!editor.isDestroyed())editor.destroy();
+    await controller?.shutdown(true).catch(()=>undefined);
+    // Only the unique scratch folder created above is disposable.
+    await fs.promises.rm(scratch,{recursive:true,force:true,maxRetries:3}).catch(()=>undefined);
+  }
+}
+
+function createMainWindow(libraryRoot: string): BrowserWindow {
+  const {win,assets}=editorWindow();
+  registerIpcHandlers(sessionController!,win);
+  const isHeadlessSmoke=process.argv.some(arg=>['--smoke-exit','--smoke-verify','--smoke-real-ui'].includes(arg));
   let closing = false;
   win.on('close', (event) => {
     if (allowWindowClose || !sessionController) {
       return;
     }
     event.preventDefault();
-    if (closing) return;
+    if (closing||restoreTemplate(win)) return;
     closing = true;
     void (async () => {
         const ready = await win.webContents.executeJavaScript(
@@ -1308,7 +1407,6 @@ async function startDesktop(){
     dialog.showErrorBox('Document Recovery','No recovery data has been discarded. '+String(error));
     await sessionController.shutdown(true);app.quit();return;
   }
-  registerIpcHandlers(sessionController);
   mainWindow = createMainWindow(libraryRoot);
 
   app.on('activate', () => {

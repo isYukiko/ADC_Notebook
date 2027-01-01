@@ -11,7 +11,7 @@ import {headingLevel, tags} from './ui-tool-schema.js';
 // instead and hit-test the current layout again after each scroll.
 type DropRow={node:HTMLElement;id:string};
 
-export type HeadingDrop={before:string|null;position:'before'|'after';mark:HTMLElement;label:string};
+export type HeadingDrop={before:string|null;previous?:string;position:'before'|'after';mark:HTMLElement;label:string};
 
 type SheetDrag={fromContent?:boolean;slot?:InsertionResolver.Drop;headingSlot?:HeadingDrop;ids?:string[];copy?:boolean;headings?:{pane:HTMLElement;items:DropRow[];sections:DesktopViewStateLike['sections']};handle:HTMLElement;pointer:number;kind:'heading'|'block'|'tag';value:string;
   x:number;y:number;shift:boolean;active:boolean;titleAnchor?:Range;titleRange?:Range};
@@ -38,7 +38,8 @@ function startPreview(d:SheetDrag){
   const id=d.kind==='tag'?d.value:d.kind==='heading'?'sec-h'+(level||1):'tag-'+item?.dataset.kind;
   const meta=tags[id]??(id.startsWith('extension-')?tags['tag-sim']:undefined);
   dragSymbol.innerHTML=icon(d.handle.dataset.extensionIcon??meta?.[1]??(d.kind==='tag'?'Boxes':'FileText'));
-  dragSymbol.style.color=(d.handle.dataset.extensionIcon&&d.handle.style.getPropertyValue('--tone'))||meta?.[2]||d.handle.style.getPropertyValue('--tone')||'#1953a5';
+  const style=getComputedStyle(d.kind==='block'&&item?item:d.handle);
+  dragSymbol.style.color=style.getPropertyValue(d.kind==='block'?'--accent':'--tone').trim()||meta?.[2]||'#1953a5';
   dragLabel(d.handle.getAttribute('aria-label')||d.handle.textContent?.trim().slice(0,45)||'Move');
   ghost.hidden=false;
 }
@@ -178,7 +179,8 @@ export function paintDrag(d:SheetDrag){
   const target=hit(d);
   if(!target||!sessionState.currentState?.activeDocumentId)return;
   const slot=d.slot=InsertionResolver.content(target,outlineTarget(d),sessionState.currentState.sections,
-    sessionState.currentState.activeDocumentId,pageAt(d.x,d.y),d.y,spread);
+    sessionState.currentState.activeDocumentId,pageAt(d.x,d.y),d.y,spread,
+    d.kind==='tag'&&d.value==='tag-field'||d.kind==='block'&&d.handle.closest('.field-card')?d.x:undefined);
   if(!slot)return;
   marked=slot.mark;
   marked.dataset.drop=slot.position;

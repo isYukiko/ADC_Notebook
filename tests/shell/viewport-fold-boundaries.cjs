@@ -78,10 +78,19 @@ module.exports=async function({p,click,tick,press,fixture,run,check,record,cente
     await toggle.click();
     await branch.locator(':scope > .tag-gutter').click();
     await check('insert in closed branch',branch,()=>press('Alt+Enter'));
-    const field=branch.locator('.paragraph').first().locator('textarea');
+    const field=child.locator('.paragraph').last().locator('textarea');
+    const appended=structuredClone(deleted);
+    const id=await child.locator('.paragraph').last().getAttribute('data-block');
+    assert.ok(id);
+    appended[2].blocks.push([id,'']);
+    await verify(appended,false);
     assert.ok(await field.evaluate(n=>document.activeElement===n && !n.value));
     assert.ok(await child.isVisible());
     await check('undo inside branch',branch,()=>press('Control+z'));
+    await verify(deleted,false);
+    await check('redo inside branch',branch,()=>press('Control+y'));
+    await verify(appended,false);
+    await check('restore before delete',branch,()=>press('Control+z'));
     await verify(deleted,false);
 
     // Deleting the collapsed heading removes the entire subtree. Anchor on

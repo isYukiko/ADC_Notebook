@@ -394,7 +394,7 @@ test('Word export uses paragraphs for hard returns within tags',async t=>{
   assert.equal(all(doc,'w:br').length,0);
   const ps=all(doc,'w:p'),texts=ps.map(p=>all(p,'w:t').map(n=>n.text).join('').trim());
   const i=texts.indexOf('Alpha');
-  assert.deepEqual(texts.slice(i,i+9),['Alpha','','Beta','One','Two','Conclusion: First','Second','a=1','b=2']);
+  assert.deepEqual(texts.slice(i,i+9),['Alpha','','Beta','One','Two','Annotation: First','Second','a=1','b=2']);
   for(const p of ps.slice(i,i+3))assert.equal(child(child(p,'w:pPr'),'w:jc')?.attr['w:val'],'center');
   assert.ok(all(ps[i+2]!,'w:b').length);
   assert.equal(all(ps[i+2]!,'m:oMath').length,1);

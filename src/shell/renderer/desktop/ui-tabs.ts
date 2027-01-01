@@ -2,7 +2,7 @@ import {redo, saveDocument, undoDocument} from './core-history.js';
 import {tagFilter} from './core-view-state.js';
 import {returnToCanvas} from './interaction-focus.js';
 import {clearCanvasSelection, clearSelection, syncOutlineSelection, syncTagSelection} from './interaction-selection.js';
-import {documentCommand, el, interaction, isBrowseMode, leaveField, sessionState, t} from './runtime.js';
+import {editorPolicy, documentCommand, el, interaction, isBrowseMode, leaveField, sessionState, t} from './runtime.js';
 import {button, placeMenu} from './ui-dialogs.js';
 import {fileBlocks, syncFileSelection} from './ui-file-list.js';
 import {applyFold} from './ui-folding.js';
@@ -90,7 +90,7 @@ export function bindUiTabs(){
         e.preventDefault();undoDocument();return;
       }
     }
-    if(EditorInput.chord(e)==='Ctrl+K'&&!e.metaKey){e.preventDefault();void openFind(true)}
+    if(EditorInput.chord(e)==='Ctrl+K'&&!e.metaKey){e.preventDefault();void openFind(editorPolicy().projectSearch)}
     if(EditorInput.chord(e)==='Ctrl+F'&&!e.metaKey&&sessionState.currentState?.layout.activeView==='home'){e.preventDefault();void openFind(true)}
     if(action==='save'){
       e.preventDefault();if(!e.repeat)saveDocument();

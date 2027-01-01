@@ -24,7 +24,7 @@
 
 1. **构建期复制与校验**：`npm run build` 执行 `tsc` 后运行 `dist/src/shell/copy-assets.js`，将 `node_modules/katex/dist/{katex.min.css,katex.min.js,fonts/*}` 与 `src/shell/renderer/{index.html,styles.css}` 复制到 `dist/`，并调用 `assertNoCdnReferences` 扫描外部 URL（`http://`、`https://`、`unpkg.com`、`jsdelivr.net`、`fonts.googleapis.com` 等），发现即中断构建。
 2. **运行期断网拦截**：`src/shell/main.ts` 在 `session.defaultSession.webRequest.onBeforeRequest` 拦截并取消所有非本地协议请求（仅放行 `file:`、`data:`、`blob:`、`about:`），同时注入严格 CSP（`connect-src 'none'`、`default-src 'self' file:`）并禁用新窗口与外部导航。
-3. **应用挂载点**：渲染进程入口 `src/shell/renderer/index.html` 提供 `#adcn-app-root` 挂载点，按顺序加载本地经典脚本：`katex.min.js` → `math/punctuation.js` → `math/wrap.js` → `i18n.js` → `grid-tools.js` → `table-editor.js` → `spread-layout.js` → `editor-commands.js` → `editor-transaction.js` → `insertion-resolver.js` → `viewport-controller.js` → `editor-focus.js` → `editor-input.js` → `shortcut-settings.js` → `extension-draft.js` → `renderer.js`。`preload.ts` 暴露环境桥 `window.adcShell` 和编辑桥 `window.adcNotebook`。后者通过受限 IPC 调用 `main.ts` 注册的处理器。文档操作由 `desktop-session.ts` 处理。
+3. **应用挂载点**：渲染进程入口 `src/shell/renderer/index.html` 提供 `#adcn-app-root` 挂载点，按顺序加载本地经典脚本：`katex.min.js` → `math/punctuation.js` → `math/wrap.js` → `i18n.js` → `grid-tools.js` → `table-editor.js` → `spread-layout.js` → `editor-commands.js` → `editor-transaction.js` → `insertion-resolver.js` → `viewport-controller.js` → `editor-focus.js` → `editor-input.js` → `shortcut-settings.js` → `renderer.js`。`preload.ts` 暴露环境桥 `window.adcShell` 和编辑桥 `window.adcNotebook`。后者通过受限 IPC 调用 `main.ts` 注册的处理器。文档操作由 `desktop-session.ts` 处理。
 
 ## 4. 开发、构建与验证命令
 
@@ -52,7 +52,9 @@ npm start
 
 ## Extension 编辑器
 
-`renderer.ts` 负责事件、撤销与弹窗。每次编辑调用 `ExtensionDraft.create` 创建独立会话，预览跳过草稿初始化。`extension-draft.ts` 统一处理变更检查、单项保存、整条记录及模板采集。修改字段属性时同时检查这几条路径。详见[维护记录](../../docs/desktop-maintenance.md)和[回归步骤](../../docs/editor-regression.md)。
+用 Extension 旁的加号新建空白模板，右键 **Edit Template** 修改内置或自定义模板。编辑窗口复用主文档中的 H1–H4、Text、Math、Image、Table、Code 和 Annotation。窗口通过自身的 `webContents.ipc` 绑定独立的临时会话，不写入项目历史。Save Template 或 Ctrl+S 将标题文字、层级、块顺序、表格布局、代码语言等结构保存到当前库的 `extension-templates` 目录。正文、公式、图片及单元格内容留空。修改已有模板仅影响后续插入。
+
+`extension-structure.ts` 按正文顺序在目标位置展开普通标签，重新生成 ID，整个插入只占一步撤销。图片用空的 `fileId` 表示待填充，可原位选图或粘贴。空公式双击编辑。旧文档中的扩展记录由 `extensions-preview.ts` 只读展示，保留字段、截图、折叠和导出，不改写原记录。新版扩展沿用正文编辑器。旧自定义工具首次使用前需右键编辑模板。已移除 Tag Groups，过去插入的内容仍可单独编辑。定向测试入口为 `node --test tests/shell/extension-structure.cjs` 和设置 `ADC_SUITE=extension-templates` 后运行 `node tests/shell/p0.cjs`。
 
 ### 渲染器模块与构建
 
@@ -62,7 +64,7 @@ npm start
 
 | 范围 | 维护入口 | 重点回归 |
 | --- | --- | --- |
-| 扩展 | extensions-editor、extensions-library、extensions-templates、extensions-records | 嵌套三态、TagLib、Save Tag、模板 |
+| 扩展 | ui-tools、interaction-insert、extension-structure、extension-templates | 原生模板编辑与展开，旧记录兼容 |
 | 桌面界面 | ui-navigation、ui-dialogs、ui-search、ui-settings、ui-properties | 项目切换、取消弹窗、搜索定位、属性焦点 |
 | 交互 | interaction-drag、interaction-selection、interaction-focus、interaction-keyboard、core-history | 插入顺序、多选、撤销重做、快捷键穿透 |
 | 内容块 | tags-block、tags-heading、tags-text、tags-code、tags-equation、tags-images、tags-table | 就地编辑、跨文档粘贴、单元格键盘、图片裁剪 |

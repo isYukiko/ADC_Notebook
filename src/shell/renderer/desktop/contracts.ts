@@ -16,6 +16,12 @@ export type ViewBlock=DesktopViewStateLike['sections'][number]['blocks'][number]
 export type ArchiveAction=import('../../archive-service').ArchiveAction;
 
 export interface RendererApi {
+  resetExtension:()=>Promise<DesktopCommandResultLike>;
+  restoreExtension:()=>Promise<void>;
+  onTemplateDock:(notify:(name:string)=>void)=>void;
+  editExtension:(key:string,name:string,creating:boolean)=>Promise<boolean>;
+  finishExtension:(save:boolean)=>Promise<string>;
+  insertExtension:(id:string,key:string,before:string|null,fieldColor?:string)=>Promise<DesktopCommandResultLike>;
   changes?:Record<string,(base:import('../../view-change').Base,...args:unknown[])=>Promise<DesktopCommandResultLike|import('../../view-change').Change|null>>;
   archive(action:ArchiveAction,id:string):Promise<import('../../archive-service').ArchiveResult|null>;
   ic(command:import('../../ic-records').IcCommand):Promise<DesktopCommandResultLike>;
@@ -25,7 +31,6 @@ export interface RendererApi {
   edit(command:Command):Promise<DesktopCommandResultLike>;
   bin():Promise<{id:string;name:string}[]>;
   reorderDocuments(ids:string[]):Promise<DesktopCommandResultLike>;
-  addGroup(section:string):Promise<DesktopCommandResultLike>;
   saveTemplate(name:string):Promise<DesktopCommandResultLike>;
   listTemplates():Promise<Array<{name:string;id:string}>>;
   fromTemplate(id:string,name:string):Promise<DesktopCommandResultLike>;
@@ -84,9 +89,9 @@ export interface RendererApi {
   saveImageAs(doc:string,block?:string):Promise<{outputPath?:string;canceled?:boolean;error?:string}>;
   copyImage: (doc:string,id:string,preview?:Uint8Array,cropped?:boolean)=>Promise<boolean>;
   readImage: (doc: string, block?: string) => Promise<string | null>;
-  extensionImage: (data:Uint8Array)=>Promise<{format:'png'|'svg';data:Uint8Array}|null>;
-  pasteImage: (section:string,index:number,data?:Uint8Array)=>Promise<DesktopCommandResultLike>;
-  insertImage: (section: string, index?: number) => Promise<DesktopCommandResultLike>;
+
+  pasteImage: (section:string,index:number,data?:Uint8Array,replaceId?:string)=>Promise<DesktopCommandResultLike>;
+  insertImage: (section: string, index?: number, replaceId?:string) => Promise<DesktopCommandResultLike>;
   pasteExcelTable: (sectionId: string, rawTsv: string, index?: number, spans?:import('../../../contracts').TableBlock['spans'], styles?:import('../../../contracts').TableBlock['cellStyles']) => Promise<DesktopCommandResultLike>;
   updateTableCellText: (
     blockId: string,
@@ -120,6 +125,7 @@ export interface RendererApi {
 }
 
 export interface DesktopViewStateLike {
+  extensionEditor?:{key:string;name:string;creating:boolean;preferencesRoot:string};
   commandScope:CommandScope;
   windowed:boolean;
   renderTokens?:Readonly<Record<string,number>>;
@@ -156,6 +162,7 @@ export interface DesktopViewStateLike {
     tags:Metadata;
     blocks: Array<{
       record?:Input; versions?:string[];
+      imagePlaceholder?:boolean;
       alignment?:Alignment;
       size?:MediaSize;
       metrics?:import('../../../contracts').PvtBlock['records'];
@@ -207,6 +214,7 @@ export interface DesktopViewStateLike {
 export interface DesktopCommandResultLike {
   dirtyCells?:string[];
   insertedTags?:string[];
+  insertedFolded?:string[];
   code?:string;
   ok: boolean;
   message?: string;

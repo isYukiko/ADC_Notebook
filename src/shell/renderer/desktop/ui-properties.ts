@@ -1,10 +1,13 @@
+import {annotation} from '../../../tags/identity.js';
 import type {Command, Metadata, ViewBlock} from './contracts.js';
 import {runAction} from './core-commands.js';
 import {beginEdit} from './editor-commit.js';
 import {type EditorPoint,editorPoint,tagPoint} from './interaction-point.js';
 import {pinTable} from './render-layout.js';
+import {paintField} from './render-field.js';
 import {renderedBlocks} from './render-reuse.js';
 import {layoutPages, spread} from './render-zoom.js';
+import {standardColors} from './ui-palette.js';
 import {api, docView, el, interaction, isBrowseMode, pendingDraftFlushes, pick, sessionState, t} from './runtime.js';
 import {mediaControls} from './tags-image-controls.js';
 import {numberControl} from './tags-math-input.js';
@@ -13,8 +16,8 @@ import {expandPath} from './ui-folding.js';
 import {esc} from './ui-icons.js';
 import {showRightTab} from './ui-sidebar.js';
 import {updateChromeFromState} from './ui-status.js';
-import {tagName} from './ui-tool-schema.js';
-import {syncFileCaption} from './ui-file-list.js';
+import {headingLevels, tagName} from './ui-tool-schema.js';
+import {fileRows,syncFileCaption} from './ui-file-list.js';
 
 export function syncCaption(node:HTMLElement,block:ViewBlock){
   const existing=node.querySelector<HTMLElement>(':scope > .block-labels');
@@ -55,15 +58,15 @@ export function renderProperties(id:string,revealProperties=false){
     action:'properties',section:id,block:block?.id,tags,...(level===undefined?{}:{level})
   }),block?.kind==='paragraph'&&/^\s*\$\$(?:(?!\$\$)[\s\S])+\$\$\s*$/.test(draft??block.text)?'math':block?.kind,
     block?undefined:id);
-  if(block?.kind==='paragraph'&&!/^\s*\$\$/.test(draft??block.text)){
+  if(!data.field&&block?.kind==='paragraph'&&!/^\s*\$\$/.test(draft??block.text)){
     const label=document.createElement('label');
     label.textContent=t('Heading Level');
     const select=document.createElement('select');
     select.id='heading-level';
     select.add(new Option(t('Text'),''));
-    for(const level of [1,2,3,4] as const){
+    for(const level of headingLevels()){
       const option=new Option('H'+level,String(level));
-      option.disabled=level>(section.number?section.level+1:1);
+      option.disabled=level>(section.number?section.level+1:headingLevels()[0]);
       select.add(option);
     }
     select.disabled=isBrowseMode();
@@ -100,11 +103,11 @@ function headingControl(id:string){
   const level=rows[at]!.level;
   const draft=propertyDrafts.get(id);
   const selected=draft?.action==='properties'?draft.level??level:level;
-  const previous=rows[at-1]?.level??0;
+  const previous=rows[at-1]?.level??(headingLevels()[0]-1);
   let depth=0;
   for(let i=at+1;i<rows.length&&rows[i]!.level>level;i++)
     depth=Math.max(depth,rows[i]!.level-level);
-  return '<label>'+t('Heading Level')+'<select id="heading-level">'+[1,2,3,4].map(n=>{
+  return '<label>'+t('Heading Level')+'<select id="heading-level">'+headingLevels().map(n=>{
     const reason=n+depth>4?t('Exceeds H4'):n>previous+1?pick('Needs H'+(n-1),'需要先有 H'+(n-1)):'';
     return '<option value="'+n+'" '+(n===selected?'selected':reason?'disabled':'')+'>H'+n+
       (reason?' — '+reason:'')+'</option>';
@@ -121,14 +124,26 @@ export function properties(pane:HTMLElement,data:Metadata,command:(tags:Metadata
   kind?:string,headingId?:string,name?:HTMLInputElement){
   const canShowLabels=!!kind&&['image','table','code'].includes(kind);
   const key=(id:string)=>pane.id==='doc-fields'?'doc-'+id:id;
-  const labelFields=
+  const hideLabels=kind==='paragraph'||!!headingId;
+  const labelFields=hideLabels?'':
     '<label>'+t('Labels')+'<input id="'+key('labels')+'" placeholder="ADC, FFT" value="'+esc(data.labels.join(', '))+'"></label>'+
     (kind==='table'?'<label><input type="checkbox" role="switch" id="coordinates" '+(data.showCoordinates?'checked':'')+'> '+esc(t('Row Numbers & Column Letters'))+'</label>':'')+
     (canShowLabels?'<label><input type="checkbox" role="switch" id="show-labels" '+(data.showLabels?'checked':'')+'> '+
       t(kind==='table'?'Show Labels Above':'Show Labels Below')+'</label>':'')+
     (kind==='image'?'<label><input type="checkbox" role="switch" id="number-figure"> '+pick('Prefix with Fig. #.','添加 Fig. #. 前缀')+'</label>':'')+
     (kind==='table'?'<label><input type="checkbox" role="switch" id="number-figure"> '+pick('Prefix with TABLE I.','题注添加编号前缀 TABLE I.')+'</label>':'');
+  const field=kind?annotation({kind,tags:data}):undefined;
+  const textSetting=(id:string,label:string,value:string)=>
+    '<label>'+label+'<input id="field-'+id+'" value="'+esc(value)+'"></label>';
   pane.innerHTML+=
+    (field?textSetting('name',pick('Name','名称'),field.name)+
+      '<label>'+pick('Width','宽度')+'<select id="field-width">'+
+      // Keep old layouts intact until the user explicitly selects another width.
+      (field.width===25||field.width===75?'<option hidden disabled selected value="'+field.width+'">'+field.width+'%</option>':'')+
+      [33,50,66,100].map(w=>
+        '<option value="'+w+'" '+(field.width===w?'selected':'')+'>'+w+'%</option>').join('')+'</select></label>'+
+      '<input type="hidden" id="field-color" value="'+esc(field.color)+'"><div class="field-colors"></div>'+
+      textSetting('default',pick('Default Value','默认值'),field.defaultValue):'')+
     (headingId?headingControl(headingId):'')+
     (kind==='math'?numberControl('number-equation',data.numberEquation):'')+
     (kind==='image'?'<div class="image-labels">'+labelFields+'</div>':labelFields);
@@ -142,6 +157,21 @@ export function properties(pane:HTMLElement,data:Metadata,command:(tags:Metadata
       prefix.checked=show.checked;
     });
   }
+  if(field){
+    const color=pane.querySelector<HTMLInputElement>('#field-color')!;
+    const palette=pane.querySelector<HTMLElement>('.field-colors')!;
+    for(const [label,value,tick] of standardColors){
+      const swatch=document.createElement('button');
+      swatch.type='button';swatch.title=t(label);swatch.setAttribute('aria-label',t(label));
+      swatch.dataset.color=value;swatch.style.setProperty('--tick-ink',tick);swatch.style.backgroundColor=value;swatch.disabled=isBrowseMode();
+      swatch.setAttribute('aria-pressed',String(field.color.toLowerCase()===value));
+      swatch.onclick=()=>{
+        for(const b of palette.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b===swatch));
+        color.value=value;color.dispatchEvent(new Event('change'));
+      };
+      palette.append(swatch);
+    }
+  }
   // Retain the actual controls, even if selection changes before a queued save runs.
   const controls=Array.from(pane.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select'));
   if(name)controls.push(name);
@@ -152,8 +182,11 @@ export function properties(pane:HTMLElement,data:Metadata,command:(tags:Metadata
   }
   const getField=(id:string)=>controls.find(input=>input.id===key(id))!;
   const read=()=>{
-    const labels=Array.from(new Set((getField('labels') as HTMLInputElement).value.split(',').map(x=>x.trim()).filter(Boolean)));
+    const labels=hideLabels?data.labels:Array.from(new Set(getField('labels').value.split(',').map(x=>x.trim()).filter(Boolean)));
     const tags={...data,labels,
+      ...(field?{field:{name:getField('field-name').value.trim()||'Field',
+        width:Number(getField('field-width').value) as typeof field.width,color:getField('field-color').value,
+        defaultValue:getField('field-default')?.value??field.defaultValue}}:{}),
       ...(kind==='math'?{numberEquation:(getField('number-equation') as HTMLInputElement).checked}:{}),
       ...(kind==='table'?{numberTable:(getField('number-figure') as HTMLInputElement).checked,showCoordinates:(getField('coordinates') as HTMLInputElement).checked}:{}),
       ...(kind==='image'?{numberFigure:(getField('number-figure') as HTMLInputElement).checked}:{}),
@@ -190,6 +223,19 @@ export function properties(pane:HTMLElement,data:Metadata,command:(tags:Metadata
       last=edit;
       if(!acknowledge())return {before,after:before,patch:()=>{}};
       if(edit.action==='properties'&&edit.block)syncFileCaption(edit.block,edit.tags.labels.join(' · '));
+      if(field&&edit.action==='properties'&&edit.block&&state.activeDocumentId===sessionState.currentState?.activeDocumentId){
+        const node=docView?.querySelector<HTMLElement>('.field-card[data-block="'+CSS.escape(edit.block)+'"]');
+        const block=state.sections.find(s=>s.id===edit.section)?.blocks.find(b=>b.id===edit.block);
+        const settings=block&&annotation(block);
+        if(node&&block&&settings)return {before,after:before,patch:()=>{
+          paintField(node,settings);
+          syncFileCaption(block.id,settings.name);
+          fileRows.get(block.id)?.style.setProperty('--tone',settings.color);
+          renderedBlocks.set(node,block);
+          updateChromeFromState(state);
+          if(spread)layoutPages();
+        }};
+      }
       const tableSelector=kind==='table'&&edit.action==='properties'&&edit.block?'[data-block="'+CSS.escape(edit.block)+'"] .adcn-table':null;
       const grid=tableSelector?docView?.querySelector<HTMLTableElement>(tableSelector):null;
       const restoreView=grid?pinTable(grid):undefined;

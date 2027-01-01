@@ -77,13 +77,8 @@ namespace ShortcutSettings {
       ['Enter / Shift+Enter',pick('Commit and select the cell below or above','提交并选中下方或上方单元格')],
       ['Tab / Shift+Tab',pick('Commit and select the next or previous cell','提交并选中下一个或上一个单元格')],
       ['Esc',pick('Leave editing and select the cell','退出编辑并选中单元格')]]],
-    [pick('Extension','扩展'),[
-      ['Tab / Shift+Tab',pick('Select next or previous Tag','选中下一个或上一个标签')],
-      ['Ctrl / Shift + Click',pick('Toggle or extend selection','切换选中或连续选择')],
-      ['Enter',pick('Edit selected field or heading name','编辑选中字段或标题名称')],
-      ['↑ / ↓',pick('Previous or next visible Tag','上一个或下一个可见标签')],
-      ['Alt+↑ / Alt+↓',pick('Reorder a field within its group','组内移动字段')],
-      ['Esc',pick('Leave editing or clear selection','退出编辑或取消选中')]]],
+    [pick('Annotation','注释'),[
+      ['Tab / Shift+Tab',pick('Next or previous annotation while editing','编辑时切换至下一个或上一个注释')]]],
     [pick('Project Home','项目首页'),['Alt+ArrowLeft','Alt+ArrowRight']]
   ];
   type ButtonFactory=(parent:HTMLElement,html:string,action:()=>void,cls?:string,hint?:string)=>HTMLButtonElement;

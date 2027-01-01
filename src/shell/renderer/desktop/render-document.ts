@@ -46,7 +46,7 @@ import {
   isBrowseMode,
   offlineStatus,
   pick,
-  sessionState,
+  editorPolicy, sessionState,
   t,
   tabKey, unlockedDocs, windowedView
 } from './runtime.js';
@@ -178,7 +178,7 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
     // Home suspends the editor. Only closing a tab drops its per-document mode.
     sessionState.setBrowseMode(true);
   }else if(!sameDoc){
-    sessionState.setBrowseMode(state.readOnly||!unlockedDocs.has(tabKey(state.activeProjectId,state.activeDocumentId!)));
+    sessionState.setBrowseMode(state.readOnly||(editorPolicy(state).browse&&!unlockedDocs.has(tabKey(state.activeProjectId,state.activeDocumentId!))));
   }
   publish();
   if(firstLoad){initPaint('color');initPaint('background')}
@@ -230,7 +230,7 @@ export function renderDocument(state: DesktopViewStateLike,publish:()=>void,delt
         tip.oncontextmenu=event=>{
           event.preventDefault();
           if(isBrowseMode())return;
-          const items:[string,()=>void][]=[[t('Add content'),appendText],[t('Add heading'),()=>addTag('sec-h1')]];
+          const items:[string,()=>void][]=[[t('Add content'),appendText],[t('Add heading'),()=>addTag('sec-h'+editorPolicy(state).levels[0])]];
           if(sessionState.currentState?.tagClipboard)items.push([t('Paste tags here'),()=>void tagCommand('paste',undefined,true)]);
           popup(event.clientX,event.clientY,items);
         };

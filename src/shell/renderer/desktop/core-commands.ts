@@ -1,6 +1,6 @@
 import type {DesktopCommandResultLike, DesktopViewStateLike} from './contracts.js';
 import {draftsReady} from './core-draft-queue.js';
-import {enqueueTransition} from './core-history-log.js';
+import {enqueueTransition, historyKey, viewHistory} from './core-history-log.js';
 import {beginEdit, type CommitEdit} from './editor-commit.js';
 import {folded, tagFilter} from './core-view-state.js';
 import type {CellDelta, InsertionFocus} from './editor-store.js';
@@ -8,7 +8,7 @@ import {selectCanvasTag} from './interaction-navigation.js';
 import {type EditorPoint, editorPoint, tagPoint} from './interaction-point.js';
 import {resumePanel} from './interaction-restore.js';
 import {clearSelection} from './interaction-selection.js';
-import {documentBlocks} from './render-reuse.js';
+import {documentBlocks, documentCards} from './render-reuse.js';
 import {interaction, isBrowseMode, sessionState} from './runtime.js';
 import {panelState, tip} from './ui-dialogs.js';
 import {syncSidebars} from './ui-sidebar.js';
@@ -28,8 +28,8 @@ export function focusResult(result:DesktopCommandResultLike,draftKey:string,care
   return {...result,insertionFocus:{draftKey,caret}};
 }
 
-export function focusHeading(result:DesktopCommandResultLike,id:string,caret:InsertionFocus['caret']){
-  return {...focusResult(result,'title:'+id,caret),prepare:()=>revealInsertion(result.state,id)};
+export function focusHeading(result:DesktopCommandResultLike,id:string,caret:InsertionFocus['caret'],unfold?:string){
+  return {...focusResult(result,'title:'+id,caret),prepare:()=>revealInsertion(result.state,id,{heading:true,unfold})};
 }
 
 export function insertedField(result:DesktopCommandResultLike,section:string,index?:number,selectOnly=false):ActionResult{
@@ -57,19 +57,41 @@ function reportFailure(res:DesktopCommandResultLike){
   if(res.message&&!res.state.lastError)tip(res.message);
 }
 
-// Only a successful insert consumes the anchor and reveals its destination.
-export function revealInsertion(state:DesktopViewStateLike,section:string){
+// A cut can reparent the anchor. Find the actual owner of the first transferred tag.
+export function revealTransfer(result:DesktopCommandResultLike,unfold?:string){
+  const id=result.insertedTags?.[0];
+  if(!id)return;
+  const section=result.state.sections.find(s=>s.id===id||s.blocks.some(b=>b.id===id));
+  if(section)revealInsertion(result.state,section.id,{heading:section.id===id,unfold,closed:result.insertedFolded});
+}
+
+// Resolve the path in the committed order before rendering can prune hidden selections.
+export function revealInsertion(state:DesktopViewStateLike,section:string,
+    {heading,unfold,closed}:{heading?:boolean;unfold?:string;closed?:string[]}={}){
   if(state.activeDocumentId!==sessionState.currentState?.activeDocumentId)return;
   clearSelection();
   interaction.host=null;
   interaction.block=null;
   interaction.section=section;
+  closed?.forEach(id=>folded.add(id));
   if(!folded.size&&!tagFilter.size)return;
   tagFilter.clear();
-  let i=state.sections.findIndex(s=>s.id===section),level=Infinity;
-  for(;i>=0;i--){
+  const expanded:string[]=[];
+  // A peer dropped after a folded section is outside that section's ancestor path.
+  if(unfold&&unfold!==section&&folded.delete(unfold))expanded.push(unfold);
+  let i=state.sections.findIndex(s=>s.id===section);
+  // A heading is visible even when its own subtree is folded. A block needs its owner open.
+  let level=heading?state.sections[i]?.level??0:Infinity;
+  for(;i>=0&&folded.size&&level>1;i--){
     const item=state.sections[i]!;
-    if(item.level<level){folded.delete(item.id);level=item.level}
+    if(item.level>=level)continue;
+    if(folded.delete(item.id))expanded.push(item.id);
+    level=item.level;
+  }
+  const tx=state.historyCursor?.undo;
+  if((expanded.length||closed?.length)&&tx&&tx!==sessionState.currentState?.historyCursor?.undo){
+    const entry=viewHistory.get(historyKey(state,tx));
+    if(entry){entry.expanded=expanded;entry.closed=closed}
   }
 }
 
@@ -104,12 +126,12 @@ export function commitAction(commit:CommitEdit,res:ActionResult,insertSection?:s
     before:point,render:res,
     prepare:()=>{
       res.prepare?.();
-      if(insertSection)revealInsertion(res.state,insertSection);
+      if(insertSection&&res.code!=='CANCELED')revealInsertion(res.state,insertSection);
     },
     settle:()=>{
       res.settle?.();
       if(res.selectInserted&&!isBrowseMode()){
-        const node=documentBlocks.get(res.selectInserted);
+        const node=documentBlocks.get(res.selectInserted)??documentCards.get(res.selectInserted);
         if(node)selectCanvasTag(node);
       }
       if(insertion?.panel&&!res.insertionFocus&&insertion.origin===panelState.panelReturn){

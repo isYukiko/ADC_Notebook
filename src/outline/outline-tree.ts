@@ -90,6 +90,7 @@ export function buildOutlineItems(doc: Document): OutlineItem[] {
 }
 
 export interface InsertSectionInput {
+  readonly rootLevel?: 1|2;
   readonly sectionId: SectionId;
   readonly parentSectionId: SectionId | null;
   readonly index: number;
@@ -112,7 +113,7 @@ export function insertSectionWithTx(
 
   const expectedLevel: number =
     input.parentSectionId === null
-      ? 1
+      ? input.rootLevel??1
       : (doc.sections[input.parentSectionId]?.level ?? 0) + 1;
 
   if (input.parentSectionId !== null && !doc.sections[input.parentSectionId]) {
@@ -207,6 +208,7 @@ export function moveSectionWithTx(
   sectionId: SectionId,
   targetParentId: SectionId | null,
   targetIndex: number,
+  rootLevel: 1|2 = 1,
 ): OutlineOpResult<{ readonly numbers: Record<SectionId, string> }> {
   const existing = doc.sections[sectionId];
   if (!existing) {
@@ -220,7 +222,7 @@ export function moveSectionWithTx(
       : (doc.sections[fromParentId]?.childSectionIds ?? []);
   const fromIndex = Math.max(0, oldSiblings.indexOf(sectionId));
 
-  const moved = moveSection(doc, sectionId, targetParentId, targetIndex);
+  const moved = moveSection(doc, sectionId, targetParentId, targetIndex, rootLevel);
   if (!moved.ok) {
     return moved;
   }
@@ -239,6 +241,7 @@ export function moveSectionWithTx(
     fromIndex,
     toParentId: targetParentId,
     toIndex: targetIndex,
+    ...(rootLevel===2&&targetParentId===null&&{rootLevel}),
   };
   const inv: DocumentPatch = {
     op: 'move_section',
@@ -247,6 +250,7 @@ export function moveSectionWithTx(
     fromIndex: targetIndex,
     toParentId: fromParentId,
     toIndex: fromIndex,
+    ...(rootLevel===2&&fromParentId===null&&{rootLevel:existing.level}),
   };
 
   return {

@@ -21,8 +21,15 @@ namespace ViewportController {
       target.scrollIntoView({block,behavior:'instant',inline:'nearest'});
     });
   }
-  export function reveal(node:Element|null|undefined){
-    node?.scrollIntoView({block:'nearest',inline:'nearest'});
+  export function reveal(node:Element|null|undefined,pane?:HTMLElement){
+    if(!node)return;
+    // Keep the horizontal reading position if a zoomed row already intersects the pane.
+    const left=pane?.scrollLeft;
+    const box=pane?.getBoundingClientRect();
+    const row=box&&node.getBoundingClientRect();
+    node.scrollIntoView({block:'nearest',inline:'nearest'});
+    if(pane&&box&&row&&left!==undefined&&row.right>box.left&&row.left<box.left+pane.clientWidth&&pane.scrollLeft!==left)
+      pane.scrollLeft=left;
   }
   export type ViewAnchor={block?:string;section?:string;offset:number};
   // Virtualized rows can change height when a tab is remounted. Track a visible

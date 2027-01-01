@@ -19,7 +19,7 @@ const query=el('find-q') as HTMLInputElement,replaceWith=el('find-to') as HTMLIn
 
 type Hit=import('../../desktop-session').TextHit;
 
-let matches:{hit:Hit;range:Range}[]=[],activeMatch=0;
+let matches:{hit:Hit;range:Range;title:boolean}[]=[],activeMatch=0,replaceable=0;
 
 export function restoreCells(){
   document.querySelectorAll<HTMLElement>('.find-cell').forEach(cell=>{
@@ -78,8 +78,10 @@ function showMatch(scroll:boolean){
   const count=matches.length;
   activeMatch=count?(activeMatch+count)%count:0;
   el('find-count').textContent=(count?activeMatch+1:0)+' / '+count;
-  for(const id of ['find-prev','find-next','find-one','find-all'])(el(id) as HTMLButtonElement).disabled=!count;
-  el('find-all').textContent=pick('Replace All','全部替换')+' ('+count+')';
+  for(const id of ['find-prev','find-next'])(el(id) as HTMLButtonElement).disabled=!count;
+  (el('find-one') as HTMLButtonElement).disabled=!count||!!matches[activeMatch]?.title;
+  (el('find-all') as HTMLButtonElement).disabled=!replaceable;
+  el('find-all').textContent=pick('Replace All','全部替换')+' ('+replaceable+')';
   const match=matches[activeMatch];
   if(!match)return;
   const highlight=new Highlight(match.range);highlight.priority=1;
@@ -127,14 +129,14 @@ async function projectResults(){
 export function scan(scroll=true){
   if(findPanel.hidden)return;
   if(projectScope){void projectResults();return}
-  matches=[];restoreCells();
+  matches=[];replaceable=0;restoreCells();
   const highlights=new Highlight();
   CSS.highlights.set('adc-match',highlights);
   const needle=query.value;
   if(!needle){restoreSearchLayout();showMatch(false);return}
   mountPendingInline(el('doc-view'));
   const pattern=new RegExp(needle.replace(/[.*+?^$()|[\]\\]/g,'\\$&'),'gi');
-  const fields=document.querySelectorAll<HTMLElement>('#pane-center .adcn-title-preview,#pane-center .adcn-rich-preview,#pane-center .source pre,#pane-center .adcn-table th,#pane-center .adcn-table td');
+  const fields=document.querySelectorAll<HTMLElement>('#pane-center .adcn-title-preview,#pane-center .field-title,#pane-center .adcn-rich-preview,#pane-center .source pre,#pane-center .adcn-table th,#pane-center .adcn-table td');
   for(const field of fields){
     const id=field.closest<HTMLElement>('[data-block]')?.dataset.block??field.closest<HTMLElement>('.adcn-section-card')?.dataset.section;
     if(!id)continue;
@@ -178,7 +180,9 @@ export function scan(scroll=true){
       const range=new Range();
       range.setStart(first.node,start-first.start);range.setEnd(last.node,end-last.start);
       highlights.add(range);
-      matches.push({range,hit:{id,start,value:result[0],row,col}});
+      const title=field.classList.contains('field-title');
+      if(!title)replaceable++;
+      matches.push({range,title,hit:{id,start,value:result[0],row,col}});
     }
   }
   showMatch(scroll);
@@ -210,7 +214,7 @@ export async function openFind(project=false){
 async function replaceMatches(all:boolean){
   if(isBrowseMode()||projectScope||findPanel.hidden||!await draftsReady())return;
   scan(false);
-  const targets=all?matches:matches.slice(activeMatch,activeMatch+1);
+  const targets=(all?matches:matches.slice(activeMatch,activeMatch+1)).filter(m=>!m.title);
   if(!targets.length)return;
   const replacement=replaceWith.value;
   const doc=sessionState.currentState?.activeDocumentId;

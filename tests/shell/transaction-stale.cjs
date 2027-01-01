@@ -58,9 +58,22 @@ const {_electron}=require('playwright');
       return result;
     });
     const win=await app.browserWindow(page);
+    // Production registers per window. Restore the real handler before any nested retry.
+    await win.evaluate(({webContents})=>{
+      const ipc=webContents.ipc;
+      webContents.interceptOnce=(channel,fn)=>{
+        const original=ipc._invokeHandlers.get(channel);
+        if(!original)throw Error('Missing handler '+channel);
+        ipc.removeHandler(channel);
+        ipc.handleOnce(channel,(...args)=>{
+          ipc.handle(channel,original);
+          return fn(...args);
+        });
+      };
+    });
     await win.evaluate(({webContents},reply)=>{
       // Only the first IPC is intercepted. The retry uses the normal handler.
-      webContents.ipc.handleOnce('adc:redo',async()=>{
+      webContents.interceptOnce('adc:redo',async()=>{
         await webContents.executeJavaScript('window.__adcnRenderFromMain().then(()=>window.redoSuperseded=true)');
         return reply;
       });
@@ -83,7 +96,7 @@ const {_electron}=require('playwright');
     // Delay one real draft acknowledgement while the same field keeps receiving
     // input. The first response cannot retire the newer draft or move the caret.
     await win.evaluate(({webContents})=>{
-      webContents.ipc.handleOnce('adc:commitDraft',(_event,...args)=>
+      webContents.interceptOnce('adc:commitDraft',(_event,...args)=>
         webContents.executeJavaScript(`(async()=>{
           const reply=await window.adcNotebook.commitDraft(...${JSON.stringify(args)});
           return new Promise(resolve=>{window.releaseDraft=()=>resolve(reply)});
@@ -106,7 +119,7 @@ const {_electron}=require('playwright');
     // input. The later keystroke must not bring back the undone prefix.
     async function delayUndo(){
       await win.evaluate(({webContents})=>{
-        webContents.ipc.handleOnce('adc:undo',(_event,{deltaBase},...args)=>
+        webContents.interceptOnce('adc:undo',(_event,{deltaBase},...args)=>
           webContents.executeJavaScript(`(async()=>{
             const reply=await window.adcNotebook.changes.undo(...${JSON.stringify([deltaBase,...args])});
             if(!reply.patch)throw Error('Expected incremental history');

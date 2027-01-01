@@ -1,4 +1,5 @@
 const {_electron}=require('playwright');
+const openLegacySimulation=require('./legacy-simulation.cjs');
 const path=require('node:path'),fs=require('node:fs'),assert=require('node:assert/strict');
 (async()=>{
  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'adc-gesture-'));console.log(dir);
@@ -61,7 +62,7 @@ await key('Escape');
 console.log('cell shielding OK');
 const fillButton=p.locator('#cell-bar [data-tool=fill]');
 await fillButton.click({button:'right'});
-assert.equal(await pick.locator('button').count(),11);
+assert.equal(await pick.locator('button').count(),16);
 assert.equal(await pick.getByText('No Fill').count(),0);
 await pick.locator('[aria-label="Red"]').click();
 await wait(350);
@@ -95,44 +96,6 @@ assert.equal(await ta.inputValue(),'Alignment');
  await key('Control+Alt+k');
  assert.equal(await p.locator('[data-format=strike]').getAttribute('aria-pressed'),'true');console.log('body shielding and remap OK');
  await key('Escape');
-{await click('#tools-tab');
- await click('[data-tag="tag-sim"]');
-const field=p.locator('form.simulation-panel [data-allow-images=true] textarea').first();
-await field.dblclick();
- await wait();
-await field.evaluate(el=>{const d=new DataTransfer(),c=document.createElement('canvas');return new Promise(r=>c.toBlob(b=>{d.items.add(new File([b],'sample.png',{type:'image/png'}));el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}));r()}))});
-await wait(550);
- await click('form.simulation-panel .sim-shot img');
-
-
-const check=async expected=>{
- const frame=p.locator('form.simulation-panel .sim-shot'),btn=p.locator('.sim-image-controls .media-align button');
- 
- assert.equal(await frame.getAttribute('data-align'),expected);
- assert.equal(await btn.count(),1);
- assert.equal(await btn.getAttribute('data-align'),expected);
-};
-await click('.sim-image-controls .media-align button');
- await check('right');
- await key('Control+z');
- await check('center');
- await key('Control+y');
- await check('right');
-await click('.sim-undo');
- await check('center');
- await click('.sim-redo');
- await check('right');
-await click('.sim-save-layout');
- await wait();
- await p.locator('.sim-layout-editor input').fill('Layout');
- await key('Backspace');
- assert.equal(await p.locator('.sim-layout-editor input').inputValue(),'Layou');
- await key('Escape');
- await check('right');
-await click('#panel-actions .solid');
- await wait(400);
- assert.ok((await state()).sections.flatMap(s=>s.blocks).some(b=>b.record?.screenshots?.[0]?.alignment==='right'))
-}
 await p.evaluate(()=>localStorage.removeItem('adc:shortcuts:v1'));
  await p.reload();
  await wait(800);
@@ -261,7 +224,7 @@ await p.reload();await wait(850);assert.equal(await order(),'ABCD');assert.equal
    await window.__adcnRenderFromMain();
  });await wait();
  const press=async k=>{await p.keyboard.press(k);await wait(270)};
- const order=async()=> (await state()).sections.flatMap(s=>[s.titleText,...s.blocks.map(b=>b.text||b.kind)]);
+ const order=async()=> (await state()).sections.flatMap(s=>[s.titleText,...s.blocks.map(b=>b.tags?.field?'field':b.text||b.kind)]);
  const base=['Head','Alpha','Omega','Old child'];
  const mode=()=>p.locator('footer .editor-mode').innerText();
  const tool=id=>p.locator('#toolbox-list [data-tag="'+id+'"]');
@@ -269,6 +232,10 @@ await p.reload();await wait(850);assert.equal(await order(),'ABCD');assert.equal
    await wait(300);
    const check=async()=>{
      assert.deepEqual(await order(),expected);
+     if(expected.includes('field')){
+       assert.equal(await mode(),'Selected');
+       return [await p.locator('#doc-view .field-card.picked').getAttribute('data-block')];
+     }
      assert.equal(await mode(),'Editing');
      return p.evaluate(()=>[document.activeElement.dataset.draftKey,document.activeElement.selectionStart,document.activeElement.selectionEnd]);
    };
@@ -278,7 +245,7 @@ await p.reload();await wait(850);assert.equal(await order(),'ABCD');assert.equal
    await press('Control+y');assert.deepEqual(await check(),focused);
    await press('Control+z');assert.deepEqual(await order(),base);
  };
- for(const kind of ['paragraph','conclusion']){
+ for(const kind of ['paragraph','field']){
    await click('.paragraph .tag-gutter');await click('#tools-tab');await tool('tag-'+kind).click();
    await verify(['Head','Alpha',kind,'Omega','Old child'],'.paragraph.picked');
    await press('Escape');await click('#tools-tab');
@@ -288,7 +255,7 @@ await p.reload();await wait(850);assert.equal(await order(),'ABCD');assert.equal
    await p.mouse.move(dst.x+45,dst.y+1,{steps:16});await wait(100);await p.mouse.up();
    await verify(['Head','Alpha',kind,'Omega','Old child']);
  }
- for(const [label,kind] of [['Subheading','New section'],['Text','paragraph'],['Conclusion','conclusion']]){
+ for(const [label,kind] of [['Subheading','New section'],['Text','paragraph'],['Annotation','field']]){
    await p.locator('.adcn-section-card > .tag-gutter').first().click({button:'right'});await wait();
    const opt=s=>p.locator('button:visible').filter({hasText:new RegExp('^'+s+'$')}).last();
    if(!await opt('Insert Tag').count()){await opt('Tag Actions').hover();await wait(350)}
@@ -330,21 +297,28 @@ await p.reload();await wait(850);assert.equal(await order(),'ABCD');assert.equal
  const count=()=>p.locator('#doc-view .adcn-block-item,#doc-view .adcn-section-card').count();
  const value=()=>p.evaluate(()=>document.activeElement.value);
  const undo=()=>press('Control+z'),redo=()=>press('Control+y');
- for(const kind of ['tag-paragraph','tag-conclusion','tag-code','sec-h2']){
+ for(const kind of ['tag-paragraph','tag-field','tag-code','sec-h2']){
    await click('.paragraph > .tag-gutter');await click('#tools-tab');await click('[data-tag="'+kind+'"]');
    if(kind==='tag-code')await click('#panel-actions .solid');
+   const enterIfSelected=async()=>{
+     if(kind!=='tag-field')return;
+     assert.equal(await p.locator('.editor-mode:visible').innerText(),'Selected');
+     assert.equal(await p.locator('.field-card.picked').count(),1);
+     await press('Enter');
+   };
+   await enterIfSelected();
    const start=await value();assert.equal(await count(),3);
    await press('Escape');await press('Enter');await undo();
-   assert.equal(await count(),2,kind+' re-enter undo');await redo();assert.equal(await value(),start);
+   assert.equal(await count(),2,kind+' re-enter undo');await redo();await enterIfSelected();assert.equal(await value(),start);
    for(const delay of [0,900]){
      await p.keyboard.insertText('xyz');if(delay)await wait(delay);
      await undo();assert.equal(await value(),start,kind+' text undo');
      await undo();assert.equal(await count(),2,kind+' tag undo '+delay);
-     await redo();assert.equal(await value(),start);
+     await redo();await enterIfSelected();assert.equal(await value(),start);
      await redo();assert.equal(await value(),'xyz',kind+' text redo '+delay);
      await undo();assert.equal(await value(),start);
      await click('#btn-undo');assert.equal(await count(),2,kind+' toolbar undo');
-     await redo();
+     await redo();await enterIfSelected();
    }
    await undo();assert.equal(await count(),2);
  }
@@ -404,6 +378,43 @@ assert.deepEqual(await pasteCells(),['paragraph','table','paragraph']);
 console.log('Heading paste PASS');
 }
 {
+ // Keep Ctrl down between cut and paste: the source remains selected with
+ // the earlier destination, but cannot be the anchor of its own move.
+ await create('Held Ctrl paste');
+ await p.evaluate(async()=>{
+   const a=window.adcNotebook;
+   const root=await a.insertSection({parentSectionId:null,level:1,titleText:'Root'});
+   const id=root.state.sections[0].id;
+   await a.insertParagraph(id,'Target');await a.insertParagraph(id,'Middle');
+   await a.pasteExcelTable(id,'A\tB\n1\t2');
+   await a.insertConclusion(id,'After');
+   await window.__adcnRenderFromMain();
+ });
+ const rows=p.locator('#doc-view .adcn-block-item');
+ const order=async()=>rows.evaluateAll(nodes=>nodes.map(n=>n.dataset.block));
+ const original=await order();
+ for(const index of [2,3]){
+   await rows.nth(index).locator(':scope > .tag-gutter').click();
+   await p.keyboard.down('Control');
+   try{
+     await p.keyboard.press('x');
+     assert.ok(await rows.nth(index).evaluate(node=>node.classList.contains('picked')));
+     await rows.first().locator('.adcn-rich-preview').click();
+     assert.equal(await p.locator('#doc-view .adcn-block-item.picked').count(),2);
+     await p.keyboard.press('v');
+   }finally{await p.keyboard.up('Control')}
+   const moved=original.slice();moved.splice(1,0,...moved.splice(index,1));
+   await p.waitForFunction(id=>document.querySelectorAll('#doc-view .adcn-block-item')[1]?.dataset.block===id,original[index]);
+   assert.deepEqual(await order(),moved);
+   for(const [key,expected] of [['z',original],['y',moved],['z',original]]){
+     await p.keyboard.press('Control+'+key);await wait();
+     assert.deepEqual(await order(),expected);
+   }
+   await p.keyboard.press('Escape');
+ }
+ console.log('Held Ctrl cut and paste PASS');
+}
+{
  await create('Folded table drop');
  await p.evaluate(async()=>{
    const a=window.adcNotebook;
@@ -429,7 +440,8 @@ console.log('Heading paste PASS');
  assert.equal((await state()).sections[1].blocks.length,1);
  await dropTable();await click('#table-grid button');await wait(450);
  assert.equal(await fold.getAttribute('aria-expanded'),'true');
- assert.deepEqual((await state()).sections[1].blocks.map(b=>b.kind),['table','paragraph']);
+ // Dropping on a folded section appends after its contents and opens the section.
+ assert.deepEqual((await state()).sections[1].blocks.map(b=>b.kind),['paragraph','table']);
  console.log('Folded table drop PASS');
 }
 {
@@ -485,7 +497,7 @@ console.log('Heading paste PASS');
  const first=p.locator('.paragraph textarea').first();
  const mode=async name=>assert.equal(await p.locator('.editor-mode:visible').innerText(),name);
  await first.focus();await first.evaluate(n=>n.setSelectionRange(1,4));
- for(const id of ['tag-paragraph','sec-h2','tag-math','tag-sim','group-0']){
+ for(const id of ['tag-paragraph','sec-h2','tag-math','tag-sim']){
    await tool(id);await mode('Editing');
    assert.equal(await p.locator('dialog[open]').count(),0);
    assert.ok(await first.evaluate(n=>n===document.activeElement&&n.selectionStart===1&&n.selectionEnd===4));
@@ -514,7 +526,7 @@ console.log('Heading paste PASS');
  assert.deepEqual(await order(),['','Alpha','','','table','','Omega','']);
  console.log('Tools insertion by mode PASS');
 }
-for(const how of ['gap','closed','body']){
+for(const how of ['gap','selected-upper','selected-lower','rim','closed','body']){
  await create('Adjacent '+how);
  await p.evaluate(async how=>{
  const a=window.adcNotebook,h=await a.insertSection({parentSectionId:null,level:1,titleText:'Top'});
@@ -525,13 +537,24 @@ for(const how of ['gap','closed','body']){
  await window.__adcnRenderFromMain()},how);await wait(350);
  const titles=p.locator('#doc-view .adcn-title-preview');
  if(how==='closed'){await titles.nth(1).locator('.adcn-section-num').click();await wait()}
+ const selected=how==='selected-lower'?2:how==='selected-upper'||how==='rim'?1:0;
+ if(selected){await titles.nth(selected).click();await wait()}
 
  await click('#tools-tab');
  const src=await p.locator('#toolbox-list [data-tag="tag-paragraph"]').boundingBox();
  const b=await titles.nth(2).boundingBox();
  await p.mouse.move(src.x+10,src.y+10);await p.mouse.down();
- await p.mouse.move(b.x+50,b.y-3,{steps:15});await wait(90);
- assert.ok(await p.locator('#doc-view .adcn-section-card').nth(1).evaluate(n=>n.dataset.drop==='after'||!!n.querySelector('[data-drop=after]')));
+ await p.mouse.move(b.x+50,b.y+(how==='rim'?2:-3),{steps:15});await wait(90);
+ const cards=p.locator('#doc-view .adcn-section-card');
+ if(selected){
+   assert.ok(await cards.nth(selected).evaluate(n=>n.classList.contains('picked')));
+   const marker=cards.nth(how==='rim'?2:1);
+   assert.ok(await marker.evaluate((node,rim)=>{
+     const line=getComputedStyle(node,'::after');
+     return node.dataset.drop===(rim?'before':'after')&&line.height==='3px'&&
+       parseFloat(rim?line.top:line.bottom)<-5&&line.pointerEvents==='none'&&Number(line.zIndex)>0;
+   },how==='rim'),how);
+ }else assert.ok(await cards.nth(1).evaluate(n=>n.dataset.drop==='after'||!!n.querySelector('[data-drop=after]')));
  await p.mouse.up();
  await wait(480);const counts=(await state()).sections.map(s=>s.blocks.length);const old=Number(how==='closed'||how==='body');
  assert.deepEqual(counts,[0,old+1,0],how);
@@ -539,6 +562,79 @@ for(const how of ['gap','closed','body']){
  await p.keyboard.press('Control+z');await wait(350);
  assert.deepEqual((await state()).sections.map(s=>s.blocks.length),[0,old,0],how+' undo');
  console.log('Adjacent heading drop',how,'PASS');
+}
+// H1→H2/H3/H4, H2→H3/H4, H3→H4. Drop between a closed branch and its next peer.
+for(const [parent,child] of [[1,2],[1,3],[1,4],[2,3],[2,4],[3,4]]){
+ const name='Folded H'+parent+' with H'+child;
+ await create(name);
+ await p.evaluate(async levels=>{
+   const a=window.adcNotebook,documentId=(await a.getState()).activeDocumentId;
+   for(const level of levels){
+     const r=await a.ic({action:'insertHeading',level,documentId,before:null});
+     if(!r.ok)throw Error(r.message);
+   }
+   await window.__adcnRenderFromMain();
+ },[parent,child,parent,child]);
+ const snapshot=async()=>(await state()).sections.map(s=>[s.id,s.level,s.number]);
+ const initial=await snapshot(),ids=initial.map(row=>row[0]);
+ const card=i=>p.locator('#doc-view .adcn-section-card[data-section="'+ids[i]+'"]');
+ const title=i=>card(i).locator('.adcn-title-preview');
+ const toggle=title(0).locator('.adcn-section-num');
+ const visible=async()=>{
+   assert.equal(await toggle.getAttribute('aria-expanded'),'true',name);
+   assert.ok(await title(3).isVisible(),name);
+   assert.ok(await card(3).evaluate(n=>n.classList.contains('picked')),name);
+   assert.ok(await p.locator('#outline-list [data-section="'+ids[3]+'"]').first().isVisible(),name);
+ };
+ await toggle.click();assert.ok(await card(1).isHidden());
+ await title(3).click({position:{x:78,y:15}});
+ const src=await title(3).boundingBox(),dst=await title(2).boundingBox();
+ await p.mouse.move(src.x+78,src.y+15);await p.mouse.down();
+ await p.mouse.move(dst.x+64,dst.y-4,{steps:10});await p.mouse.up();await wait();
+ const moved=await snapshot();
+ assert.deepEqual(moved.map(row=>row[0]),[ids[0],ids[1],ids[3],ids[2]],name);
+ assert.equal(moved[2][1],child);await visible();
+ for(const refold of [false,true]){
+   await p.keyboard.press('Control+z');await wait();
+   assert.deepEqual(await snapshot(),initial,name+' undo');
+   if(refold){await toggle.click();assert.ok(await card(1).isHidden())}
+   await p.keyboard.press('Control+y');await wait();
+   assert.deepEqual(await snapshot(),moved,name+' redo');await visible();
+ }
+ console.log(name,'drop, undo, redo and refold PASS');
+}
+for(const cut of [false,true]){
+ const name='Folded branch '+(cut?'cut':'copy');
+ await create(name);
+ await p.evaluate(async()=>{
+   const a=window.adcNotebook,documentId=(await a.getState()).activeDocumentId;
+   for(const level of [1,2,1,3,4])await a.ic({action:'insertHeading',level,documentId,before:null});
+   await window.__adcnRenderFromMain();
+ });
+ const cards=p.locator('#doc-view .adcn-section-card');
+ const toggle=i=>cards.nth(i).locator('.adcn-title-preview .adcn-section-num');
+ const select=i=>cards.nth(i).locator(':scope > .tag-gutter').click();
+ const snapshot=async()=>(await state()).sections.map(s=>[s.id,s.level,s.number]);
+ const original=await snapshot();
+ await toggle(3).click();await toggle(0).click();await select(3);
+ await p.keyboard.press(cut?'Control+x':'Control+c');
+ await p.waitForFunction(async id=>(await window.adcNotebook.getState()).tagClipboard?.ids.includes(id),original[3][0]);
+ await select(0);await p.keyboard.press('Control+v');await wait(350);
+ const pasted=await snapshot();
+ assert.deepEqual(pasted.slice(0,5).map(r=>r[1]),[1,2,3,4,1],name);
+ assert.equal(pasted[2][0]===original[3][0],cut);
+ const verify=async()=>{
+   assert.equal(await toggle(0).getAttribute('aria-expanded'),'true');
+   assert.ok(await cards.nth(2).evaluate(n=>!n.hidden&&n.classList.contains('picked')));
+   assert.equal(await toggle(2).getAttribute('aria-expanded'),'false');
+   assert.ok(await cards.nth(3).isHidden());
+ };
+ await verify();
+ await p.keyboard.press('Control+z');await wait();
+ assert.deepEqual(await snapshot(),original);assert.ok(await cards.nth(4).isHidden());
+ await toggle(0).click();await p.keyboard.press('Control+y');await wait();
+ assert.deepEqual(await snapshot(),pasted);await verify();
+ console.log(name,'paste and replay PASS');
 }
 {
  await create('Panel focus handoff');
@@ -557,7 +653,7 @@ for(const how of ['gap','closed','body']){
    await mode('Selected');
    assert.equal(await p.locator('#doc-view .picked').count(),0);
    assert.equal(await p.locator('.cell-picked').count(),count);
-   assert.ok(await cell(k).evaluate(n=>n.classList.contains('cell-picked')&&n===document.activeElement));
+   assert.ok(await cell(k).evaluate(n=>n.matches('.cell-picked:is(:focus,:has(> textarea[data-cell-ready]:focus))')));
  };
  const inserted=async selector=>{
    await wait(350);await mode('Selected');
@@ -572,10 +668,19 @@ for(const how of ['gap','closed','body']){
  await cell('1:1').click();await cell('0:0').click({modifiers:['Shift']});
  await tool('code');await click('#panel-actions [data-close]');await selected('0:0',4);
  await cell('1:0').click({modifiers:['Shift']});await selected('1:0',2);
- await cell('0:1').click();await tool('sim');await key('Escape');await selected('0:1');
- await tool('sim');await click('#panel-actions .solid');await inserted('.ic-record');
- await key('Enter');assert.ok(await p.locator('form.simulation-panel').isVisible());
- await key('Escape');await inserted('.ic-record');
+ await cell('0:1').click();
+ const beforeTemplate=(await state()).sections;
+ await tool('sim');
+ await p.locator('#doc-view .field-card').first().waitFor();
+ await mode('Selected');
+ assert.equal(await p.locator('dialog[open],#doc-view .ic-record').count(),0);
+ assert.equal((await state()).sections[1].titleText,'Testpath');
+ assert.equal(await p.locator('#doc-view .field-card').count(),13);
+ assert.deepEqual((await state()).sections[0].blocks.map(b=>b.kind),['table']);
+ await key('Control+z');await selected('0:1');
+ assert.deepEqual((await state()).sections,beforeTemplate);
+ await openLegacySimulation(p,1);await inserted('.ic-record');
+ await key('Enter');await inserted('.ic-record');
  await cell('0:1').click();await tool('math');await key('Escape');await key('Escape');await selected('0:1');
  await tool('math');await p.fill('#tex','x+1');await key('Enter');await inserted('.math');
  await key('Enter');assert.equal(await p.locator('#tex:focus').count(),1);await key('Escape');await key('Escape');
@@ -900,7 +1005,7 @@ const del=async(label,r,j=12)=>{
  }else{
    const target=label==='Delete Rows'?c(r-1,j):c(r,j-1);
    assert.equal(await n.count(),0);
-   assert.ok(await target.evaluate(el=>el===document.activeElement&&el.classList.contains('cell-picked')));
+   assert.ok(await target.evaluate(el=>el.matches('.cell-picked:is(:focus,:has(> textarea[data-cell-ready]:focus))')));
    assert.ok(Math.abs((await target.boundingBox()).y-before.y)<2);
  }
 };
@@ -971,7 +1076,7 @@ for(const delta of [0,2400,-1650]){
    assert.equal(await p.locator('#table-dimensions').innerText(),'Rows 1 · Columns 1');
    assert.ok(Math.abs((await handle.boundingBox()).y-top)<2);
  }
- assert.ok(await handle.evaluate(n=>n===document.activeElement&&n.classList.contains('cell-picked')));
+ assert.ok(await handle.evaluate(n=>n.matches('.cell-picked:is(:focus,:has(> textarea[data-cell-ready]:focus))')));
  await handle.dispose();
 }
 console.log('Locked merged column PASS');
@@ -1015,7 +1120,7 @@ console.log('Locked merged column PASS');
    assert.equal(await p.locator('.adcn-table tr').count(),240);
    assert.equal(await retained(),720,'Row command replaced existing editors');
    assert.ok(Math.abs((await n.boundingBox()).y-before)<2,'Undo moved the source after wheel');
-   assert.ok(await n.evaluate(el=>el===document.activeElement&&el.classList.contains('cell-picked')));
+   assert.ok(await n.evaluate(el=>el.matches('.cell-picked:is(:focus,:has(> textarea[data-cell-ready]:focus))')));
    await original.dispose();
  }
  console.log('Wheel after row undo PASS');
@@ -1079,7 +1184,7 @@ console.log('Locked merged column PASS');
  for(const [k,bold] of [['Control+b',true],['Control+z',false],['Control+y',true]]){
    await key(k);
    assert.equal(await cell.evaluate(n=>n.style.fontWeight==='700'),bold);
-   assert.ok(await cell.evaluate(n=>n===document.activeElement&&n.classList.contains('cell-picked')));
+   assert.ok(await cell.evaluate(n=>n.matches('.cell-picked:is(:focus,:has(> textarea[data-cell-ready]:focus))')));
    assert.ok(await p.locator('#cell-bar').isVisible());
  }
  await p.locator('#cell-bar select').first().selectOption('16');await wait(350);
@@ -1249,7 +1354,7 @@ await c(25).click();
 for(const key of ['Control+z','Control+y','Control+z']){
  await p.keyboard.press(key);await wait(450);
  assert.equal(await p.locator('.cell-picked').count(),1);
- assert.ok(await c(24).evaluate(n=>n===document.activeElement&&n.classList.contains('cell-picked')),key+' selected the wrong row');
+ assert.ok(await c(24).evaluate(n=>n.matches('.cell-picked:is(:focus,:has(> textarea[data-cell-ready]:focus))')),key+' selected the wrong row');
  assert.equal(await c(24).locator('textarea').inputValue(),key==='Control+y'?'':original);
  await stable(originY,24);
 }
@@ -1259,7 +1364,7 @@ await menu('Insert','Row Below',123)();await wait(400);
 for(const [key,r] of [['Control+z',123],['Control+y',124],['Control+z',123]]){
  await p.keyboard.press(key);await wait(450);
  assert.equal(await p.locator('.adcn-table tr').count(),r+2);
- assert.ok(await c(r).evaluate(n=>n===document.activeElement&&n.classList.contains('cell-picked')));
+ assert.ok(await c(r).evaluate(n=>n.matches('.cell-picked:is(:focus,:has(> textarea[data-cell-ready]:focus))')));
  await stable(prev,123);
 }
 await drag(84,123,1,false);
@@ -1367,7 +1472,9 @@ console.log('Table viewport PASS');
  const cell=addr=>p.locator('.adcn-table [data-address="'+addr+'"]').first();
  const a=cell('0:0'),b=cell('0:1'),ta=a.locator('textarea'),tb=b.locator('textarea');
  const k=async key=>{await p.keyboard.press(key);await wait(180)};
- const focused=async input=>assert.ok(await input.evaluate(n=>n===document.activeElement));
+ const focused=async input=>assert.ok(await input.evaluate(n=>n.matches('textarea')?
+   n===document.activeElement&&!n.hasAttribute('data-cell-ready'):
+   n===document.activeElement||!!n.querySelector('textarea[data-cell-ready]:focus')));
  const mode=async name=>assert.equal(await p.locator('.editor-mode:visible').innerText(),name);
  await click('#tools-tab');await click('#btn-toggle-right');assert.ok(await p.isHidden('#pane-right'));
  await b.click();await wait();
@@ -1402,8 +1509,19 @@ console.log('Table viewport PASS');
  const point=await ta.evaluate(n=>{const r=n.getBoundingClientRect(),x=Math.round(r.left+42),y=Math.round(r.top+r.height/2);return {x,y,offset:document.caretPositionFromPoint(x,y).offset}});
  await p.mouse.dblclick(point.x,point.y);await wait();await focused(ta);assert.equal(await ta.evaluate(n=>n.selectionStart),point.offset);
  await k('Escape');await b.click({modifiers:['Shift']});await k('x');assert.equal(await ta.inputValue(),'ABCDEFGHIJKLMNOPQRSTUVWXYZ');assert.equal(await tb.inputValue(),'77');
- await b.click();await b.evaluate(n=>n.dispatchEvent(new KeyboardEvent('keydown',{key:'Process',keyCode:229,bubbles:true})));
- await p.keyboard.insertText('增益');await wait();assert.equal(await tb.inputValue(),'增益');await k('Escape');
+ // Deliver native IME updates without a preparatory keydown. The first
+ // syllable must reach the cell, including when it already contains text.
+ const cdp=await p.context().newCDPSession(p);
+ const compose=text=>cdp.send('Input.imeSetComposition',{text,selectionStart:text.length,selectionEnd:text.length});
+ await b.click();await mode('Selected');
+ await compose('p');await compose('pin');await compose('');await wait();
+ assert.equal(await tb.inputValue(),'77','cancelled composition must preserve old contents');
+ await k('Escape');await mode('Selected');
+ await k('ArrowLeft');await k('ArrowRight');await focused(b);await mode('Selected');
+ await compose('z');await mode('Editing');assert.equal(await tb.inputValue(),'z');
+ await compose('zengyi');await cdp.send('Input.insertText',{text:'增益'});await wait();
+ assert.equal(await tb.inputValue(),'增益');await k('Escape');
+ await cdp.detach();
  await cell('-1:0').click();await k('F2');await focused(cell('-1:0').locator('textarea'));await k('Escape');
  await b.click();await p.keyboard.type('42');await k('Enter');await focused(cell('1:1'));await mode('Selected');await wait(450);assert.equal(await tb.inputValue(),'42');await k('Control+z');await wait(400);assert.equal(await tb.inputValue(),'增益');
  await a.click();await k('F2');await k('Tab');await focused(b);await mode('Selected');
@@ -1443,7 +1561,7 @@ for(let i=0;i<8;i++){
  await insertBelow();if(i<7)await k('ArrowDown');
 }
 await k('Control+z');await k('Control+y');assert.equal(await p.locator('.paragraph textarea:focus').count(),1);await esc();
-await esc();await click('#tools-tab');await click('[data-tag="tag-sim"]');await k('Control+s');await wait(400);
+await esc();await openLegacySimulation(p);await k('Control+s');await wait(400);
 await p.locator('.ic-record.picked').waitFor({state:'visible'});await insertBelow();
 
 await esc();
@@ -1481,14 +1599,6 @@ await all();await k('ArrowUp');assert.equal(await picked(),'adcn-section-card');
 await sel();await down();await down();await down();await k('Control+c');await down();await k('Control+v');
 const checktable=async()=>assert.equal(await p.locator('.table.picked.table-tag-picked').count(),1);
 await checktable();await k('Control+z');await k('Control+y');await checktable();await p.locator('.adcn-table [data-address="0:1"]').first().click();assert.equal(await p.locator('.table.picked').count(),0);console.log('table PASS');
-await click('#tools-tab');await click('[data-tag="tag-sim"]');const form=p.locator('form.simulation-panel');const head=form.locator('.sim-field-head').first(), field=form.locator('.sim-field textarea').first();
-const saveSim=async()=>{await p.locator('#panel-actions button').filter({hasText:/^Save$/}).click();await wait(400)};
-await head.click();await k('ArrowUp');await k('Enter');
-assert.equal(await p.locator('#sim-name:focus').count(),1);await esc();await k('ArrowDown');await k('Enter');assert.ok(await field.evaluate(n=>document.activeElement===n));
-await field.fill('Test module');await esc();assert.ok(await head.evaluate(n=>n===document.activeElement));await k('ArrowDown');await k('Delete');assert.ok(await head.evaluate(n=>n===document.activeElement));await k('Control+z');await k('ArrowUp');assert.ok(await head.evaluate(n=>n===document.activeElement));
-await saveSim();const ext=p.locator('#doc-view .ic-record.picked');assert.equal(await ext.count(),1);
-await k('Enter');assert.ok(await form.isVisible());await field.click();assert.ok(await head.evaluate(h=>h===document.activeElement));await field.dblclick();await esc();assert.equal(await form.locator('.sim-selected').count(),1);await esc();assert.equal(await form.locator('.sim-selected').count(),0);await esc();await wait();assert.equal(await ext.count(),1);await k('ArrowUp');assert.equal(await ext.count(),0);console.log('extension PASS');
- await k('Control+s');await wait(350);
 }
 {
  await create('Tag copy source');
@@ -1504,8 +1614,7 @@ await k('Enter');assert.ok(await form.isVisible());await field.click();assert.ok
    await a.edit({action:'code',section,language:'python',code:'print(42)'});
    await window.__adcnRenderFromMain();
  });
- await click('#tools-tab');await click('[data-tag="tag-sim"]');
- await p.locator('form.simulation-panel textarea').first().fill('ADC');
+ await openLegacySimulation(p);
  await press('Control+s');await wait(300);
  const source=(await state()).sections[0].blocks;
  assert.equal(source.length,6);
@@ -1514,7 +1623,7 @@ await k('Enter');assert.ok(await form.isVisible());await field.click();assert.ok
  const result=(await state()).sections[0];
  assert.equal(result.number,'1');
  assert.deepEqual(result.blocks.map(b=>b.kind),source.map(b=>b.kind));
- assert.equal(result.blocks.at(-1).record.fields.Module,'ADC');
+ assert.equal(result.blocks.at(-1).record.fields.Module,'ADC old');
  assert.ok(result.blocks.every(b=>!source.some(old=>old.id===b.id)));
  await press('Control+z');assert.equal((await state()).sections.length,0);
  await press('Control+y');assert.equal((await state()).sections[0].blocks.length,6);
@@ -1830,35 +1939,9 @@ await k('Enter');assert.ok(await form.isVisible());await field.click();assert.ok
  assert.equal(await p.locator('.paragraph textarea:focus').count(),1);
  await press('Escape');await mode('Selected');await press('Enter');await mode('Editing');
  await press('Escape');await mode('Selected');await press('Escape');await mode('Idle');
- await click('#tools-tab');await click('[data-tag="tag-sim"]');await mode('Idle');
- const form=p.locator('form.simulation-panel');
- const field=form.locator('.sim-field textarea').first(),heads=form.locator('.sim-field-head');
- const selected=async i=>{
-   await mode('Selected');
-   assert.ok(await heads.nth(i).evaluate(h=>h===document.activeElement&&h.closest('.sim-selected')!==null));
- };
- await p.locator('.sim-new input').focus();await mode('Idle');
- await field.click();await selected(0);
- assert.equal(await form.locator('.sim-selected').evaluate(n=>getComputedStyle(n).backgroundColor),'rgb(238, 246, 255)');
- await field.dblclick();await mode('Editing');
- assert.equal(await form.locator('.sim-selected').evaluate(n=>getComputedStyle(n).backgroundColor),'rgb(255, 255, 255)');
- await field.fill('test');await mode('Editing');
- await press('Escape');await selected(0);
- await press('Tab');await selected(1);
- await press('Control+z');await mode('Editing');assert.ok(await field.evaluate(f=>document.activeElement===f&&f.selectionStart===0&&f.selectionEnd===0));assert.notEqual(await field.inputValue(),'test');
- await press('Control+y');await mode('Editing');assert.ok(await field.evaluate(f=>document.activeElement===f&&f.selectionStart===4&&f.selectionEnd===4));assert.equal(await field.inputValue(),'test');
- await press('Escape');await press('Tab');await press('Shift+Tab');await selected(0);
- await heads.nth(1).click({modifiers:['Control']});await mode('Selected');
- assert.equal(await form.locator('.sim-selected').count(),2);
- await press('Escape');await mode('Idle');
- await field.click();await press('Enter');await mode('Editing');
- await press('Escape');await mode('Selected');
- await p.locator('#sim-width').focus();await press('Control+a');await noRange();
- const n=await form.locator('.sim-field:visible,.sim-heading:visible').count();
- assert.ok(n>1);assert.equal(await form.locator('.sim-selected').count(),n);
- await press('Delete');assert.ok(await p.locator('.extension-confirm[open]').isVisible());
- await press('Control+a');await noRange();await press('Escape');await mode('Selected');
- await press('Control+s');await wait(350);await noRange();await mode('Selected');
+ await openLegacySimulation(p);await mode('Selected');
+ await press('Enter');await mode('Selected');
+ assert.equal(await p.locator('dialog[open]').count(),0);
  await press('Delete');await wait(300);assert.equal(await p.locator('#doc-view .ic-record').count(),0);
  await press('Control+s');await wait(350);
  console.log('Mode indicator and modal selection PASS');
@@ -1961,117 +2044,6 @@ await k('Enter');assert.ok(await form.isVisible());await field.click();assert.ok
  await p.locator('#panel-actions .solid').click();await wait();
  await k('Control+s');await wait(350);
  console.log('Help remap, reload and restore PASS');
-}
-{
- await create('Nested states');
- const k=async key=>{await p.keyboard.press(key);await wait(180)},esc=()=>k('Escape'),all=()=>k('Control+a');
- await click('#tools-tab');
- await click('[data-tag="tag-sim"]');const form=p.locator('form.simulation-panel');const head=form.locator('.sim-field-head').first(), field=form.locator('.sim-field textarea').first();
-const count=()=>form.locator('.sim-selected').count(),visible=()=>form.locator('.sim-field:visible,.sim-heading:visible').count(),range=()=>p.evaluate(()=>window.getSelection().toString());
-const n=await visible();assert.ok(n>3);
- await all();assert.equal(await range(),'');assert.equal(await count(),0);
- const held=async key=>{
-   await p.keyboard.down(key);await p.keyboard.down(key);await p.keyboard.up(key);await wait();
- };
- const focused=async()=>assert.ok(await head.evaluate(h=>h===document.activeElement));
- await head.click();
- await click('.sim-settings .sim-palette button');await focused();
- await k('ArrowDown');assert.equal(await head.evaluate(h=>h===document.activeElement),false);
- await head.click();
- await p.locator('#sim-width').selectOption({index:1});await focused();
- await click('#sim-allow-images');await focused();
- await p.locator('#sim-allow-images').focus();
- await all();assert.equal(await range(),'');assert.equal(await count(),n);await focused();
- for(const part of [form.locator('.sim-heading').first(),field,form.locator('.sim-field-head').nth(1)]){
-   await part.click({button:'right'});
-   assert.equal(await count(),n);
-   await p.locator('.sim-tag-menu:visible button').filter({hasText:'Delete'}).click();
-   await p.locator('.extension-confirm[open] .outline').click();await wait();
-   assert.equal(await count(),n);
- }
- await head.click({button:'right'});
- await p.locator('.sim-tag-menu:visible button').filter({hasText:'Delete'}).click();
- await p.locator('.extension-confirm[open] .danger').click();await wait();
- assert.equal(await visible(),0);await k('Control+z');assert.equal(await count(),n);
- await esc();await head.click();await held('Enter');
- assert.equal(await field.evaluate(f=>f===document.activeElement),true);
- await field.fill('abcd');await k('Home');await held('Delete');assert.equal(await field.inputValue(),'cd');await field.fill('');
- await held('Escape');await focused();assert.equal(await count(),1);
- await held('Delete');assert.equal(await visible(),n-1);await k('Control+z');assert.equal(await visible(),n);
- await esc();console.log('focus and multi PASS');
- await form.locator('.sim-fold').first().click();
- assert.equal(await head.evaluate(h=>h===document.activeElement),true);
- await k('ArrowDown');assert.equal(await form.locator('.sim-field-head:focus').count(),1);
- assert.equal(await head.evaluate(h=>h===document.activeElement),false);
- await form.locator('.sim-fold').first().click();
- await all();assert.equal(await count(),n);assert.equal(await range(),'');
- await k('ArrowUp');assert.equal(await count(),1);
- await k('ArrowDown');
- await k('Enter');
- await p.keyboard.insertText('test');
- await all();assert.equal(await range(),'test');
- await esc();assert.equal(await range(),'');assert.equal(await count(),1);
- await esc();assert.equal(await count(),0);
- await all();assert.equal(await range(),'');console.log('modes PASS');
-await head.click();
- await k('Delete');
- await k('Control+z');
- await k('Control+y');
- assert.ok(await form.locator('.sim-heading.sim-selected:focus').count());
- await k('ArrowDown');
- assert.ok(await form.locator('.sim-selected .sim-field-head:focus').count());
-await k('Control+z');
- await all();
- await k('Delete');
- await k('Control+s');await k('Control+z');
- assert.ok(await form.isVisible());
- assert.equal(await p.locator('.extension-confirm[open]').count(),1);
- assert.equal(await p.locator('.ic-record.picked').count(),0);
- await esc();
- assert.equal(await count(),n);
- await k('Delete');
- await p.locator('.extension-confirm[open] .danger').click();
- await wait();
- assert.equal(await visible(),0);
- await k('Control+z');
- assert.equal(await count(),n);
- await esc();
- await k('Control+s');
- await wait(300);
- await k('Control+z');
- await k('Control+y');
- assert.equal(await p.locator('.ic-record.picked').count(),1);
- await k('Enter');
- assert.ok(await form.isVisible())
- await esc();await wait(300);await k('Control+s');await wait(300);
-}
-
-{
- await p.evaluate(()=>localStorage.setItem('adc:shortcuts:v1',JSON.stringify({
-   'Ctrl+A':'Ctrl+Shift+Q',Delete:'Ctrl+Shift+D','Ctrl+S':'Ctrl+Shift+G'
- })));
- await p.reload();await wait(850);
- await create('Nested shortcuts');
- await click('#tools-tab');await click('[data-tag="tag-sim"]');
- const form=p.locator('form.simulation-panel'),head=form.locator('.sim-field-head').first();
- const tags=form.locator('.sim-field:visible,.sim-heading:visible'),n=await tags.count();
- const key=async k=>{await p.keyboard.press(k);await wait(150)};
- const range=()=>p.evaluate(()=>window.getSelection().toString());
- assert.ok(n>3);
- await head.click();await key('Delete');assert.equal(await tags.count(),n);
- await key('Control+Shift+d');assert.equal(await tags.count(),n-1);
- await key('Control+z');assert.equal(await tags.count(),n);
- await key('Control+Shift+q');assert.equal(await form.locator('.sim-selected').count(),n);
- await key('Control+Shift+d');await key('Control+Shift+g');
- assert.ok(await form.isVisible());assert.ok(await p.locator('.extension-confirm[open]').isVisible());
- await key('Escape');await key('Escape');await key('Control+a');assert.equal(await range(),'');
- await key('Control+Shift+q');assert.equal(await form.locator('.sim-selected').count(),0);
- const field=form.locator('.sim-field textarea').first();
- await field.fill('nested');await key('Control+a');assert.equal(await range(),'');
- await key('Control+Shift+q');assert.equal(await range(),'nested');
- await key('Control+s');assert.ok(await form.isVisible());
- await key('Control+Shift+g');await form.waitFor({state:'hidden'});
- assert.equal(await p.locator('.ic-record.picked').count(),1);
 }
 assert.deepEqual(errors,[]);console.log('PASS')
 }finally{

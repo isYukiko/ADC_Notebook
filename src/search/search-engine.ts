@@ -1,3 +1,4 @@
+import {annotation} from '../tags/identity';
 import type {
   Block,
   BlockId,
@@ -78,6 +79,8 @@ export function buildProjectSearchIndex(project: Project): SearchEntry[] {
         let history: string | undefined;
 
         if (blk.kind === 'paragraph' || blk.kind === 'conclusion') {
+          const field=annotation(blk);
+          if(field)parts.push(field.name);
           parts.push(serializeNodesSafe(blk.nodes));
         } else if (blk.kind === 'math') {
           parts.push(blk.tex);

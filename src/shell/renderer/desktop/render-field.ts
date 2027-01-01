@@ -3,6 +3,20 @@ import {localChanges} from './view-materialize.js';
 import {documentBlocks,renderedBlocks,renderTokens,sameView,wordCounts} from './render-reuse.js';
 import {pendingDraftFlushes,sessionState} from './runtime.js';
 
+export function paintField(node:HTMLElement,settings:NonNullable<ViewBlock['tags']['field']>,
+  input=node.querySelector('textarea')!){
+  const width=settings.width;
+  node.style.setProperty('--field-width',String(width===33?100/3:width===66?200/3:width));
+  node.style.setProperty('--field-color',settings.color);
+  node.querySelector<HTMLElement>('.field-title')!.textContent=settings.name;
+  input.setAttribute('aria-label',settings.name);
+  input.removeAttribute('placeholder');
+  const preview=node.querySelector<HTMLElement>('.adcn-rich-preview')!;
+  preview.dataset.defaultValue=settings.defaultValue;
+  node.querySelector<HTMLButtonElement>('.field-default-action')!.hidden=!!input.value;
+  input.setAttribute('aria-description',settings.defaultValue);
+}
+
 type Field=HTMLTextAreaElement|HTMLInputElement;
 type Patch=(state:State,block:ViewBlock)=>void;
 export const patchField=new WeakMap<Field,Patch>();

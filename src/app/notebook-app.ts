@@ -5,6 +5,8 @@ import type {
   ConclusionBlock,
   Document,
   DocumentId,
+  DocumentPatch,
+  FileRecord,
   InlineNode,
   InlinePoint,
   ParagraphBlock,
@@ -134,8 +136,40 @@ export class AdcNotebookApp {
   private readonly autosaves = new Map<ProjectId, AutosaveCoordinator>();
   private readonly persistedRevisions = new Map<ProjectId, number>();
   private readonly undoStacks = new Map<ProjectId, Map<DocumentId, TransactionUndoStack>>();
+  // A save can drop files referenced only by history. Keep their metadata with the
+  // immutable image snapshots, never the image bytes or an entire project.
+  private readonly historyImages=new WeakMap<Block,FileRecord>();
 
-  constructor(libraryRoot: string, initialProjects: readonly Project[] = []) {
+  private imageInPatch(op:DocumentPatch){
+    const block=op.op==='insert_block'?op.block:op.op==='update_block'?op.nextBlock:undefined;
+    if(block?.kind!=='image'||!block.fileId)return;
+    if(op.op==='update_block'&&op.previousBlock.kind==='image'&&op.previousBlock.fileId===block.fileId)return;
+    return block;
+  }
+
+  private rememberImages(ops:readonly DocumentPatch[],files:Project['files']){
+    for(const op of ops){
+      const block=this.imageInPatch(op);
+      if(!block)continue;
+      const file=files[block.fileId];
+      if(file)this.historyImages.set(block,file);
+    }
+  }
+
+  private replayImages(doc:Document,tx:TransactionRecord,direction:'undo'|'redo',files:Project['files']){
+    let restored:Record<FileRecord['id'],FileRecord>|undefined;
+    for(const op of direction==='undo'?tx.inverseOperations:tx.operations){
+      const block=this.imageInPatch(op);
+      if(!block||doc.blocks[block.id]!==block)continue;
+      const current=files[block.fileId];
+      if(current?.referencedByBlockIds.includes(block.id))continue;
+      const file=current??this.historyImages.get(block);
+      if(file)(restored??={...files})[file.id]=file;
+    }
+    return restored;
+  }
+
+  constructor(libraryRoot: string, initialProjects: readonly Project[] = [],private readonly persistence:'normal'|'scratch'='normal') {
     this.storage = new LocalLibraryStorage(libraryRoot);
     this.workspace = new WorkspaceController(initialProjects);
     for (const proj of initialProjects) {
@@ -246,6 +280,8 @@ export class AdcNotebookApp {
     if(reindex)files=this.indexFiles(files?{...proj,files}:proj,documents);
     for(const {document,transaction} of changes){
       if(!transaction)continue;
+      this.rememberImages(transaction.operations,files??proj.files);
+      this.rememberImages(transaction.inverseOperations,proj.files);
       const {restore,evicted,invalidated}=this.getUndoStack(document).push(transaction,primary.historyGroup);
       if(restore)documents[document.id]=applyDocumentPatch(document,restore);
       this.forgetPairs('undo',evicted);
@@ -349,6 +385,8 @@ export class AdcNotebookApp {
   }
 
   private scheduleAutosave(project: Project): void {
+    // Temporary template drafts must never reach project or recovery files.
+    if(this.persistence==='scratch')return;
     if(this.recovery){
       if(!this.recovery.baseline(project.id)){
         this.adoptSaved(this.writeProject(project));
@@ -482,6 +520,7 @@ export class AdcNotebookApp {
   }
 
   public insertSection(input: {
+    rootLevel?:1|2;
     sectionId: SectionId;
     parentSectionId: SectionId | null;
     index: number;
@@ -494,6 +533,7 @@ export class AdcNotebookApp {
       return { ok: false, code: 'NO_ACTIVE_DOCUMENT', message: '无活动文档' };
     }
     const res = insertSectionWithTx(doc, proj.id, {
+      rootLevel: input.rootLevel,
       sectionId: input.sectionId,
       parentSectionId: input.parentSectionId,
       index: input.index,
@@ -610,7 +650,7 @@ export class AdcNotebookApp {
     const doc = this.workspace.getActiveDocument();
     const blk = doc?.blocks[blockId];
     if (!proj || !doc || !blk || blk.kind !== 'conclusion') {
-      return { ok: false, code: 'NOT_FOUND', message: '目标结论块不存在' };
+      return { ok: false, code: 'NOT_FOUND', message: '目标注释块不存在' };
     }
     const nextNodes = [{ kind: 'text' as const, text }];
     const nextBlk: ConclusionBlock = {
@@ -710,7 +750,10 @@ export class AdcNotebookApp {
     const paired=other?this.getUndoStack(other)[direction](other).document:undefined;
     const next=stack[direction](doc).document;
     if(!partner)this.noteBlock(doc,next,tx);
-    this.publishEdit({document:next},undefined,paired?{document:paired}:undefined,!!tx.tagTransfer);
+    const active=this.workspace.getActiveProject()!;
+    let files=this.replayImages(next,tx,direction,active.files);
+    if(paired&&peer)files=this.replayImages(paired,peer,direction,files??active.files)??files;
+    this.publishEdit({document:next},files,paired?{document:paired}:undefined,!!tx.tagTransfer||!!files);
     return {ok:true,document:next};
   }
 

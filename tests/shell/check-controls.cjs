@@ -21,6 +21,7 @@ module.exports=async function({p,click,tick,press,fixture,run,record}){
     assert.ok(states.every(s=>s.masked&&s.ink===s.on),JSON.stringify(states));
   }
   await run('Single choice menus and Equation Auto Wrap',async()=>{
+    if(!await p.locator('#project-sort').isVisible())await click('#project-home');
     for(const selector of ['#project-sort','#doc-sort']){
       await click(selector);await radioRows(menu);await press('Escape');record(selector);
     }
@@ -74,37 +75,6 @@ module.exports=async function({p,click,tick,press,fixture,run,record}){
     await p.locator('#dialog-number').focus();await press('Space');
     assert.ok(await p.isChecked('#dialog-number'));record('equation dialog');
     await press('Escape');await press('Escape');
-  });
-
-  await run('Extension switches and TagLib order',async()=>{
-    await fixture('Extension switches',false);
-    await click('#tools-tab');await click('[data-tag="tag-sim"]');
-    await click('.sim-lib-sort');
-    await radioRows(p.locator('.sim-tag-menu'));record('TagLib');
-    await click('.sim-tag-menu button:nth-child(2)');
-    await click('form.simulation-panel .sim-field-head');
-    await switches('.sim-settings',1);
-    const allow=p.locator('#sim-allow-images');
-    const was=await allow.isChecked();
-    await click('#sim-allow-images');
-    assert.notEqual(await allow.isChecked(),was);record('Allow Images');
-    await click('#sim-allow-images');
-    const field=p.locator('form.simulation-panel [data-allow-images=true] textarea').first();
-    await field.dblclick();await tick();
-    await field.evaluate(async el=>{
-      const data=new DataTransfer(),canvas=document.createElement('canvas');
-      const blob=await new Promise(resolve=>canvas.toBlob(resolve));
-      data.items.add(new File([blob],'sample.png',{type:'image/png'}));
-      el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
-    });
-    await click('form.simulation-panel .sim-shot img');
-    await switches('.sim-settings',1);
-    assert.ok(!await allow.isVisible());
-    const ratio=p.locator('.sim-image-controls input[role=switch]');
-    assert.ok(await ratio.isChecked());
-    await ratio.click();assert.ok(!await ratio.isChecked());record('Extension image');
-    await click('#panel-actions .solid');
-    await p.locator('form.simulation-panel').waitFor({state:'hidden'});
   });
 
   await run('Engineering Notation on mixed cells',async()=>{

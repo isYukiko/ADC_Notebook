@@ -21,7 +21,15 @@ export type WorkStage = 'draft' | 'pending' | 'running' | 'reviewed' | 'deprecat
 
 export type VerificationStatus = 'unchecked' | 'PASS' | 'FAIL' | 'ERROR' | 'N/A';
 
+export interface FieldSettings {
+  readonly name:string;
+  readonly width:25|33|50|66|75|100;
+  readonly color:string;
+  readonly defaultValue:string;
+}
+
 export interface TagMetadata {
+  readonly field?:FieldSettings;
   readonly showCoordinates?: boolean;
   readonly showLabels?: boolean;
   readonly numberFigure?: boolean;
@@ -259,6 +267,11 @@ export type Block =
   | FileBlock
   | ReferenceBlock
   | CustomBlock;
+
+/** Template images and scripts without a linked file have no attachment to resolve. */
+export function isUnboundAttachment(block: Block): boolean {
+  return (block.kind === 'image' && block.fileId === '') || (block.kind === 'script' && !block.fileId);
+}
 
 export type SectionLevel = 1 | 2 | 3 | 4;
 

@@ -11,6 +11,33 @@ import { DesktopSessionController } from '../../src/shell/desktop-session';
 import { validateProject,type TemplateId } from '../../src/contracts';
 import {extractSectionSubtreeTemplate} from '../../src/templates';
 
+test('Annotation exports preserve names and values without leaking hints',async t=>{
+  const {s,dir,section}=await setup(t);
+  for(const text of ['1.8 V','Long value '.repeat(45),'separator','TT','27 C'])s.insertParagraph(section,text);
+  const {document,project}=s.getActiveDocumentAndProject()!;
+  const blocks={...document.blocks};
+  const field={name:'Supply & Bias',width:50 as const,color:'#2769de',defaultValue:'HINT_ONLY'};
+  const widths=[33,66,0,50,50] as const;
+  document.sections[section]!.blockIds.forEach((id,i)=>{
+    const b=blocks[id]!,width=widths[i];
+    if(width)blocks[id]={...b,tags:{...b.tags,field:{...field,width,name:i?'Field '+i:field.name}}};
+  });
+  const doc={...document,blocks};
+  const md=path.join(dir,'annotation.md'),word=path.join(dir,'annotation.docx');
+  writeMarkdown(doc,project,md,()=>null);
+  writeWord(doc,project,word,()=>null);
+  const xml=(await wordParts(word)).get('word/document.xml')!.toString();
+  const html=renderDocumentForPrint(doc,project).html;
+  assert.deepEqual([...xml.matchAll(/<w:gridSpan w:val="(\d+)"/g)].map(m=>m[1]),['4','8','6','6']);
+  assert.equal(xml.match(/<w:tbl>/g)?.length,2);
+  assert.equal(html.match(/class="annotation-row"/g)?.length,2);
+  assert.match(html,/<strong>Supply &amp; Bias<\/strong>/);
+  for(const raw of [fs.readFileSync(md,'utf8'),xml,html]){
+    assert.match(raw.replace(/<[^>]+>/g,'').replaceAll('&amp;','&'),/Supply & Bias(: )?1\.8 V/);
+    assert.ok(!raw.includes('HINT_ONLY'));
+  }
+});
+
 async function setup(t:TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'adc-edit-'));
   const s = await DesktopSessionController.open(dir);
@@ -215,7 +242,7 @@ test('heading drops reorder branches, keep redo on no-ops and persist new number
   assert.ok(validateProject(s.getActiveDocumentAndProject()!.project).valid);
 });
 
-test('IC groups insert at a gap, preserve raw results and do not share block IDs',async t=>{
+test('individual IC records insert at a gap, preserve raw results and do not share block IDs',async t=>{
   const {s,section}=await setup(t);
   s.insertParagraph(section,'tail');
   const items=[
@@ -225,16 +252,27 @@ test('IC groups insert at a gap, preserve raw results and do not share block IDs
     {type:'file',fields:{Name:'netlist',Path:'/test/netlist'}},
     {type:'custom',fields:{Owner:'Example'}},
   ] as import('../../src/shell/ic-records').RecordInput[];
-  const group={action:'group' as const,section,index:0,items};
-  const a=s.ic(group).state.sections[0]!.blocks;
+  for(const [index,input] of items.entries())assert.ok(s.ic({action:'record',section,index,input}).ok);
+  const a=s.getState().sections[0]!.blocks;
+  assert.equal(a.length,items.length+1);
   assert.equal(a.at(-1)?.text,'tail');
   assert.deepEqual(a[0]!.metrics?.map(x=>x.status),['PASS','FAIL','ERROR','unchecked']);
-  const b=s.ic(group).state.sections[0]!.blocks;
+  const b=s.ic({action:'record',section,index:0,input:items[0]!}).state.sections[0]!.blocks;
   assert.notEqual(a[0]!.id,b[0]!.id);
-  assert.equal(s.undo().state.sections[0]!.blocks.length,a.length);
+  assert.deepEqual(s.undo().state.sections[0]!.blocks.map(x=>x.id),a.map(x=>x.id));
   assert.ok((await s.reopenLibrary()).ok);
   assert.equal(s.search('run-7').length,1);
   assert.equal(s.getState().sections[0]!.blocks[0]!.metrics?.[2]?.rawValue,'bad');
+});
+
+test('retired Tag Group commands cannot insert blocks or change undo history',async t=>{
+  const {s,section}=await setup(t);
+  const before=s.insertParagraph(section,'keep').state;
+  // @ts-expect-error A stale renderer can send the removed command over IPC.
+  const result=s.ic({action:'group',section,items:[{type:'sim',fields:{Module:'OTA'}}]});
+  assert.equal(result.ok,false);
+  assert.deepEqual(s.getState().sections,before.sections);
+  assert.equal(s.undo().state.sections[0]!.blocks.length,0);
 });
 
 test('script imports preserve earlier versions and preview changes after reopening',async t=>{
@@ -605,6 +643,51 @@ test('copying an expanded heading omits its body and nested sections',async t=>{
   assert.equal(rows[2]!.titleText,'Setup');
   assert.deepEqual(rows[2]!.blocks,[]);
   assert.deepEqual(s.undo().state.sections,before);
+  assert.deepEqual(s.redo().state.sections,rows);
+});
+
+for(const cut of [false,true])test('folded transfer keeps the H4 gap, subtree, level and undo ('+(cut?'cut':'copy')+')',async t=>{
+  const {s,section}=await setup(t);
+  function add(parentSectionId:string,level:2|3|4,titleText:string){
+    const r=s.insertSection({parentSectionId,level,titleText});
+    return r.state.sections.find(h=>h.titleText===titleText)!.id;
+  }
+  const group=add(section,2,'Group'),source=add(group,3,'Source'),leaf=add(source,4,'Leaf');
+  s.insertParagraph(leaf,'leaf body');
+  const destination=add(group,3,'Destination'),target=add(destination,4,'Target');
+  const after=s.insertParagraph(target,'tail').state.sections.at(-1)!.blocks[0]!.id;
+  const next=add(destination,4,'Next');
+  const original=s.getState().sections;
+  assert.ok((await s.edit({action:'collectTags',ids:[source],cut,folded:[source,leaf]})).ok);
+  const paste=await s.edit({action:'pasteTags',at:target,after});
+  assert.ok(paste.ok,paste.message);
+  const rows=paste.state.sections,index=rows.findIndex(h=>h.id===target);
+  const branch=rows.slice(index+1,index+3);
+  assert.equal(rows[index+3]!.id,next);
+  assert.deepEqual(branch.map(h=>[h.titleText,h.level]),[['Source',3],['Leaf',4]]);
+  assert.equal(branch[1]!.blocks[0]!.text,'leaf body');
+  assert.equal(branch[0]!.id===source,cut);
+  assert.deepEqual(paste.insertedFolded,branch.map(h=>h.id));
+  assert.ok(validateProject(s.getActiveDocumentAndProject()!.project).valid);
+  assert.deepEqual(s.undo().state.sections,original);
+  assert.deepEqual(s.redo().state.sections,rows);
+});
+
+test('mixed tag paste splits the body at the same boundary as a heading drag',async t=>{
+  const {s,section}=await setup(t);
+  const first=s.insertParagraph(section,'First').state.sections[0]!.blocks[0]!.id;
+  s.insertParagraph(section,'Last');
+  const child=s.insertSection({parentSectionId:section,level:2,titleText:'Child'}).state.sections[1]!.id;
+  const before=s.insertParagraph(child,'Copied').state.sections;
+  const body=before[1]!.blocks[0]!.id;
+  const heading=s.insertSection({parentSectionId:child,level:3,titleText:'Nested'}).state.sections[2]!.id;
+  const original=s.getState().sections;
+  assert.ok((await s.edit({action:'collectTags',ids:[body,heading],headingOnly:[heading],cut:false})).ok);
+  const paste=await s.edit({action:'pasteTags',at:section,after:first});
+  assert.ok(paste.ok,paste.message);
+  const rows=paste.state.sections;
+  assert.deepEqual(rows.map(h=>[h.level,...h.blocks.map(b=>b.text)]),[[1,'First','Copied'],[3,'Last'],[2,'Copied'],[3]]);
+  assert.deepEqual(s.undo().state.sections,original);
   assert.deepEqual(s.redo().state.sections,rows);
 });
 
@@ -1259,9 +1342,12 @@ test('Markdown imports editable notebook tags, manages local images and survives
   assert.ok((await s.reopenLibrary()).ok);
   const out=path.join(dir,'roundtrip.md');
   writeMarkdown(document,project,out,id=>s.imagePath(document.id,id));
+  assert.ok(fs.readFileSync(out,'utf8').includes('> **Annotation**'));
   const again=await s.importMarkdown(out);
   assert.ok(again.ok,again.message);
   assert.equal(s.getActiveDocumentAndProject()!.document.name,'ADC 设计 (2)');
+  assert.equal(again.state.sections[1]!.blocks[0]!.kind,'conclusion');
+  assert.equal(again.state.sections[1]!.blocks[0]!.text,'OK');
   assert.deepEqual(again.state.sections[0]!.blocks.map(b=>b.kind),blocks.map(b=>b.kind));
 });
 
@@ -1861,6 +1947,23 @@ test('H1 tool drop splits at the indicated block, renumbers descendants and undo
 });
 
 
+test('Conditional fills in Word match PDF and fall back to manual fill',async t=>{
+  const {s,section,dir}=await setup(t);
+  const table=s.pasteExcelTable(section,'A\tB\n7\t1').state.sections[0]!.blocks.find(b=>b.kind==='table')!;
+  const cells={action:'cells' as const,section,block:table.id,keys:['0:0','0:1']};
+  assert.ok((await s.edit({...cells,change:{op:'style',style:{fill:'#abc123'}}})).ok);
+  assert.ok((await s.edit({...cells,change:{op:'rule',rule:{op:'>',a:'5',b:'',color:'#00897b'}}})).ok);
+  const {document,project}=s.getActiveDocumentAndProject()!;
+  const file=path.join(dir,'fills.docx');
+  writeWord(document,project,file,()=>null);
+  const xml=(await wordParts(file)).get('word/document.xml')!.toString();
+  const html=renderDocumentForPrint(document,project).html;
+  for(const color of ['00897B','ABC123']){
+    assert.equal(xml.split('w:fill="'+color+'"').length,2);
+    assert.ok(html.toUpperCase().includes('#'+color));
+  }
+});
+
 test('Word and PDF export black default text and retain explicit paragraph and cell colors',async t=>{
   const {s,section,dir}=await setup(t);
   const source='BlueBodyBlackBody';
@@ -1919,7 +2022,7 @@ test('start Text in a blank document without a numbered heading, undo and redo a
   assert.deepEqual(result.state.sections.map(x=>x.number),['','1']);
 });
 
-test('blank document accepts a first content drop or group in one undo step',async t=>{
+test('blank document accepts a first content drop or IC record in one undo step',async t=>{
   const {s,section:original}=await setup(t);
   const id=s.createDocument('Blank').state.activeDocumentId!;
   const section=('intro-'+id) as typeof original;
@@ -1927,14 +2030,13 @@ test('blank document accepts a first content drop or group in one undo step',asy
   assert.equal(s.undo().state.sections.length,0);
   assert.equal(s.pasteExcelTable(section,'A\tB').state.sections[0]!.blocks[0]!.kind,'table');
   assert.equal(s.undo().state.sections.length,0);
-  const result=s.ic({action:'group',section,index:0,items:[
-    {type:'sim',fields:{Module:'A'}},{type:'sim',fields:{Module:'B'}}
-  ]});
+  const result=s.ic({action:'record',section,index:0,input:{type:'sim',fields:{Module:'A'}}});
   assert.ok(result.ok);
   assert.equal(result.state.sections[0]!.number,'');
-  assert.equal(result.state.sections[0]!.blocks.length,2);
+  assert.equal(result.state.sections[0]!.blocks.length,1);
+  assert.equal(result.state.sections[0]!.blocks[0]!.record?.fields.Module,'A');
   assert.equal(s.undo().state.sections.length,0);
-  assert.equal(s.redo().state.sections[0]!.blocks.length,2);
+  assert.equal(s.redo().state.sections[0]!.blocks.length,1);
   s.createDocument('Other');
   assert.equal(s.insertMathBlock(section,'y').ok,false);
 });

@@ -42,7 +42,7 @@ module.exports=async function({p,tick,press,fixture,run,check,center}){
           return {
             rows:grid.rows.length,cols:grid.rows[0].cells.length,
             span:grid.rows[0].cells[0].rowSpan,firstColumn:grid.querySelectorAll('[data-col="0"]').length,
-            selected:grid.querySelectorAll('.cell-picked').length,focused:document.activeElement===picked,
+            selected:grid.querySelectorAll('.cell-picked').length,focused:!!picked?.matches(':focus,:has(> textarea[data-cell-ready]:focus)'),
             address:picked?.dataset.address,value:picked?.querySelector('textarea').value,
             locked:document.querySelector('#size-protect')?.checked
           };

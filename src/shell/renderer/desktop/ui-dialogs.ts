@@ -18,7 +18,7 @@ export function hideContextMenu(restoreFocus=false): void {
     contextMenuEl.hidden = true;
     contextMenuEl.innerHTML = '';
   }
-  if(restoreFocus&&owner?.isConnected&&document.activeElement!==owner)owner.focus({preventScroll:true});
+  if(restoreFocus&&owner?.isConnected&&document.activeElement!==owner&&!TableEditing.refocusCell(owner))owner.focus({preventScroll:true});
 }
 
 export const panelState={
@@ -161,8 +161,8 @@ function watchBranches(menu:HTMLElement){
 
 export function popup(x:number,y:number,items:MenuChoices,menu=el('adcn-context-menu')){
   menu.replaceChildren();
-  for(const [title,fn] of items){
-    const entry=button(menu,esc(title),()=>{},/^(?:Delete|删除)/.test(title)?'danger':'');
+  for(const [title,fn,tone] of items){
+    const entry=button(menu,esc(title),()=>{},tone??(/^(?:Delete|删除)/.test(title)?'danger':''));
     entry.onclick=event=>{event.stopPropagation();hideContextMenu();fn()};
   }
   menu.hidden=false;
@@ -173,7 +173,8 @@ export function placeMenu(menu:HTMLElement,x:number,y:number){
   // Only the root owns the return point. Opening a flyout must not replace it.
   if(menu===contextMenuEl){
     const active=document.activeElement;
-    menuState.returnCell=active instanceof HTMLElement&&active.matches('#doc-view [data-address].cell-picked')?active:undefined;
+    menuState.returnCell=active?.matches('[data-address],[data-cell-ready]')?
+      active.closest<HTMLElement>('#doc-view [data-address].cell-picked')??undefined:undefined;
   }
   menu.setAttribute('role','menu');
   watchBranches(menu);
@@ -217,7 +218,7 @@ export function bindUiDialogs(){
   },{passive:false,capture:true});
 }
 
-export type MenuChoices=Array<[string,()=>void]>;
+export type MenuChoices=Array<[string,()=>void,'danger'?]>;
 
 export const menuState={
   menuOwner: (undefined) as HTMLElement|undefined,

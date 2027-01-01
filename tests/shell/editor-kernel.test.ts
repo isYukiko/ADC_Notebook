@@ -81,12 +81,32 @@ test('content, heading and cut anchors keep the same gap across levels',()=>{
   assert.equal(resolver.at([])?.index,0);
 });
 
+test('collapsed headings append after their final descendant for click, keyboard and paste',()=>{
+  const rows=[1,2,3,4,2,1].map((level,i)=>({level,id:'s'+i,number:String(i+1),blocks:[{id:'b'+i}]}));
+  const closed=new Set(rows.map(s=>s.id));
+  for(const [i,end] of [4,3,3,3,4,5].entries()){
+    const gap=resolver.at(rows,'s'+i,false,closed)!;
+    assert.equal(gap.unfold,'s'+i);
+    assert.equal(gap.section?.id,'s'+end);
+    assert.equal(gap.index,1);
+    assert.equal(gap.after,'b'+end);
+    assert.equal(gap.before,rows[end+1]?.id??null);
+  }
+  rows[3]!.blocks=[];
+  const tail=resolver.at(rows,'s1',false,closed)!;
+  assert.equal(tail.index,0);
+  assert.equal(tail.after,null);
+  assert.equal(tail.before,'s4');
+  assert.equal(resolver.at(rows,'s1',false,new Set())?.before,'b1');
+  assert.equal(resolver.at(rows,'b1',false,closed)?.before,'s2');
+});
+
 test('the folded gap ends after the deepest descendant, never inside the next sibling',()=>{
   const rows=[1,2,3,4,2].map((level,i)=>({level,id:'s'+i,number:String(i+1),blocks:[{id:'b'+i}]}));
   const box={top:10,bottom:40};
   const gap=(i:number,y:number)=>resolver.boundary(rows,'D','s'+i,true,y,box);
   assert.equal(gap(0,9.75)?.section,'intro-D');
-  assert.equal(gap(1,39.75),undefined);
+  assert.equal(gap(1,39.75)?.section,'s3');
   assert.equal(gap(1,40)?.section,'s3');
   assert.equal(gap(1,40)?.index,1);
   assert.equal(gap(0,41)?.section,'s4');

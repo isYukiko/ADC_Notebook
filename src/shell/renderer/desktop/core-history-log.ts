@@ -7,7 +7,7 @@ export type DraftField=HTMLTextAreaElement|HTMLInputElement;
 
 // Lifetime is bound to both sides of the document's actual history cursor.
 // Closing a tab preserves its entries. A new edit prunes the abandoned branch.
-export const viewHistory=new Map<string,{before:EditorPoint;after?:EditorPoint}>();
+export const viewHistory=new Map<string,{before:EditorPoint;after?:EditorPoint;expanded?:string[];closed?:string[]}>();
 export const cellHistory=new Map<string,CellDelta>();
 const retained=new Map<string,Set<string>>();
 

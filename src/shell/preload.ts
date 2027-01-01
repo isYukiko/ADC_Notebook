@@ -32,22 +32,27 @@ const changes=Object.fromEntries([
   'editMathBlock',
   'pasteExcelTable',
   'insertImage',
+  'insertExtension',
   'pasteImage',
   'ic',
   'insertInlineMathInHost',
   'insertInlineMathAtSerializedOffset',
   'insertInlineMathInTitle',
-  'reeditInlineMath',
-  'addGroup'
+  'reeditInlineMath'
 ].map(name=>[name,(base:import('./view-change').Base,...args:unknown[])=>
   ipcRenderer.invoke('adc:'+name,{deltaBase:base},...args)]));
 const notebookBridge = {
+  resetExtension:()=>ipcRenderer.invoke('adc:resetExtension'),
+  restoreExtension:()=>ipcRenderer.invoke('adc:restoreExtension'),
+  onTemplateDock:(notify:(name:string)=>void)=>ipcRenderer.on('adc:templateDock',(_event,name:string)=>notify(name)),
+  editExtension:(key:string,name:string,creating:boolean)=>ipcRenderer.invoke('adc:editExtension',key,name,creating),
+  finishExtension:(save:boolean)=>ipcRenderer.invoke('adc:finishExtension',save),
+  insertExtension:(id:string,key:string,before:string|null,fieldColor?:string)=>ipcRenderer.invoke('adc:insertExtension',id,key,before,fieldColor),
   changes,
   search:(q:string)=>ipcRenderer.invoke('adc:search',q),
   saveTemplate:(name:string)=>ipcRenderer.invoke('adc:saveTemplate',name),
   listTemplates:()=>ipcRenderer.invoke('adc:listTemplates'),
   fromTemplate:(id:string,name:string)=>ipcRenderer.invoke('adc:fromTemplate',id,name),
-  addGroup:(id:string)=>ipcRenderer.invoke('adc:addGroup',id),
   onSaveStatus: (notify:(project:string,status:string,message?:string)=>void)=>{
     ipcRenderer.on('adc:saveStatus',(_event,project,status,message)=>notify(project,status,message));
   },
@@ -116,10 +121,10 @@ const notebookBridge = {
   saveImageAs: (doc:string,block?:string)=>ipcRenderer.invoke('adc:saveImageAs',doc,block),
   copyImage: (doc:string,id:string,preview?:Uint8Array,cropped?:boolean)=>ipcRenderer.invoke('adc:copyImage',doc,id,preview,cropped),
   readImage: (doc: string, block?: string) => ipcRenderer.invoke('adc:readImage', doc, block),
-  extensionImage: (data:Uint8Array) => ipcRenderer.invoke('adc:extensionImage',data),
-  pasteImage: (section:string, index:number, data?:Uint8Array) =>
-    ipcRenderer.invoke('adc:pasteImage',section,index,data),
-  insertImage: (section: string, index?: number) => ipcRenderer.invoke('adc:insertImage', section, index),
+
+  pasteImage: (section:string, index:number, data?:Uint8Array,replaceId?:string) =>
+    ipcRenderer.invoke('adc:pasteImage',section,index,data,replaceId),
+  insertImage: (section: string, index?: number,replaceId?:string) => ipcRenderer.invoke('adc:insertImage', section, index,replaceId),
   pasteExcelTable: (sectionId: string, rawTsv: string, index?: number, spans?:import('../contracts').TableBlock['spans'], styles?:import('../contracts').TableBlock['cellStyles']) =>
     ipcRenderer.invoke('adc:pasteExcelTable', sectionId, rawTsv, index, spans, styles),
   updateTableCellText: (blockId: string, rowIndex: number, colIndex: number, nextText: string, group?:string) =>

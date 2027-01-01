@@ -1,4 +1,5 @@
-import {paragraphAlignment} from '../contracts/model';
+import {exportParagraphNodes} from './paragraph';
+import {isUnboundAttachment,paragraphAlignment} from '../contracts/model';
 import {imageHtml} from './image-crop';
 import {computeDocumentCaptions} from '../media';
 import {renderReferences,type Captions} from '../editor/equation-refs';
@@ -35,16 +36,20 @@ export function writeMarkdown(doc:Document,project:Project,target:string,imagePa
       }
       switch(b.kind){
         case 'paragraph':{
-          const text=rich(b.nodes,captions);
+          const text=rich(exportParagraphNodes(b),captions);
           const alignment=paragraphAlignment(b);
           if(alignment)lines.push('<p align="'+alignment+'">'+text.replace(/\n/g,'<br>')+'</p>');
           else lines.push(/^\d{1,9}\. /m.test(text)?text:text.replace(/\n/g,'  \n'));
           break;
         }
-        case 'conclusion':lines.push('> **Conclusion**  \n> '+rich(b.nodes,captions).replace(/\n/g,'  \n> '));break;
+        case 'conclusion':lines.push('> **Annotation**  \n> '+rich(b.nodes,captions).replace(/\n/g,'  \n> '));break;
         case 'math':{
           const n=captions.get(id)?.number;
           if(n)lines.push('<a id="eq-'+n+'"></a>');
+          if(!b.tex.trim()){
+            if(n)lines.push('<p align="right">('+n+')</p>');
+            break;
+          }
           lines.push('$$\n'+b.tex+(n?'\\tag{'+n+'}':'')+'\n$$');
           break;
         }
@@ -55,6 +60,7 @@ export function writeMarkdown(doc:Document,project:Project,target:string,imagePa
         }
         case 'table':lines.push(b.cellStyles||b.spans||b.alignment||b.columnWidthsPx||b.rowHeightsPx?renderTableForPrint(b,false):[row(b.headers),row(b.headers.map(()=>'---')),...b.rows.map(r=>row(r.map(c=>c.text)))].join('\n'));break;
         case 'image':{
+          if(isUnboundAttachment(b))break;
           const file=imagePath(id);
           if(!file)throw new Error('A linked image is missing. Check the library before exporting.');
           let src=file;

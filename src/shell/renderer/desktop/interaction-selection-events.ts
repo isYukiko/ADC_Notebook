@@ -77,7 +77,7 @@ export function bindCanvasSelection(){
   document.addEventListener('focusin',event=>{
     const input=event.target;
     if(!(input instanceof HTMLElement))return;
-    if(!input.closest('dialog,#properties')&&input.closest('input,textarea,select,[contenteditable]')){
+    if(!input.hasAttribute('data-cell-ready')&&!input.closest('dialog,#properties')&&input.closest('input,textarea,select,[contenteditable]')){
       clearSelection();
       if(input.matches('.adcn-table-cell-input,.table-header-input,.code select')){
         const block=input.closest<HTMLElement>('.adcn-block-item')!;

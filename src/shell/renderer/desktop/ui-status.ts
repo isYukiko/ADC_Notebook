@@ -20,7 +20,7 @@ import {loadImage} from './tags-image-controls.js';
 import {button, showPanel, tip} from './ui-dialogs.js';
 import {expandPath} from './ui-folding.js';
 import {updateHistoryButtons} from './ui-history-controls.js';
-import {esc} from './ui-icons.js';
+import {esc,icon} from './ui-icons.js';
 
 export async function showFolder(id:string){
   const error=await api.showFolder(id);
@@ -220,6 +220,15 @@ export function bindStatusBar(onChangeLocation:(id:string)=>void){
     errorBanner.addEventListener('focusin',pauseError);
     errorBanner.addEventListener('focusout',()=>queueMicrotask(scheduleError));
   }
+  api.onTemplateDock?.(name=>{
+    document.getElementById('template-dock')?.remove();
+    if(!name)return;
+    const title=pick('Restore template','恢复模板窗口')+' · '+name;
+    const dock=button(el('editor-status'),icon('LayoutTemplate')+'<span>'+esc(name)+'</span>',
+      ()=>void api.restoreExtension(),'',title);
+    dock.id='template-dock';
+    dock.setAttribute('aria-label',title);
+  });
   api.onSaveStatus((project,status,message)=>{
     const state=sessionState.setSaveStatus(project,status);
     if(!state)return;

@@ -1,8 +1,6 @@
 import {focusHeading, insertFromPanel, insertedField, runAction} from './core-commands.js';
-import {stored} from './core-preferences.js';
-import {type Group, starter} from './extensions-groups.js';
-import {extensionNames} from './extensions-library.js';
-import {recordForm} from './extensions-records.js';
+import {folded} from './core-view-state.js';
+import {customTools} from './extensions-library.js';
 import {returnToCanvas} from './interaction-focus.js';
 import {selectedTags, tagId} from './interaction-selection.js';
 import {api, el, interaction, isBrowseMode, isDocReadOnly, pick, sessionState, t} from './runtime.js';
@@ -10,23 +8,27 @@ import {formula} from './tags-equation.js';
 import {showImageSlot} from './tags-images.js';
 import {type Language, languageOptions} from './tags-language.js';
 import {button, details, panel, panelActions, showPanel, tip} from './ui-dialogs.js';
-import {headingLevel, tags} from './ui-tool-schema.js';
+import {builtinTools, headingLevel, supportsTool, tags, templateSlot, annotationColor} from './ui-tool-schema.js';
 
 // Resolve the insertion gap from document order, never from the last focused field.
 export function insertionPoint(anchor?:string,above=false){
-  return InsertionResolver.at(sessionState.currentState!.sections,anchor,above);
+  return InsertionResolver.at(sessionState.currentState!.sections,anchor,above,folded);
 }
 
 // Multi-selection always ends at the last selected Tag in document order.
 // Keep a block ID for cuts, since removing earlier rows shifts the index.
-export function selectionInsertionPoint(fallback?:HTMLElement){
+export function selectionInsertionPoint(fallback?:HTMLElement,cutIds?:readonly string[]){
   const target=interaction.target;
   if(target?.kind==='cell'){
     const id=target.owner.closest<HTMLElement>('[data-block]')?.dataset.block;
     return id?insertionPoint(id):undefined;
   }
   if(interaction.single)return insertionPoint(interaction.single);
-  const last=selectedTags().at(-1)??fallback;
+  // Ctrl may still be held while picking a paste destination. A pending cut
+  // leaves its sources selected, but they will no longer exist after removal.
+  const selected=selectedTags();
+  const cut=cutIds?.length?new Set(cutIds):undefined;
+  const last=(cut?selected.filter(node=>!cut.has(tagId(node))):selected).at(-1)??selected.at(-1)??fallback;
   if(last)return insertionPoint(tagId(last));
   return interaction.mode==='Selected'?undefined:insertionPoint();
 }
@@ -38,9 +40,9 @@ export function insertTool(id:string){
   returnToCanvas();
   const {section,index,before}=point;
   const level=headingLevel(id);
-  if(level){insertHeading(level,before);return}
+  if(level){insertHeading(level,before,point.unfold);return}
   const at=section?.id??'intro-'+sessionState.currentState.activeDocumentId;
-  if(id==='tag-image'){void runAction(()=>api.insertImage(at,index),at);return}
+  if(id==='tag-image'&&!templateSlot(id)){void runAction(()=>api.insertImage(at,index),at);return}
   addTag(id,at,null,index);
 }
 
@@ -50,40 +52,39 @@ export let insertingText=false;
 
 export function insertTextTag(anchor?:string,above=false){
   const point=insertionPoint(anchor,above);
-  if(point)return insertTextAt(point.section?.id,point.index,'paragraph',above);
+  if(point)return insertTextAt(point.section?.id,point.index,above);
 }
 
-async function insertTextAt(section:string|undefined,index:number|undefined,kind:'paragraph'|'conclusion',selectOnly=false){
+async function insertTextAt(section:string|undefined,index:number|undefined,selectOnly=false){
   const doc=sessionState.currentState?.activeDocumentId;
   if(!doc||isDocReadOnly()||insertingText)return;
   const destination=section??'intro-'+doc;
   insertingText=true;
   try{
     await runAction(async()=>{
-      const result=kind==='conclusion'?await api.insertConclusion(destination,'',index):
-        await api.insertParagraph(destination,'',index);
+      const result=await api.insertParagraph(destination,'',index);
       return insertedField(result,destination,index,selectOnly);
     },destination);
   }finally{insertingText=false}
 }
 
-export function insertHeading(level:1|2|3|4,before:string|null){
+export function insertHeading(level:1|2|3|4,before:string|null,unfold?:string){
   const documentId=sessionState.currentState?.activeDocumentId;
-  if(!documentId||isDocReadOnly())return;
+  if(!documentId||isDocReadOnly()||!supportsTool('sec-h'+level))return;
   void runAction(async()=>{
     const result=await api.ic({action:'insertHeading',level,documentId,before});
     const id=result.insertedTags?.[0];
     if(!result.ok||!id)return result;
-    return focusHeading(result,id,'select');
+    return focusHeading(result,id,'select',unfold);
   });
 }
 
 export function addTag(id:string,section=interaction.section,host=interaction.host,index?:number) {
-  if(isBrowseMode())return;
+  if(isDocReadOnly()||!supportsTool(id))return;
   const level=headingLevel(id);
   if(level){
     const point=insertionPoint(section??undefined);
-    if(point)insertHeading(level,point.before);
+    if(point)insertHeading(level,point.before,point.unfold);
     return;
   }
   // Plain Markdown can consist entirely of unnumbered introductory blocks.
@@ -91,20 +92,24 @@ export function addTag(id:string,section=interaction.section,host=interaction.ho
   // Resolve the first block only on commit, so cancelling a picker leaves no section.
   if(!sessionState.currentState?.sections.length&&sessionState.currentState?.activeDocumentId)section='intro-'+sessionState.currentState.activeDocumentId;
   if(!section){tip('Add a section first.');return}
+  const state=sessionState.currentState;
+  const key=id==='tag-field'||templateSlot(id)?id:
+    builtinTools.includes(id)?tags[id]![0]:
+    id.startsWith('extension-')?customTools().find(tool=>tool.id===id)?.key:undefined;
+  if(key&&state?.activeDocumentId){
+    const {sections,activeDocumentId}=state;
+    const i=sections.findIndex(s=>s.id===section);
+    if(i<0&&section!=='intro-'+activeDocumentId)return;
+    const before=(index===undefined?undefined:sections[i]?.blocks[index]?.id)??sections[i+1]?.id??null;
+    void runAction(async()=>{
+      const result=await api.insertExtension(activeDocumentId,key,before,key==='tag-field'?annotationColor():undefined);
+      const first=result.insertedTags?.[0];
+      if(!result.ok||!first)return result;
+      return {...result,selectInserted:first};
+    },section);
+    return;
+  }
   if(id==='tag-math'){formula(section,host,{index});return}
-  if(id.startsWith('group-')){
-    const group=stored<Group[]>('groups',[starter])[Number(id.slice(6))];
-    if(group)void runAction(()=>api.ic({action:'group',section,index,items:group.items}),section);
-    return;
-  }
-  if(id.startsWith('extension-')){
-    const extensionName=extensionNames()[Number(id.slice(10))];
-    if(extensionName)recordForm(section,{type:'sim',extensionName,fields:{}},index);
-    return;
-  }
-  if(['tag-sim','tag-spec','tag-debug','tag-layout'].includes(id)){
-    recordForm(section,{type:'sim',extensionName:id==='tag-sim'?undefined:tags[id]![0],fields:{}},index);return;
-  }
   if(id==='tag-code'){
     showPanel('Insert code','<label>'+t('Language')+'<select>'+languageOptions('matlab')+'</select></label>',true);
     button(panelActions(),t('Insert code'),()=>{
@@ -186,8 +191,7 @@ export function addTag(id:string,section=interaction.section,host=interaction.ho
     };
     button(panelActions(),t('Insert table'),insert,'solid');return;
   }
-  if(id==='tag-paragraph'||id==='tag-conclusion')
-    void insertTextAt(section,index,id==='tag-conclusion'?'conclusion':'paragraph');
+  if(id==='tag-paragraph')void insertTextAt(section,index);
 }
 
 export function bindInteractionInsert(){

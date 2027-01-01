@@ -62,6 +62,17 @@ namespace GridTools {
     )+lines.join('\n');
     status.textContent=lines.join('     |     ');
   }
+  // Layout is fractional. Only quantize at the integer track storage boundary,
+  // carrying the remainder so the Nth divider stays at the measured position.
+  export function trackSizes(elements:ArrayLike<Element>,axis:'width'|'height',zoom:number,extra=0){
+    let edge=0;
+    const minimum=axis==='width'?32:24;
+    return Array.from(elements,el=>{
+      const start=Math.round(edge);
+      edge+=el.getBoundingClientRect()[axis]/zoom;
+      return Math.max(minimum,Math.round(edge)-start+extra);
+    });
+  }
   export function coordinates(table:HTMLTableElement,select:(axis:string,index:number,e:MouseEvent)=>void){
     const frame=table.parentElement!;
     frame.classList.add('with-axes');
@@ -78,16 +89,24 @@ namespace GridTools {
     const rows=Array.from(table.rows,(el,i)=>({el,b:create('row',i-1,String(i+1))}));
     const cols=Array.from(table.querySelectorAll('col'),(el,i)=>({el,b:create('col',i,letters(i))}));
     const observer=new ResizeObserver(()=>{
-      const sizes=rows.map(({el})=>[el.offsetTop,el.offsetHeight] as const);
-      const widths=cols.map(({el})=>el.offsetWidth);
-      let left=38;
-      cols.forEach(({b},i)=>{b.style.left=left+'px';b.style.width=widths[i]+'px';left+=widths[i]!});
-      rows.forEach(({b},i)=>{b.style.top=(24+sizes[i]![0])+'px';b.style.height=sizes[i]![1]+'px'});
+      // Match real edges, including collapsed borders and the axes' own inset.
+      // Read everything before writing styles to avoid per-button reflows.
+      const origin=frame.getBoundingClientRect(),zoom=table.currentCSSZoom||1;
+      const x=cols.map(({el})=>el.getBoundingClientRect());
+      const y=rows.map(({el})=>el.getBoundingClientRect());
+      cols.forEach(({b},i)=>{
+        b.style.left=(x[i]!.left-origin.left)/zoom+'px';
+        b.style.width=x[i]!.width/zoom+'px';
+      });
+      rows.forEach(({b},i)=>{
+        b.style.top=(y[i]!.top-origin.top)/zoom+'px';
+        b.style.height=y[i]!.height/zoom+'px';
+      });
     });
     observer.observe(table);rows.forEach(({el})=>observer.observe(el));cols.forEach(({el})=>observer.observe(el));
     return ()=>{observer.disconnect();axes.remove()};
   }
-  export function rulePanel(current:Rule|undefined,show:(title:string,html:string)=>void,apply:(rule?:Rule)=>void){
+  export function rulePanel(current:Rule|undefined,palette:readonly (readonly [string,string,string])[],show:(title:string,html:string)=>void,apply:(rule?:Rule)=>void){
     const t=UiI18n.t;
     show(t('Conditional Formatting'),
       '<div class="rule-fields"><label>'+t('Highlight Cells If')+'<select id="rule-op"></select></label>'+
@@ -111,12 +130,12 @@ namespace GridTools {
     }
     op.onchange=update;update();
     const colors=dialog.querySelector<HTMLElement>('#rule-colors')!;
-    let color=current?.color??'#fee2e2';
-    for(const [name,hex] of Object.entries({Red:'#fee2e2',Green:'#dcfce7',Yellow:'#fef3c7',Blue:'#dbeafe',Purple:'#ede9fe',Gray:'#e5e7eb'})){
+    let color=current?.color??'#ff0000';
+    for(const [name,hex,tick] of palette){
       const swatch=document.createElement('button');
       const label=t(name);
-      swatch.title=label;swatch.setAttribute('aria-label',label);swatch.style.background=hex;
-      swatch.setAttribute('aria-pressed',String(color===hex));
+      swatch.title=label;swatch.setAttribute('aria-label',label);swatch.dataset.color=hex;swatch.style.setProperty('--tick-ink',tick);swatch.style.background=hex;
+      swatch.setAttribute('aria-pressed',String(color.toLowerCase()===hex));
       swatch.onclick=()=>{color=hex;colors.querySelectorAll('button').forEach(el=>el.setAttribute('aria-pressed',String(el===swatch)))};
       colors.append(swatch);
     }

@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 
 module.exports=async function({p,click,tick,press,fixture,run,record}){
-  const menu=p.locator('#adcn-context-menu'),popup=p.locator('.sim-tag-menu:visible');
+  const menu=p.locator('#adcn-context-menu');
   const focused=async node=>assert.ok(await node.evaluate(n=>n===document.activeElement));
   async function textMenu(field,box,key){
     const range=()=>field.evaluate(n=>[n===document.activeElement,n.selectionStart,n.selectionEnd,n.value]);
@@ -47,30 +47,4 @@ module.exports=async function({p,click,tick,press,fixture,run,record}){
     await focused(p.locator('#doc-view [data-cropping]'));await press('Escape');record('crop focus');
   });
 
-  await run('Extension headings and menu keys',async()=>{
-    await fixture('Extension keys',false);await click('#tools-tab');await click('[data-tag="tag-sim"]');
-    const form=p.locator('form.simulation-panel'),head=form.locator('.sim-heading').first();
-    const fold=head.locator('.sim-heading-fold'),field=form.locator('.sim-field textarea').first();
-    const position=()=>head.locator('span').evaluate(n=>n.getBoundingClientRect().left);
-    await head.click();const left=await position();
-    await p.keyboard.down('Space');await p.keyboard.down('Space');await p.keyboard.up('Space');await tick();
-    await focused(head);assert.ok(!await field.isVisible());
-    assert.equal(await position(),left);assert.equal(await fold.getAttribute('aria-expanded'),'false');
-    await fold.click();await focused(head);assert.ok(await field.isVisible());
-    await head.dblclick();assert.ok(!await field.isVisible());
-    await press('Space');assert.ok(await field.isVisible());
-    await press('Enter');await focused(p.locator('#sim-name'));
-    await press('Escape');await focused(head);record('fold, expand and rename');
-    for(const key of ['Tab','Shift+Tab','Escape']){
-      await head.click({button:'right'});await popup.waitFor();
-      await press('Enter');assert.ok(await popup.isVisible());
-      await press('ArrowDown');await press('Delete');
-      assert.equal(await popup.locator('.danger[data-key-active]').count(),1);
-      await press(key);assert.ok(!await popup.isVisible());await focused(head);
-      assert.ok(await head.evaluate(n=>n.classList.contains('sim-selected')));record('heading menu '+key);
-    }
-    await field.dblclick();await field.fill('abcdef');await textMenu(field,popup,'Shift+Tab');
-    await press('Delete');assert.equal(await field.inputValue(),'cdef');record('native editing');
-    await click('#panel-actions .solid');await form.waitFor({state:'hidden'});
-  });
 };

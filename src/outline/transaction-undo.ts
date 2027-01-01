@@ -52,7 +52,7 @@ export function applyDocumentPatch(doc: Document, patch: DocumentPatch): Documen
     }
 
     case 'move_section': {
-      const moved = moveSection(doc, patch.sectionId, patch.toParentId, patch.toIndex);
+      const moved = moveSection(doc, patch.sectionId, patch.toParentId, patch.toIndex, patch.rootLevel);
       return moved.ok ? moved.document : doc;
     }
 

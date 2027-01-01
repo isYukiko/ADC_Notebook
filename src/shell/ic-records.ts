@@ -14,10 +14,9 @@ export type RecordInput = {extensionStyle?:import('../contracts').SimulationBloc
 const analysisKeys=(i:number)=>['Analysis '+i,'Run Options '+i,'Outputs '+i];
 export type IcCommand =
  | {action:'record';section:string; index?:number; block?:string; input:RecordInput; browse?:boolean}
- | {action:'group';section:string; index?:number; items:RecordInput[]}
  | {action:'startText';documentId:string}
  | {action:'insertHeading';level:1|2|3|4;documentId:string;before:string|null}
- | {action:'dragHeading';copy?:boolean;source:string;before:string|null;folded:boolean}
+ | {action:'dragHeading';copy?:boolean;foldedIds?:string[];source:string;before:string|null;folded:boolean}
  | {action:'heading';source:string;target:string;position:'before'|'after'|'inside'};
 export const textNodes=(text:string)=>[{kind:'text' as const,text}];
 
@@ -41,13 +40,13 @@ export function createRecord(input:RecordInput,project:Project,folder:string,old
   switch(input.type){
     case 'math': {
       const tex=f.TeX||'x';
-      if(!render(tex,true).ok)throw Error('Invalid equation in group.');
+      if(!render(tex,true).ok)throw Error('Invalid equation.');
       block={...base,kind:'math',tex};break;
     }
     case 'table': {
       const headers=(f.Headers||'Parameter,Value').split(',').map(x=>x.trim());
       const table=createTableBlockFromTsv(headers.join('\t')+'\n'+headers.map(()=>' ').join('\t'),{blockId:base.id});
-      if(!table.ok)throw Error('Invalid group table.');
+      if(!table.ok)throw Error('Invalid table.');
       block=table.block;break;
     }
     case 'code':block={...base,kind:'code',language:(f.Language||'text') as ScriptLanguage,code:f.Code??''};break;

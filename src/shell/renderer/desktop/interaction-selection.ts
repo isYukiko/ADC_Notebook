@@ -1,3 +1,5 @@
+import {renderedBlocks} from './render-reuse.js';
+import {mergeableText} from '../../../tags/identity.js';
 import {browseState, folded} from './core-view-state.js';
 import {requestModeUpdate} from './interaction-focus.js';
 import {el, interaction, isBrowseMode, pick, sessionState} from './runtime.js';
@@ -9,7 +11,10 @@ export const tagNodes=()=>Array.from(document.querySelectorAll<HTMLElement>('#do
 
 export const tagId=(node:HTMLElement)=>node.dataset.block??node.dataset.section!;
 
-export const canMergeText=(nodes:HTMLElement[])=>nodes.length>1&&nodes.every(n=>n.classList.contains('paragraph'));
+export const canMergeText=(nodes:HTMLElement[])=>nodes.length>1&&nodes.every(node=>{
+  const block=renderedBlocks.get(node);
+  return !!block&&mergeableText(block);
+});
 
 export const selectedTags=()=>interaction.ids.size?tagNodes().filter(node=>interaction.ids.has(tagId(node))&&!node.closest('[hidden]')):[];
 

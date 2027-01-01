@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {createHash} from 'node:crypto';
-import {validateProject,type Project,type Block,type FileRecord} from '../contracts';
+import {isUnboundAttachment,validateProject,type Project,type Block,type FileRecord} from '../contracts';
 import {versionStoragePath} from '../files/file-manager';
 import {LIBRARY_SCHEMA_VERSION} from '../storage/repository';
 
@@ -29,7 +29,7 @@ export function managedPath(record:FileRecord,version=record.currentVersionId){
   return versionStoragePath('files',record.id,version,record.displayName).split(path.sep).join('/');
 }
 export function associated(block:Block){
-  if(block.kind==='script'&&!block.fileId)return [];
+  if(isUnboundAttachment(block))return [];
   return block.kind==='simulation'?block.fileRefs:'fileId' in block?
     [{fileId:block.fileId,versionId:'versionId' in block?block.versionId:undefined}]:[];
 }

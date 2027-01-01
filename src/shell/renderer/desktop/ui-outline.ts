@@ -1,18 +1,32 @@
+import {annotation} from '../../../tags/identity.js';
 import type {DesktopViewStateLike} from './contracts.js';
 import {pickTag, selectTag} from './interaction-block-actions.js';
 import {wireHeading} from './interaction-drag-source.js';
 import {jumpTo, jumpToSection} from './interaction-navigation.js';
 import {syncOutlineSelection, tagNodes} from './interaction-selection.js';
 import {documentBlocks} from './render-reuse.js';
-import {el, interaction, outlineCaptions, outlineList, t} from './runtime.js';
+import {el, interaction, outlineList, t} from './runtime.js';
 import {showContextMenu} from './ui-context-menu.js';
 import {button} from './ui-dialogs.js';
 import {fileBlocks, fileRows, filterFiles, syncFileCaption} from './ui-file-list.js';
 import {expandPath, toggleFold} from './ui-folding.js';
-import {tones} from './ui-icons.js';
-import {filterKey, tagName, tagTone, tagType, tags} from './ui-tool-schema.js';
+import {filterKey, tagName, headingTones, tagTone, tagType, tags} from './ui-tool-schema.js';
 
-export const outlineRows=new Map<string,{row:HTMLElement;key:string}>();
+const outlineRows=new Map<string,{row:HTMLElement;key:string;caption:HTMLElement;html?:string}>();
+
+// Drafts, silent commits and history replay must agree on what is on screen.
+// Only committed HTML is trusted. A draft invalidates the last rendered HTML.
+export function syncOutlineCaption(id:string,html:string,draft?:string){
+  const entry=outlineRows.get(id);
+  if(!entry)return;
+  if(draft!==undefined){
+    entry.html=undefined;
+    entry.caption.textContent=draft;
+  }else if(entry.html!==html){
+    entry.caption.innerHTML=html;
+    entry.html=html;
+  }
+}
 
 export function renderDocumentOutline(s:DesktopViewStateLike){
   const live=new Set<string>();
@@ -22,10 +36,11 @@ export function renderDocumentOutline(s:DesktopViewStateLike){
     const id=item.sectionId;
     live.add(id);
     const expandable=(s.outline[index+1]?.level??0)>item.level;
-    const tone=tagTone('sec-h'+item.level,tones[item.level-1]!);
-    const key=JSON.stringify([item.level,item.number,item.titleHtml,tone,UiI18n.isZh()]);
+    const tone=tagTone('sec-h'+item.level,headingTones[item.level-1]!);
+    const key=JSON.stringify([item.level,item.number,tone,UiI18n.isZh()]);
     const prior=outlineRows.get(id);
     if(prior?.key===key){
+      syncOutlineCaption(id,item.titleHtml);
       const control=prior.row.querySelector('.outline-fold');
       if(expandable&&!control)button(prior.row,'',()=>toggleFold(id),'outline-fold');
       if(!expandable)control?.remove();
@@ -38,8 +53,7 @@ export function renderDocumentOutline(s:DesktopViewStateLike){
     outlineList!.insertBefore(row,cursor);
     if(prior?.row===cursor)cursor=cursor.nextElementSibling;
     prior?.row.remove();
-    outlineRows.set(id,{row,key});
-    const b=button(row, '<span>'+item.number+'</span><span class="outline-caption">'+item.titleHtml+'</span>',()=>{
+    const b=button(row, '<span>'+item.number+'</span><span class="outline-caption"></span>',()=>{
       jumpToSection(item.sectionId);
     },'tree adcn-outline-item'+(item.sectionId===interaction.section?' sel':''));
     b.addEventListener('click',event=>{
@@ -61,11 +75,12 @@ export function renderDocumentOutline(s:DesktopViewStateLike){
     if(expandable)button(row,'',()=>toggleFold(id),'outline-fold');
     b.dataset.a='goto';b.dataset.section=item.sectionId;
     row.style.marginLeft=(item.level-1)*13+'px';
-    outlineCaptions.set(item.sectionId,b.querySelector<HTMLElement>('.outline-caption')!);
+    outlineRows.set(id,{row,key,caption:b.querySelector<HTMLElement>('.outline-caption')!});
+    syncOutlineCaption(id,item.titleHtml);
     b.style.setProperty('--tone',tone);
   }
   for(const [id,entry] of outlineRows)if(!live.has(id)){
-    entry.row.remove();outlineRows.delete(id);outlineCaptions.delete(id);
+    entry.row.remove();outlineRows.delete(id);
   }
   if(!el('files-list').hidden)renderFiles(s);
 }
@@ -81,7 +96,8 @@ export function renderFiles(s:DesktopViewStateLike){
     const index=(counts.get(kind)??0)+1;
     counts.set(kind,index);
     const prefix=name+' '+index;
-    const tone=block.record?.extensionStyle?.color??tagTone(tool,tags[tool]?.[2]??'#347ac1');
+    const field=annotation(block);
+    const tone=field?.color??block.record?.extensionStyle?.color??tagTone(tool,tags[tool]?.[2]??'#347ac1');
     live.add(id);
     let row=fileRows.get(id);
     if(!row){
@@ -93,7 +109,7 @@ export function renderFiles(s:DesktopViewStateLike){
     if(row.dataset.prefix!==prefix)row.dataset.prefix=prefix;
     const filename=filenames.get(id)??'';
     if(row.dataset.filename!==filename)row.dataset.filename=filename;
-    syncFileCaption(id,block.tags.labels.join(' · '));
+    syncFileCaption(id,field?.name??block.tags.labels.join(' · '));
     if(row.style.getPropertyValue('--tone')!==tone)row.style.setProperty('--tone',tone);
     if(row!==cursor)list.insertBefore(row,cursor);
     cursor=row.nextElementSibling;

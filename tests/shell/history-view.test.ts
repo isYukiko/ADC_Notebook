@@ -23,7 +23,7 @@ function fixture(){
     querySelector:()=>({dataset:{address:cells.focus},getBoundingClientRect:()=>({top:90,bottom:120,left:60,right:150})})
   };
   const field={
-    dataset:{draftKey:'cell:grid:2:3'},selectionStart:2,selectionEnd:6,selectionDirection:'backward',
+    removeAttribute(){},dataset:{draftKey:'cell:grid:2:3'},selectionStart:2,selectionEnd:6,selectionDirection:'backward',
     closest:()=>null,focus:({preventScroll}:{preventScroll:boolean})=>assert.ok(preventScroll),
     setSelectionRange(start:number,end:number,direction:string){
       this.selectionStart=start;this.selectionEnd=end;this.selectionDirection=direction;
@@ -51,7 +51,7 @@ function fixture(){
     './render-zoom.js':{spread:false}
   };
   const context={document,performance,TableEditing,EditorFocus:{textEditor:()=>true},
-    window:{getSelection:()=>null},CSS:{escape:String},HTMLElement:class {},
+    window:{devicePixelRatio:2,getSelection:()=>null},CSS:{escape:String},HTMLElement:class {},
     requestAnimationFrame:()=>1,cancelAnimationFrame:()=>{},require:(name:string)=>modules[name]};
   const ViewportController=runInNewContext(source('viewport-controller')+'\nViewportController',context);
   const load=(name:string)=>runInNewContext(source('desktop/'+name)+'\nexports',{...context,ViewportController,exports:{}});

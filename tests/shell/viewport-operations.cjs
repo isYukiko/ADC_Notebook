@@ -212,7 +212,7 @@ module.exports = async function operations({p, click, tick, fixture, run, record
       }else{
         await go('insert after resize',()=>command('Insert','Row Below'));await dims(101,9);
         await go('undo after resize',key('Control+z'));await dims(100,9);
-        assert.ok(await focus.evaluate(e=>e===document.activeElement&&e.classList.contains('cell-picked')));
+        assert.ok(await focus.evaluate(e=>e.matches('.cell-picked:is(:focus,:has(> textarea[data-cell-ready]:focus))')));
         const height=(await focus.boundingBox()).height;
         await go('undo row resize',key('Control+z'));
         assert.ok(Math.abs((await focus.boundingBox()).height-b.height)<2);

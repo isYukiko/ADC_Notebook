@@ -7,7 +7,7 @@ const shortcutTitles=Array.from(document.querySelectorAll<HTMLElement>('[title]'
 
 function refreshShortcuts(){
   for(const {node,title} of shortcutTitles)node.title=shortcutHints(title);
-  document.querySelectorAll('.image-slot kbd').forEach(k=>k.textContent=binding('Ctrl+V'));
+  document.querySelectorAll('.image-slot kbd,.image-placeholder kbd').forEach(k=>k.textContent=binding('Ctrl+V'));
 }
 
 export function customizeShortcuts(){

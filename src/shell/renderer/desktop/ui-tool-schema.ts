@@ -1,19 +1,42 @@
+import {tagKind} from '../../../tags/identity.js';
 import type {ViewBlock} from './contracts.js';
-import {pick, t} from './runtime.js';
-import {tones} from './ui-icons.js';
+import {el, editorPolicy, pick, t} from './runtime.js';
+export const headingTones=['#c00000','#0070c0','#00897b','#f97316'] as const;
 
 export const tagTone=(id:string,color:string)=>'var(--tool-'+id+','+color+')';
 
+export const annotationColor=()=>el('adcn').style.getPropertyValue('--tool-tag-field').trim()||content['tag-field']![2];
+export const headingLevels=()=>editorPolicy().levels;
 export const headingLevel=(tag:string)=>/^sec-h[1-4]$/.test(tag)?Number(tag.at(-1)) as 1|2|3|4:undefined;
 
-export const tags:Record<string,[string,string,string]>={
-  'sec-h1':['H1','Heading1',tones[0]!],'sec-h2':['H2','Heading2',tones[1]!],'sec-h3':['H3','Heading3',tones[2]!],'sec-h4':['H4','Type',tones[3]!],
-  'tag-paragraph':['Text','Type','#537091'],'tag-math':['Math','Sigma','#7853c7'],'tag-image':['Image','Image','#078c8b'],
-  'tag-table':['Table','Table2','#21864e'],'tag-code':['Code','CodeXml','#c27712'],'tag-conclusion':['Conclusion','MessageSquareText','#b14886'],
-  'tag-sim':['Simulation','Activity','#2b6fdb'],'tag-pvt':['PVT','ListChecks','#c45a28'],'tag-script':['Script','FileCode2','#7551c2'],
-  'tag-file':['Path','Folder','#9c7522'],'tag-spec':['Spec','SlidersHorizontal','#0e8a81'],'tag-debug':['Debug','Bug','#c94366'],
-  'tag-layout':['Layout','Layout','#7650c8']
+type Tool=[name:string,icon:string,color:string];
+const content:Record<string,Tool>={
+  'tag-paragraph':['Text','Type','#d9d9d9'],'tag-math':['Math','Sigma','#ea91a1'],'tag-image':['Image','Image','#00b0f0'],
+  'tag-table':['Table','Table2','#92d050'],'tag-code':['Code','CodeXml','#ffc000'],'tag-field':['Annotation','FileText','#ff0000']
 };
+const builtins:Record<string,Tool>={
+  'tag-spec':['Spec','SlidersHorizontal','#00b0f0'],'tag-meeting':['Meeting','Meeting','#ffc000'],
+  'tag-sim':['Simulation','Activity','#0070c0'],'tag-layout':['Layout','Layout','#7030a0'],'tag-debug':['Debug','Bug','#ff0000']
+};
+export const tags:Record<string,Tool>={
+  'sec-h1':['H1','Heading1',headingTones[0]!],'sec-h2':['H2','Heading2',headingTones[1]!],'sec-h3':['H3','Heading3',headingTones[2]!],'sec-h4':['H4','Type',headingTones[3]!],
+  ...content,...builtins,
+  // Display metadata only, never offered as creation tools.
+  'tag-conclusion':['Annotation','MessageSquareText','#b14886'],'tag-pvt':['PVT','ListChecks','#c45a28'],
+  'tag-script':['Script','FileCode2','#7551c2'],'tag-file':['Path','Folder','#9c7522']
+};
+export const contentTools=Object.keys(content);
+export const builtinTools=Object.keys(builtins);
+export const builtinId=(name:string)=>builtinTools.find(id=>builtins[id]![0]===name);
+export const toolName=(id:string)=>t(tags[id]![0]);
+export const headingTools=()=>headingLevels().map(n=>'sec-h'+n);
+export function supportsTool(id:string){
+  const level=headingLevel(id);
+  if(level)return level>=headingLevels()[0];
+  if(Object.hasOwn(content,id))return true;
+  return editorPolicy().extensions&&(Object.hasOwn(builtins,id)||/^extension-[0-9]+$/.test(id));
+}
+export const templateSlot=(id:string)=>editorPolicy().placeholders&&(id==='tag-image'||id==='tag-math');
 
 export const schema:Record<string,string[]>={
   sim:['Module','Library','Test','View','Config','Corner','Supply','Temperature','Comment','Variables','Analysis 1','Run Options 1','Outputs 1'],
@@ -25,9 +48,11 @@ export const schema:Record<string,string[]>={
 
 export const labelFor=(key:string)=>t(tags['tag-'+key]?.[0]??(key==='custom'?'Custom fields':key));
 
-export const tagType=(block:ViewBlock)=>block.record?.type??block.kind;
+// The DOM kind selects the editor. Tools and filters use the logical kind.
+export const editorKind=(block:ViewBlock)=>block.record?.type??block.kind;
+export const tagType=(block:ViewBlock)=>block.record?.type??tagKind(block);
 
-// Named extensions use the Simulation editor, but filter independently of it.
+// Legacy named records keep their own filter key.
 const extensionPrefix='extension:';
 export function filterKey(block:ViewBlock){
   const record=block.record;
@@ -42,7 +67,7 @@ export function filterLabel(key:string){
   if(!key.startsWith(extensionPrefix))return labelFor(key);
   const name=key.slice(extensionPrefix.length);
   // An extension may have the same name as a built-in content tag.
-  return ['math','image','table','code','conclusion'].some(kind=>labelFor(kind)===name)
+  return ['math','image','table','code','conclusion','field'].some(kind=>labelFor(kind)===name)
     ?name+' ('+t('Extension')+')':name;
 }
 

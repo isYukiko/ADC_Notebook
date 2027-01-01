@@ -1,6 +1,5 @@
 import {runAction} from './core-commands.js';
 import {binding, bindings, commands} from './core-shortcuts.js';
-import {recordForm} from './extensions-records.js';
 import {removeTags} from './interaction-delete.js';
 import {editorFocus, useInputHandlers} from './interaction-focus.js';
 import {insertTextTag, insertingText, selectionInsertionPoint} from './interaction-insert.js';
@@ -9,7 +8,7 @@ import {selectedTags} from './interaction-selection.js';
 import {changeZoom, clearWheelPreview, wheelPreview} from './render-zoom.js';
 import {api, contextMenuEl, interaction, isBrowseMode, isDocReadOnly, plainDelete, sessionState} from './runtime.js';
 import {editEquation} from './tags-equation.js';
-import {startImageCrop} from './tags-images.js';
+import {fillImagePlaceholder, selectedImagePlaceholder, startImageCrop} from './tags-images.js';
 import {closeQuickTags} from './tags-text.js';
 import {branchOpener, collapseBranch, details, hideContextMenu, panel} from './ui-dialogs.js';
 import {clearFormat, formatBar} from './ui-format-selection.js';
@@ -35,7 +34,6 @@ export function installEditorInput(){
       const block=sessionState.currentState?.sections.find(s=>s.id===section)?.blocks.find(b=>b.id===node.dataset.block);
       if(!section||!block)return;
       if(block.kind==='math')editEquation(section,block);
-      else if(block.record)recordForm(section,block.record,undefined,block);
     }
   });
   useInputHandlers(handlers);
@@ -52,7 +50,6 @@ function overlayKey(event:KeyboardEvent):boolean{
     contextMenuEl.querySelector('[data-text-menu]')||target.closest('[data-cropping]'));
   const popup=scope.querySelector<HTMLElement>(':popover-open')??(editorMenu?contextMenuEl:null);
   if(popup){
-    if(popup.classList.contains('sim-layout-editor')&&popup.contains(target))return false;
     // Tab dismisses a command menu, but still moves between palette swatches.
     const menu=popup===contextMenuEl||popup.classList.contains('sim-tag-menu');
     if(event.key==='Escape'||(menu&&event.key==='Tab')){
@@ -170,11 +167,15 @@ export function bindDocumentCommands(){
   // Native clipboard paste into the active section. Editors and grids own their input.
   document.addEventListener('paste', (ev) => {
     const activeTag = document.activeElement?.tagName;
-    if(isBrowseMode()||document.querySelector('dialog[open]')||sessionState.currentState?.layout.activeView!=='document')return;
+    if(ev.defaultPrevented||isBrowseMode()||document.querySelector('dialog[open]')||sessionState.currentState?.layout.activeView!=='document')return;
     if ((activeTag === 'INPUT'||activeTag==='TEXTAREA')&&!document.activeElement?.matches('.adcn-textarea'))return;
     const text = ev.clipboardData?.getData('text/plain') ?? '';
-    if(!ev.defaultPrevented&&!text.trim()&&!text.includes('\t')&&ev.clipboardData?.files.length&&
-       Array.from(ev.clipboardData.files).some(file=>file.type.startsWith('image/'))){
+    const imageFile=Array.from(ev.clipboardData?.files??[]).find(file=>file.type.startsWith('image/'));
+    const image=!text.trim()&&!text.includes('\t')&&!!imageFile;
+    const fromTable=TableEditing.clipboardTable(text,ev.clipboardData?.getData('text/html')??'',{image});
+    if(!fromTable&&image){
+      const placeholder=selectedImagePlaceholder();
+      if(placeholder){ev.preventDefault();void fillImagePlaceholder(placeholder,false,imageFile);return}
       const gap=selectionInsertionPoint();
       if(!gap||!sessionState.currentState.activeDocumentId)return;
       ev.preventDefault();
@@ -182,8 +183,7 @@ export function bindDocumentCommands(){
       void runAction(()=>api.pasteImage(section,gap.index),section);
       return;
     }
-    const fromTable=TableEditing.clipboardTable(text,ev.clipboardData?.getData('text/html')??'');
-    if(!ev.defaultPrevented&&(text.includes('\t')||(fromTable&&text.trim()))){
+    if(text.includes('\t')||fromTable){
       const gap=selectionInsertionPoint();
       if(!gap||!sessionState.currentState.activeDocumentId)return;
       ev.preventDefault();
@@ -191,7 +191,7 @@ export function bindDocumentCommands(){
       void runAction(()=>api.pasteExcelTable(section,fromTable?.tsv??text,gap.index,fromTable?.spans,fromTable?.styles),section);
       return;
     }
-    if(!ev.defaultPrevented&&text.trim()&&!TableEditing.selection()&&
+    if(text.trim()&&!TableEditing.selection()&&
        !document.activeElement?.closest('input,textarea,select,[contenteditable],#find-panel,.image-slot')){
       const gap=selectionInsertionPoint();
       if(!gap||!sessionState.currentState.activeDocumentId)return;

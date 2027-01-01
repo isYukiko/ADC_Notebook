@@ -18,7 +18,7 @@ import {
   selection,
   textSize
 } from './ui-format-selection.js';
-import {type Paint, showPaintOptions, standardColors} from './ui-palette.js';
+import {type Paint, showPaintOptions} from './ui-palette.js';
 import {findPanel, scan} from './ui-search.js';
 import {updateChromeFromState} from './ui-status.js';
 
@@ -36,7 +36,7 @@ function setPaint(kind:Paint,color:string){
 export function initPaint(kind:Paint){
   const tool=el(kind==='color'?'ink':'shade');
   const saved=stored<string>('paint-'+kind,'');
-  setPaint(kind,standardColors.find(([,value])=>value===saved)?.[1]??paints[kind]);
+  if(typeof saved==='string'&&/^#[0-9a-f]{6}$/i.test(saved))setPaint(kind,saved.toLowerCase());
   tool.oncontextmenu=event=>{
     event.preventDefault();event.stopPropagation();
     rememberSelection();

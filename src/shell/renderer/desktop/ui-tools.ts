@@ -1,112 +1,33 @@
-import type {Input, ViewBlock} from './contracts.js';
+import {runAction} from './core-commands.js';
 import {draftsReady} from './core-draft-queue.js';
 import {persist, stored} from './core-preferences.js';
-import {tagPoint} from './interaction-point.js';
-import {beginEdit} from './editor-commit.js';
-import {type Group, starter} from './extensions-groups.js';
-import {defaultStyle, extensionNames, extensionStyle, icIcons, officeIcons} from './extensions-library.js';
+
+import {customTools, defaultStyle, extensionNames, extensionStyle, icIcons, officeIcons} from './extensions-library.js';
 import {wireSheetDrag} from './interaction-drag-source.js';
 import {updateToolHints} from './interaction-focus.js';
 import {insertTool} from './interaction-insert.js';
-import {WIRED_TAG_IDS, api, el, isBrowseMode, isDocReadOnly, pick, plainDelete, t} from './runtime.js';
-import {type MenuChoices, button, details, panel, panelActions, popup, showPanel, tip} from './ui-dialogs.js';
+import {editorPolicy, api, el, isBrowseMode, isDocReadOnly, pick, sessionState, t} from './runtime.js';
+import {type MenuChoices, button, closePanel, details, panel, panelActions, popup, showPanel, tip} from './ui-dialogs.js';
 import {esc, icon} from './ui-icons.js';
 import {standardColors, toolColor} from './ui-palette.js';
-import {labelFor, schema, tagTone, tags} from './ui-tool-schema.js';
+import {builtinId, builtinTools, contentTools, headingTools, tagTone, tags, toolName} from './ui-tool-schema.js';
 
 function addPalette(apply:(color:string)=>void){
   const colors=details.querySelector<HTMLElement>('.sim-palette')!;
   colors.setAttribute('role','group');
   colors.setAttribute('aria-label',pick('Color','颜色'));
-  for(const [label,color] of standardColors){
+  for(const [label,color,tick] of standardColors){
     const b=button(colors,'',()=>apply(color),'',t(label));
-    b.style.setProperty('--swatch',color);b.dataset.color=color;b.setAttribute('aria-label',t(label));
+    b.style.setProperty('--swatch',color);b.dataset.color=color;b.style.setProperty('--tick-ink',tick);b.setAttribute('aria-label',t(label));
   }
   return (current:string)=>{
     for(const b of colors.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.color===current.toLowerCase()));
   };
 }
 
-export function groupEditor(groups:Group[],at:number,seed?:Group){
-  if(isBrowseMode())return;
-  const old=groups[at]??seed;
-  showPanel('Tag Group','<label>'+t('Name')+'<input id="group-name"></label>'+
-    '<div class="row">'+pick('Color','颜色')+'<input type="hidden" id="group-color"><span id="group-preview"></span></div><div class="sim-palette"></div>'+
-    '<p>'+pick('Choose blocks in order. Set optional defaults, one Field=Value per line.','按顺序添加内容块，可设置默认字段（每行一条 Field=Value）。')+'</p><div id="parts"></div>');
-  const name=el('group-name') as HTMLInputElement,color=el('group-color') as HTMLInputElement;
-  name.value=old?.name??'';color.value=old?.color??'#3272ce';
-  const preview=el('group-preview');
-  const paintColor=addPalette(value=>{color.value=value;refreshColor()});
-  function refreshColor(){
-    preview.style.backgroundColor=preview.title=color.value;
-    paintColor(color.value);
-  }
-  refreshColor();
-  const part=(item:Input)=>{
-    const row=document.createElement('div');row.className='part row';
-    const select=document.createElement('select');
-    // Retain the original type when editing a legacy group.
-    for(const k of Object.keys(schema)){
-      if(k==='custom'||k===item.type||WIRED_TAG_IDS.has('tag-'+k))select.add(new Option(labelFor(k),k));
-    }
-    select.value=item.type;
-    const area=document.createElement('textarea');area.rows=2;
-    const defaults=()=>{area.value=schema[select.value]!.map(x=>x+'=').join('\n');area.placeholder='Field=Value'};
-    select.onchange=defaults;defaults();
-    if(Object.keys(item.fields).length)area.value=Object.entries(item.fields).map(([k,v])=>k+'='+v).join('\n');
-    row.draggable=true;
-    row.ondragstart=e=>e.dataTransfer?.setData('application/x-part',String(Array.from(el('parts').children).indexOf(row)));
-    row.ondragover=e=>e.preventDefault();
-    row.ondrop=e=>{
-      const id=e.dataTransfer?.getData('application/x-part');
-      if(!id)return;
-      e.preventDefault();
-      const source=el('parts').children[Number(id)];
-      if(source&&source!==row)el('parts').insertBefore(source,e.clientY<row.getBoundingClientRect().top+row.offsetHeight/2?row:row.nextSibling);
-    };
-    row.append(select,area);button(row,'↑',()=>{if(row.previousSibling)row.parentNode!.insertBefore(row,row.previousSibling)});
-    button(row,'×',()=>row.remove());el('parts').append(row);
-  };
-  (old?.items??[{type:'paragraph',fields:{}}]).forEach(part);
-  const actions=panelActions();
-  button(actions,t('+ Block'),()=>part({type:'paragraph',fields:{}}),'outline');
-  if(at>=0)button(actions,t('Delete'),()=>{
-    panel.close();deleteGroup(groups,old!);
-  },'outline danger');
-  button(actions,t('Save Group'),()=>{
-    try{
-      const items=Array.from(details.querySelectorAll('.part')).map(row=>{
-        const type=row.querySelector('select')!.value;
-        const fields:Record<string,string>=Object.create(null);
-        for(const line of row.querySelector('textarea')!.value.split('\n').filter(x=>x.trim())){
-          const cut=line.indexOf('='),key=line.slice(0,cut).trim();
-          if(cut<1||!key||type!=='custom'&&!schema[type]!.includes(key)&&!(type==='sim'&&/^(Interactive \d+ · (Corner|Supply|Temperature|Variables|Comment|Analysis \d+|Run Options \d+|Outputs \d+)|Run)$|^(Analysis |Run Options |Outputs )\d+$|^(History|Result|Cell|Revision|Environment|Simulator|Options|Analyses|Outputs|Conclusion)$/.test(key)))throw Error('Use Field=Value, or select Custom fields.');
-          fields[key]=line.slice(cut+1);
-        }
-        return {type,fields};
-      });
-      if(!name.value.trim()||!items.length)throw Error('Enter a name and at least one block.');
-      const group={name:name.value.trim(),color:color.value,items};
-      if(at>=0)groups[at]=group;else groups.push(group);
-      if(persist('groups',groups)){toolState.removedGroups=undefined;panel.close();renderTools()}
-    }catch(err){tip((err as Error).message)}
-  },'solid');
-}
-
-export const toolState={
-  removedGroups: (undefined) as Group[]|undefined,
-};
-
-export function deleteGroup(groups:Group[],group:Group){
-  if(isBrowseMode())return;
-  if(persist('groups',groups.filter(g=>g!==group))){
-    toolState.removedGroups=groups;renderTools();tip('Group removed. Existing entries are unchanged.');
-  }
-}
-
-export function styleDialog(key:string,target?:{block:ViewBlock;section:string}){
+function styleDialog(key:string){
   if(isBrowseMode()||isDocReadOnly())return;
-  const initial=target?extensionStyle(key,target.block.record?.extensionStyle??defaultStyle(key)):extensionStyle(key);
+  const initial=extensionStyle(key);
   const draft={...initial};
   showPanel('Extension Properties','<div class="extension-settings"><div class="extension-preview"></div>'+
     '<label>'+t('Name')+'<input id="extension-label" maxlength="64" autocomplete="off"></label>'+
@@ -130,24 +51,24 @@ export function styleDialog(key:string,target?:{block:ViewBlock;section:string})
     const b=button(icons[i]!,icon(id),()=>{draft.icon=id;paint()},'',label);
     b.dataset.icon=id;b.setAttribute('aria-label',label);
   }
+  if(builtinId(key)){
+    const original=defaultStyle(key).color;
+    const reset=button(details.querySelector('.extension-settings .label')!,pick('Reset Color','\u6062\u590d\u9ed8\u8ba4\u989c\u8272'),()=>{
+      draft.color=original;paint();
+    },'reset-extension-color');
+    reset.style.setProperty('--tone',original);
+  }
   field.oninput=paint;paint();
   const actions=panelActions();
   button(actions,t('Reset'),()=>{Object.assign(draft,defaultStyle(key));field.value=key;paint()},'outline');
   const save=button(actions,t('Save'),async()=>{
     draft.name=field.value.trim();
     const reserved=[...extensionNames(),...Object.values(tags).map(x=>x[0])].filter(x=>x!==key);
-    if(!draft.name||(!target&&reserved.some(x=>[x,extensionStyle(x).name].some(y=>y.toLowerCase()===draft.name.toLowerCase())))){
+    if(!draft.name||(reserved.some(x=>[x,extensionStyle(x).name].some(y=>y.toLowerCase()===draft.name.toLowerCase())))){
       details.querySelector('small')!.textContent=draft.name?t('This name is already in use.'):t('Enter an extension name.');
       field.focus();return;
     }
-    if(target){
-      const {block,section}=target;
-      if(!await draftsReady())return;
-      const commit=beginEdit();
-      const result=await api.ic({action:'record',section,block:block.id,input:{...block.record!,extensionStyle:draft},browse:false});
-      const point=tagPoint(result.state,block.id);
-      commit(result,{before:point,after:point,prepare:()=>panel.close()},{error:()=>tip(result.message??'Unable to save properties.')});
-    }else if(persist('extension-style:'+key,draft)){
+    if(persist('extension-style:'+key,draft)){
       panel.close();renderTools();
     }
   },'solid');
@@ -163,12 +84,38 @@ export function extensionTool(grid:HTMLElement,id:string,key:string,custom=false
   b.oncontextmenu=e=>{
     e.preventDefault();
     if(b.disabled)return;
-    const items:MenuChoices=[[t('Properties'),()=>styleDialog(key)]];
+    const items:MenuChoices=[
+      [pick('Edit Template','编辑模板'),()=>void editTemplate(key,name,false)],
+      [t('Properties'),()=>styleDialog(key)]
+    ];
     if(custom)items.push([t('Remove from Tools'),()=>{
-      if(persist('extension-names',extensionNames().filter(x=>x!==key)))renderTools();
-    }]);
+      showPanel('Remove from Tools',pick(
+        '<p>Remove “'+esc(name)+'” from Tools? Existing entries in your documents will stay unchanged.</p>',
+        '<p>确定从工具栏移除“'+esc(name)+'”吗？文档中已有的内容不会受到影响。</p>'
+      ));
+      button(panelActions(),pick('Remove','移除'),()=>{
+        if(!persist('extension-names',extensionNames().filter(x=>x!==key)))return;
+        panel.close();
+        renderTools();
+      },'danger');
+      closePanel.focus();
+    },'danger']);
     popup(e.clientX,e.clientY,items);
   };
+}
+
+async function editTemplate(key:string,name:string,creating:boolean){
+  if(isDocReadOnly()||!editorPolicy().extensions||!await draftsReady())return;
+  try{
+    if(!await api.editExtension(key,name,creating))return;
+    if(creating){
+      const names=extensionNames();
+      if(!persist('extension-names',[...names,key]))return;
+      renderTools();
+      el('toolbox-list').querySelector('[data-tag="extension-'+names.length+'"]')?.scrollIntoView({block:'nearest'});
+    }
+    tip(pick('Extension template saved.','扩展模板已保存。'));
+  }catch{tip(pick('Could not open the extension template.','无法打开扩展模板。'))}
 }
 
 function extensionEditor(){
@@ -182,9 +129,8 @@ function extensionEditor(){
       details.querySelector('small')!.textContent=name?t('This name is already in use.'):t('Enter an extension name.');
       field.focus();return;
     }
-    if(!persist('extension-names',[...names,name]))return;
-    panel.close();renderTools();
-    el('toolbox-list').querySelector('[data-tag="extension-'+names.length+'"]')?.scrollIntoView({block:'nearest'});
+    panel.close();
+    void editTemplate(name,name,true);
   },'solid');
   field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();create.click()}};
   field.focus();
@@ -193,82 +139,80 @@ function extensionEditor(){
 export function renderExtensions(grid:HTMLElement){
   const create=button(grid.previousElementSibling as HTMLElement,icon('Plus'),extensionEditor,'extension-create',t('New Extension'));
   create.setAttribute('aria-label',t('New Extension'));create.disabled=isBrowseMode()||isDocReadOnly();
-  for(const id of WIRED_TAG_IDS)if(id.startsWith('extension-'))WIRED_TAG_IDS.delete(id);
-  extensionNames().forEach((name,i)=>{
-    if(name==='Layout')return;
-    const id='extension-'+i;
-    WIRED_TAG_IDS.add(id);
-    extensionTool(grid,id,name,true);
-  });
+  for(const {id,key} of customTools())extensionTool(grid,id,key,true);
 }
 
 export function renderTools() {
   const box=el('toolbox-list');box.replaceChildren();
-  const ids=Object.keys(tags).filter(id=>WIRED_TAG_IDS.has(id));
+  const editor=sessionState.currentState?.extensionEditor;
+  if(editor){
+    if(!document.getElementById('extension-save')){
+      const root=el('adcn'),header=root.querySelector('header')!;
+      root.classList.add('template-editor');
+      const title=document.createElement('strong');
+      title.className='template-title space';
+      title.textContent=pick('Extension','扩展模板')+'  /  '+editor.name;
+      header.append(title);
+      button(header,t('Cancel'),()=>void api.finishExtension(false),'outline').id='extension-cancel';
+      button(header,pick('Save Template','保存模板'),()=>el('btn-save').click(),'solid').id='extension-save';
+      const note=document.createElement('span');
+      note.className='template-note';
+      note.textContent=pick('Headings, structure and Annotation defaults are saved. Other content is cleared.',
+        '保留标题、结构与注释默认值，其他内容留空。');
+      root.querySelector('.nav-tabs')!.append(note);
+      document.title=title.textContent;
+    }
+  }
+  const headings=headingTools();
   for(const [groupTitle,keys] of [
-    ['Headings',ids.slice(0,4)],['Content',ids.slice(4,10)],['Extension',ids.slice(10)]
+    ['Headings',headings],['Content',contentTools],['Extension',builtinTools]
   ] as const){
+    if(!editorPolicy().extensions&&groupTitle==='Extension'){
+      if(!editor)break;
+      if(!editor.creating&&builtinId(editor.key)){
+        const title=pick('Reset to Default Template','恢复默认模板');
+        const reset=button(box,title,()=>{
+          showPanel(title,pick(
+            '<p>Replace this draft with the default template? Choose Save Template to keep the change.</p>',
+            '<p>将当前草稿恢复为默认模板？点击保存模板后才会生效。</p>'));
+          const confirm=button(panelActions(),pick('Reset','重置'),async()=>{
+            if(confirm.disabled)return;
+            confirm.disabled=true;
+            panel.close();
+            await runAction(()=>api.resetExtension());
+          },'danger');
+          closePanel.focus();
+        },'outline',title);
+        reset.id='extension-reset';
+      }
+      break;
+    }
     box.insertAdjacentHTML('beforeend','<div class="label">'+t(groupTitle)+'</div>');
     const grid=document.createElement('div');grid.className='grid';box.append(grid);
-    if(groupTitle==='Headings')grid.style.gridTemplateColumns='repeat(4,1fr)';
+    if(groupTitle==='Headings')grid.style.gridTemplateColumns='repeat('+headings.length+',1fr)';
     for(const id of keys){
       const [rawName,svg,color]=tags[id]!;
       if(groupTitle==='Extension'){extensionTool(grid,id,rawName);continue}
-      const name=t(rawName);
+      const name=toolName(id);
       const heading=id.startsWith('sec-');
       const b=button(grid,heading?name:icon(svg)+name,()=>insertTool(id), 'adcn-tag-btn',name);
       if(heading)b.id='btn-add-'+rawName.toLowerCase();
       const key='tool-'+id;
       const saved=stored<string>(key,'');
-      if(standardColors.some(([,hex])=>hex===saved))el('adcn').style.setProperty('--'+key,saved);
+      el('adcn').style.removeProperty('--'+key);
+      if(typeof saved==='string'&&/^#[0-9a-f]{6}$/i.test(saved))el('adcn').style.setProperty('--'+key,saved);
       b.setAttribute('aria-label',name);b.dataset.tag=id;b.style.setProperty('--tone',tagTone(id,color));
-      b.disabled=isBrowseMode()||!WIRED_TAG_IDS.has(id);b.draggable=!b.disabled;
-      if(!WIRED_TAG_IDS.has(id))b.title=name+pick(' · Unavailable',' · 暂不可用');
-      if(WIRED_TAG_IDS.has(id)){
-        wireSheetDrag(b,'tag',id);
-        b.oncontextmenu=e=>{
-          e.preventDefault();
-          const root=el('adcn').style;
-          toolColor(b,root.getPropertyValue('--'+key)||color,value=>{
-            if(persist(key,value))root.setProperty('--'+key,value);
-          });
-        };
-      }
+      b.disabled=isBrowseMode()||isDocReadOnly();b.draggable=!b.disabled;
+      wireSheetDrag(b,'tag',id);
+      b.oncontextmenu=e=>{
+        e.preventDefault();
+        const root=el('adcn').style;
+        toolColor(b,root.getPropertyValue('--'+key)||color,value=>{
+          if(persist(key,value))root.setProperty('--'+key,value);
+        });
+      };
     }
     if(groupTitle==='Extension')renderExtensions(grid);
-  }
-  const groups=stored<Group[]>('groups',[starter]);
-  const groupLabel=document.createElement('div');groupLabel.className='label';
-  groupLabel.textContent=t('Tag Groups');box.append(groupLabel);
-  const title=pick('New Group','新建标签组');
-  const newGroupBtn=button(groupLabel,icon('Plus'),()=>groupEditor(groups,-1),'extension-create',title);
-  newGroupBtn.setAttribute('aria-label',title);
-  newGroupBtn.disabled=isBrowseMode()||isDocReadOnly();
-  groups.forEach((group,i)=>{
-    const line=document.createElement('div');line.className='group-row';box.append(line);
-    const id='group-'+i;
-    WIRED_TAG_IDS.add(id);
-    const tag=button(line,icon('Boxes')+esc(t(group.name)),()=>insertTool(id),'tag');
-    tag.disabled=isBrowseMode();tag.draggable=!tag.disabled;tag.dataset.tag=id;tag.style.setProperty('--tone',group.color);tag.style.borderLeft='3px solid '+group.color;
-    wireSheetDrag(tag,'tag',id);
-    tag.oncontextmenu=e=>{
-      e.preventDefault();
-      if(isBrowseMode())return;
-      popup(e.clientX,e.clientY,[
-        [t('Edit'),()=>groupEditor(groups,i)],
-        [t('Duplicate'),()=>groupEditor(groups,-1,{...group,name:group.name+' copy'})],
-        [t('Delete'),()=>deleteGroup(groups,group)]
-      ]);
-    };
-    tag.onkeydown=e=>{if(plainDelete(e)&&!isBrowseMode()){e.stopPropagation();deleteGroup(groups,group)}};
-    tag.title=t('Click to insert · Right-click to edit, duplicate or delete');
-  });
-  if(toolState.removedGroups){
-    const undoGroupBtn=button(box,t('Undo Deletion'),()=>{
-      if(isBrowseMode())return;
-      if(persist('groups',toolState.removedGroups)){toolState.removedGroups=undefined;renderTools()}
-    },'outline');
-    undoGroupBtn.disabled=isBrowseMode();
   }
   box.removeAttribute('data-drag-only');
   updateToolHints();

@@ -61,9 +61,21 @@ module.exports=async function({p,app,fixture,tick,press,click,run,record}){
       if(native){
         // Separate WebContents, plain textarea, native paste. No Notebook paste handler.
         const received=await receiver.evaluate(async({w})=>{
-          await w.webContents.executeJavaScript('document.getElementById("dest").focus()');
+          // Register before paste so even an immediate input event cannot be missed.
+          await w.webContents.executeJavaScript(`{
+            const dest=document.getElementById('dest');
+            dest.focus();
+            window.pasted=new Promise((resolve,reject)=>{
+              const timeout=setTimeout(()=>reject(new Error('No native paste input within 3s')),3000);
+              dest.addEventListener('input',()=>{
+                clearTimeout(timeout);
+                resolve(dest.value);
+              },{once:true});
+            });
+            void 0;
+          }`);
           w.webContents.paste();
-          return w.webContents.executeJavaScript('document.getElementById("dest").value');
+          return w.webContents.executeJavaScript('window.pasted');
         });
         assert.equal(received,text);record('native paste in a separate plain text window');
       }

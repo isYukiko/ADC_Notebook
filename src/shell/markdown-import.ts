@@ -164,7 +164,7 @@ export function readMarkdown(file:string,project:Project,filesDir:string){
       }else add({...base(),kind:'paragraph',nodes:[{kind:'text',text:original}]});
       i=end;continue;
     }
-    if(/^>\s*\*\*Conclusion\*\*$/.test(line)){
+    if(/^>\s*\*\*(?:Annotation|Conclusion)\*\*$/.test(line)){
       flush();const parts:string[]=[];
       while(i<lines.length&&/^>/.test(lines[i]!))parts.push(lines[i++]!.replace(/^> ?/,'').trimEnd());
       add({...base(),kind:'conclusion',nodes:inline(parts.join('\n'),'conclusion')});continue;

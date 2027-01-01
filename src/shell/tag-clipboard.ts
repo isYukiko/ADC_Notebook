@@ -1,6 +1,8 @@
-import {withoutHeadings} from '../outline/drag-heading';
+import {mergeableText} from '../tags/identity';
+import {insertTagSequence, type Token, withoutHeadings} from '../outline/drag-heading';
 import {randomUUID} from 'node:crypto';
-import type {InlineNode,ParagraphBlock,Block,BlockId,Document,DocumentId,DocumentPatch,Project,Section,SectionId,SectionLevel,TransactionRecord} from '../contracts';
+import {isUnboundAttachment} from '../contracts/model';
+import type {InlineNode,ParagraphBlock,Block,BlockId,Document,DocumentId,DocumentPatch,Project,Section,SectionId,TransactionRecord} from '../contracts';
 import {applyDocumentPatch} from '../outline/transaction-undo';
 import {remapEquations} from '../editor/equation-refs';
 
@@ -10,11 +12,12 @@ export interface TagClip {
   entries:Entry[];
   cut:boolean;
   ids:string[];
+  folded?:SectionId[];
 }
 
 // Freeze the selection in reading order. Folded headings include their entire
 // subtree, while expanded headings leave their descendants selectable individually.
-export function collectTags(source:Document,ids:string[],cut:boolean,headingOnly:readonly string[]=[]):TagClip {
+export function collectTags(source:Document,ids:string[],cut:boolean,headingOnly:readonly string[]=[],folded:readonly string[]=[]):TagClip {
   const wanted=new Set(ids),titles=new Set(headingOnly),entries:Entry[]=[];
   function visit(id:SectionId,inherited=false){
     const section=source.sections[id]!;
@@ -34,7 +37,9 @@ export function collectTags(source:Document,ids:string[],cut:boolean,headingOnly
   source.rootSectionIds.forEach(id=>visit(id));
   if(titles.size)throw Error('The selected heading changed. Select the tags again.');
   if(wanted.size||!entries.length)throw Error('Select tags in the current document.');
-  return {source,entries,cut,ids};
+  const closed=new Set(folded);
+  return {source,entries,cut,ids,folded:entries.flatMap(e=>
+    !e.block&&!e.headingOnly&&closed.has(e.section.id)?[e.section.id]:[])};
 }
 
 class Change {
@@ -121,6 +126,7 @@ export function reshapeText(doc:Document,ids:string[],action:'mergeText'|'splitT
   const {entries}=collectTags(doc,ids,false);
   const blocks=entries.map(({block})=>{
     if(block?.kind!=='paragraph')throw Error('Select only Text tags.');
+    if(action==='mergeText'&&!mergeableText(block))throw Error('Annotation tags cannot be merged.');
     return block;
   });
   const first=blocks[0]!,section=entries[0]!.section;
@@ -146,7 +152,7 @@ export function reshapeText(doc:Document,ids:string[],action:'mergeText'|'splitT
   return change.finish(randomUUID() as TransactionRecord['id'],merge?'Merge Text Tags':'Split by Paragraph');
 }
 
-export function pasteTags(project:Project,target:Document,clip:TagClip,at?:string,after?:string|null,drop?:{index:number;front?:boolean}|{heading:true}){
+export function pasteTags(project:Project,target:Document,clip:TagClip,at?:string,after?:string|null,drop?:{index:number;front?:boolean}|{before:string|null},rootLevel:1|2=1){
   const {source,cut,entries}=clip;
   const same=source.id===target.id&&source.projectId===project.id;
   if(cut&&source.projectId!==project.id)throw Error('Cut and paste within the same project. The original tags are unchanged.');
@@ -165,41 +171,21 @@ export function pasteTags(project:Project,target:Document,clip:TagClip,at?:strin
   for(const {section,block} of entries){
     if(block){
       const files=block.kind==='simulation'?block.fileRefs.map(r=>r.fileId):'fileId' in block?[block.fileId]:[];
-      if(files.some(id=>!(block.kind==='script'&&!id)&&!project.files[id]))throw Error('Paste file-backed tags within the original project.');
+      if(!isUnboundAttachment(block)&&files.some(id=>!project.files[id]))throw Error('Paste file-backed tags within the original project.');
       blockIds.set(block.id,cut?block.id:randomUUID() as BlockId);
-    }else sectionIds.set(section.id,cut?section.id:randomUUID() as SectionId);
+    }else if(!section.preamble)sectionIds.set(section.id,cut?section.id:randomUUID() as SectionId);
   }
-  const depths=new Map<SectionId,number>();
-  let maxDepth=1;
-  for(const {section,block} of entries)if(!block){
-    const depth=1+(section.parentSectionId?depths.get(section.parentSectionId)??0:0);
-    depths.set(section.id,depth);maxDepth=Math.max(maxDepth,depth);
-  }
-  let anchor=root;
-  while(anchor&&anchor.level+maxDepth-1>4)anchor=change.doc.sections[anchor.parentSectionId!];
-  const parent=anchor?.parentSectionId??null;
-  const siblings=parent?change.doc.sections[parent]!.childSectionIds:change.doc.rootSectionIds;
-  let next=drop&&'index' in drop&&drop.front?0:anchor?siblings.indexOf(anchor.id)+1:siblings.length;
-  let dest=root?.id,position=after===null ? 0 :
-    after ? root!.blockIds.indexOf(after as BlockId)+1 : root?.blockIds.length??0;
-  if (drop && 'index' in drop) position=drop.index;
   const selected=new Set(clip.ids),inserted:string[]=[];
+  const items:Token[]=[],added=new Map<BlockId,Block>();
   for(const {section,block} of entries){
     if(!block){
-      const nested=section.parentSectionId&&sectionIds.get(section.parentSectionId);
-      const parentSectionId=nested||parent;
-      const level=drop && 'heading' in drop ? section.level : (parentSectionId?change.doc.sections[parentSectionId]!.level+1:1) as SectionLevel;
-      dest=sectionIds.get(section.id)!;
-      change.insertSection({...section,id:dest,documentId:target.id,level,parentSectionId,blockIds:[],childSectionIds:[]},
-        nested?change.doc.sections[nested]!.childSectionIds.length:next++);
-      if(selected.has(section.id))inserted.push(dest);
-      position=0;
+      // A preamble represents leading blocks, not a numbered heading.
+      if(section.preamble)continue;
+      if(section.level<rootLevel||section.level>4)throw Error('Invalid heading level.');
+      const id=sectionIds.get(section.id)!;
+      items.push({heading:{...section,id,documentId:target.id}});
+      if(selected.has(section.id))inserted.push(id);
       continue;
-    }
-    if(!dest){
-      dest=randomUUID() as SectionId;
-      change.insertSection({id:dest,documentId:target.id,parentSectionId:null,level:1,preamble:true,title:[],
-        blockIds:[],childSectionIds:[],revision:1,tags:{labels: []}},next++);
     }
     const id=blockIds.get(block.id)!;
     let copy:Block={...remapEquations(block,blockIds),id};
@@ -209,14 +195,37 @@ export function pasteTags(project:Project,target:Document,clip:TagClip,at?:strin
     }
     if(copy.kind==='reference'&&copy.targetDocumentId===source.id&&blockIds.has(copy.targetBlockId))
       copy={...copy,targetDocumentId:target.id,targetBlockId:blockIds.get(copy.targetBlockId)!};
-    change.apply({op:'insert_block',sectionId:dest,index:position,block:copy},
-      {op:'delete_block',sectionId:dest,index:position,blockId:id,removedBlock:copy});
+    items.push({block:id});
+    added.set(id,copy);
     if(selected.has(block.id))inserted.push(id);
-    position++;
   }
+  if(sectionIds.size){
+    // Only legacy callers omit 'after' for a whole branch. null means immediately
+    // below the heading. An actual block ID survives cuts before the destination.
+    const gap=drop&&'before' in drop?drop:!root?{before:null}:
+      {after:after??(root.preamble?null:root.id),subtree:after===undefined};
+    const edit=insertTagSequence(change.doc,gap,items,added,()=>randomUUID() as SectionId);
+    change.doc=edit.document;
+    change.operations=change.operations.concat(edit.operations);
+    change.inverse=change.inverse.concat(edit.inverseOperations.reverse());
+  }else if(added.size){
+    // Block-only transfers keep the incremental path for large documents.
+    const dest=root?.id??randomUUID() as SectionId;
+    if(!root)change.insertSection({id:dest,documentId:target.id,parentSectionId:null,level:1,preamble:true,
+      title:[],blockIds:[],childSectionIds:[],revision:1,tags:{labels: []}},
+      drop&&'index' in drop&&drop.front?0:change.doc.rootSectionIds.length);
+    let position=drop&&'index' in drop?drop.index:after===null?0:
+      after?root!.blockIds.indexOf(after as BlockId)+1:root?.blockIds.length??0;
+    for(const [id,block] of added){
+      change.apply({op:'insert_block',sectionId:dest,index:position,block},
+        {op:'delete_block',sectionId:dest,index:position,blockId:id,removedBlock:block});
+      position++;
+    }
+  }
+  const insertedFolded=clip.folded?.flatMap(id=>sectionIds.get(id)??[]);
   const tx=randomUUID() as TransactionRecord['id'];
   const pair=origin&&origin!==change?origin.finish(tx,'Move tags',target.id):undefined;
-  return {result:change.finish(tx,cut?'Move tags':'Paste tags',pair?.document.id),pair,inserted};
+  return {result:change.finish(tx,cut?'Move tags':'Paste tags',pair?.document.id),pair,inserted,insertedFolded};
 }
 
 /** A drag uses a private selection, leaving any existing clipboard intact. */

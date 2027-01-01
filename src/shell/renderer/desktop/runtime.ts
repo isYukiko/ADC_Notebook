@@ -12,16 +12,10 @@ export const t = UiI18n.t;
 
 export const pick = UiI18n.pick;
 
-export const WIRED_TAG_IDS = new Set([
-  'sec-h1',
-  'sec-h2',
-  'sec-h3','sec-h4','tag-code',
-  'tag-paragraph',
-  'tag-math',
-  'tag-image',
-  'tag-table',
-  'tag-conclusion','tag-sim','tag-debug','tag-spec','tag-layout',
-]);
+// Window modes share the editor. Only template-specific capabilities differ.
+const documentPolicy={levels:[1,2,3,4],extensions:true,placeholders:false,browse:true,projectSearch:true} as const;
+const templatePolicy={levels:[2,3,4],extensions:false,placeholders:true,browse:false,projectSearch:false} as const;
+export const editorPolicy=(state=sessionState.currentState)=>state?.extensionEditor?templatePolicy:documentPolicy;
 
 export const {leaveField}=EditorFocus;
 
@@ -49,8 +43,6 @@ export const activeIdleTimers = new Map<string, ReturnType<typeof setTimeout>>()
 export const inputNewProject = document.getElementById('input-new-project') as HTMLInputElement | null;
 
 export const inputNewDoc = document.getElementById('input-new-doc') as HTMLInputElement | null;
-
-export const outlineCaptions=new Map<string,HTMLElement>();
 
 export const outlineList = document.getElementById('outline-list');
 
